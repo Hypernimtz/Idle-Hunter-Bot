@@ -2889,6 +2889,69 @@ def test_the_world_screen_answers_to_biomes_and_travel_and_says_what_it_is():
         assert len(app.bot.tree.get_command(n).description) <= 100
 
 
+def test_a_fight_won_from_explore_is_an_explore_catch_with_drops_and_a_way_back():
+    d = _fresh(level=1000, tool="Longbow", owned_tools=["Bare Hands", "Longbow"])
+    animal = gd.BIOME_ANIMALS["village"][0]
+    st = app._ex_state(U)
+    d["fight"] = {"kind": "animal", "animal": animal, "biome": "village", "eid": "e1", "mhp": 1, "mhp_max": 1, "turn": 1,
+                  "guard": False, "log": [], "explore": True, "explore_hits": 1}
+    q = app.generate_quest(next(x for x in gd.QUEST_TEMPLATES if x["id"] == "catch_explore"), 1000, seed=1)
+    d["quests"], d["weekly_quests"], d["quests_last_roll"] = [q], [], app.today_utc()
+    d["weekly_quests_last_roll"] = time.time()
+    real = app.roll_catch_drops
+    app.roll_catch_drops = lambda r, *a, **k: {"shard": r, "crate": "Common Crate"}
+    try:
+        out = app._animal_fight_win(U, animal, "village")
+    finally:
+        app.roll_catch_drops = real
+    assert out["explore"] and d["explore_record"][animal] == 1 and q["progress"] == 1
+    assert out["shard_drops"] and out["crate_drops"]["Common Crate"] == app.EXPLORE_DROP_ROLLS
+    assert st["bag"][-1]["name"] == animal
+    mc = gd.TOOLS["Longbow"].get("multi_catch", 1)
+    assert out["explore_mult"] == app.EXPLORE_REWARD_MULT * mc >= app.ANIMAL_ENCOUNTER_REWARD_MULT
+    card = json.dumps(app.build_animal_fight_outcome_components(U, out), ensure_ascii=False)
+    assert "Back to the map" in card and "Shards:" in card and "Crate:" in card
+
+
+def test_a_quick_hunt_fight_win_pays_as_before_counts_for_quests_and_rolls_no_materials():
+    d = _fresh(level=1000)
+    d["explore_mode"] = False
+    animal = gd.BIOME_ANIMALS["village"][0]
+    d["fight"] = {"kind": "animal", "animal": animal, "biome": "village", "eid": "e2", "mhp": 1, "mhp_max": 1, "turn": 1, "guard": False, "log": []}
+    q = app.generate_quest(next(x for x in gd.QUEST_TEMPLATES if x["id"] == "catch_quick"), 1000, seed=2)
+    d["quests"], d["weekly_quests"], d["quests_last_roll"] = [q], [], app.today_utc()
+    d["weekly_quests_last_roll"] = time.time()
+    out = app._animal_fight_win(U, animal, "village")
+    assert not out["explore"] and not out["shard_drops"] and not out["crate_drops"] and q["progress"] == 1
+    assert not d.get("explore_record")
+    assert "Back to the map" not in json.dumps(app.build_animal_fight_outcome_components(U, out), ensure_ascii=False)
+
+
+def test_an_explore_catch_rolls_materials_several_times_and_names_every_drop():
+    d = _fresh(level=1000, tool="Bare Hands")
+    calls = []
+    real = app.roll_catch_drops
+
+    def fake(r, *a, **k):
+        calls.append(r)
+        return {"shard": r, "crate": None}
+    app.roll_catch_drops = fake
+    try:
+        tok = app._hunt_mode.set("explore")
+        try:
+            shards, crates, opened = app.roll_hunt_materials(U, [{"animal": gd.BIOME_ANIMALS["village"][0]}], "Bare Hands", "village")
+        finally:
+            app._hunt_mode.reset(tok)
+        n_explore = len(calls)
+        calls.clear()
+        app.roll_hunt_materials(U, [{"animal": gd.BIOME_ANIMALS["village"][0]}], "Bare Hands", "village")
+    finally:
+        app.roll_catch_drops = real
+    assert n_explore == app.EXPLORE_DROP_ROLLS and len(calls) == 1 and sum(shards.values()) == n_explore
+    lines = app.material_lines(shards, {"Rare Crate": 1}, ["Common Crate" + chr(10) + "* 5 coins"])
+    assert any("Shards" in x for x in lines) and any("Rare Crate" in x for x in lines) and any("Auto-opened" in x for x in lines)
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(td.tt._ensure_db())

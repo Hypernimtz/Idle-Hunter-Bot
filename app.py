@@ -7463,6 +7463,54 @@ def craft_queue_summary(user_id: str) -> str:
 # HUNT LOGIC
 # ─────────────────────────────────────────────
 
+# An Explore shot takes far longer than a Quick Hunt, so each Explore catch rolls for materials this many times: per minute of
+# play the two modes drop shards and crates at a similar rate (one roll per catch left Explore players with almost nothing).
+EXPLORE_DROP_ROLLS = 7
+
+
+def roll_hunt_materials(user_id: str, catches: list, tool_name: str, biome: str, *, boosts: dict | None = None) -> tuple:
+    """Roll shards / finished crates for a set of catches and bank them. Returns (shard_drops, crate_drops, auto_opened_lines).
+    Call inside the same transaction as the catch."""
+    boosts = boosts or get_total_boosts(user_id)
+    crate_luck_boost = boosts.get("crate_luck", 0)
+    _ev_sh, _ev_cr = ev_shard_chance(), ev_crate_chance()
+    shard_drops: dict[str, int] = {}
+    crate_drops: dict[str, int] = {}
+    auto_opened: list[str] = []   # "Settings → Auto-Open Crates" reward lines, shown instead of crate_drops
+    auto_open = data[user_id].get("auto_open_crates", False)
+    # The finished-crate chance belongs to the HUNT, not to each animal: a six-catch weapon
+    # used to roll it six times. Spread it evenly over the catches instead.
+    _hunt_crate_p = hunt_crate_chance(TOOLS.get(tool_name, {}).get("tier", 1), _ev_cr,
+                                      trophy_effect_value(user_id, "crate_drop_pp") / 100)   # Loch Ness
+    _hunt_crate_p = min(1.0, _hunt_crate_p * _gear(user_id)["crate"])                    # hauler gear: more crate drops
+    _per_catch_crate_p = _hunt_crate_p / max(1, len(catches))
+    explore = _hunt_mode.get() == "explore"
+    crate_rolls = EXPLORE_DROP_ROLLS if explore else 1
+    shard_rolls = (max(EXPLORE_DROP_ROLLS, round(EXPLORE_DROP_ROLLS * TOOLS.get(tool_name, {}).get("multi_catch", 1) / max(1, len(catches))))
+                   if explore else 1)
+    for c in catches:
+        c_rarity = ANIMAL_DATA.get(c["animal"], {}).get("rarity", "common")
+        for k in range(max(crate_rolls, shard_rolls)):
+            roll = roll_catch_drops(c_rarity, crate_luck_boost,
+                                    shard_chance=_ev_sh, crate_chance=_per_catch_crate_p, biome=biome)
+            if roll["shard"] and k < shard_rolls:
+                add_shard(user_id, roll["shard"], 1)
+                shard_drops[roll["shard"]] = shard_drops.get(roll["shard"], 0) + 1
+            if roll["crate"] and k < crate_rolls:
+                if auto_open:
+                    reward, extras, _ = _resolve_crate_reward(user_id, roll["crate"])
+                    # crate name, then one bullet per thing it gave (shown by build_hunt_components)
+                    lines = [f"{CRATE_TIERS[roll['crate']]['emoji']} {roll['crate']}", f"* {_fmt_reward(reward)}"]
+                    if extras.get("gemstone"):
+                        lines.append(f"* {GEMSTONE_ICONS.get(extras['gemstone'], emoji('gem'))}")
+                    auto_opened.append("\n".join(lines))
+                else:
+                    ci = data[user_id].setdefault("crate_inv", {})
+                    ci[roll["crate"]] = ci.get(roll["crate"], 0) + 1
+                    crate_drops[roll["crate"]] = crate_drops.get(roll["crate"], 0) + 1
+    return shard_drops, crate_drops, auto_opened
+
+
 def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | None" = None,
              perfect_bonus: float = 0.0) -> dict:
     """One hunt. ``guided=True`` is the onboarding's first hunt: the SAME code
@@ -7696,6 +7744,8 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
             danger_pick = max(candidates, key=encounter_priority)
             rolled.remove(danger_pick)   # only that one occurrence
             danger_result = start_animal_encounter(user_id, danger_pick, biome)
+            if _hunt_mode.get() == "explore" and data[user_id].get("fight"):
+                data[user_id]["fight"].update(explore=True, explore_hits=max(1, len(rolled) + 1))   # winning it is an Explore catch
     data[user_id]["hunts_since_fight"] = (
         0 if danger_result else
         data[user_id].get("hunts_since_fight", MIN_ENCOUNTER_HUNTS_GAP) + 1
@@ -7782,39 +7832,8 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
     level_ups = apply_level_ups(user_id)
 
     # ── Materials: per-catch shard / direct-crate rolls ─────────────
-    crate_luck_boost = boosts.get("crate_luck", 0)
-    _ev_sh, _ev_cr = ev_shard_chance(), ev_crate_chance()
-    shard_drops: dict[str, int] = {}
-    crate_drops: dict[str, int] = {}
-    auto_opened: list[str] = []   # "Settings → Auto-Open Crates" reward lines, shown instead of crate_drops
-    auto_open = data[user_id].get("auto_open_crates", False)
-    # The finished-crate chance belongs to the HUNT, not to each animal: a six-catch weapon
-    # used to roll it six times. Spread it evenly over the catches instead.
-    _hunt_crate_p = hunt_crate_chance(TOOLS.get(tool_name, {}).get("tier", 1), _ev_cr,
-                                      trophy_effect_value(user_id, "crate_drop_pp") / 100)   # Loch Ness
-    _hunt_crate_p = min(1.0, _hunt_crate_p * _gear(user_id)["crate"])                    # hauler gear: more crate drops
-    _per_catch_crate_p = _hunt_crate_p / max(1, len(catches))
-    for c in catches:
-        c_rarity = ANIMAL_DATA.get(c["animal"], {}).get("rarity", "common")
-        if guided:
-            break                                  # no random drops in the scripted-safe first hunt
-        roll = roll_catch_drops(c_rarity, crate_luck_boost,
-                                shard_chance=_ev_sh, crate_chance=_per_catch_crate_p, biome=biome)
-        if roll["shard"]:
-            add_shard(user_id, roll["shard"], 1)
-            shard_drops[roll["shard"]] = shard_drops.get(roll["shard"], 0) + 1
-        if roll["crate"]:
-            if auto_open:
-                reward, extras, _ = _resolve_crate_reward(user_id, roll["crate"])
-                # crate name, then one bullet per thing it gave (shown by build_hunt_components)
-                lines = [f"{CRATE_TIERS[roll['crate']]['emoji']} {roll['crate']}", f"* {_fmt_reward(reward)}"]
-                if extras.get("gemstone"):
-                    lines.append(f"* {GEMSTONE_ICONS.get(extras['gemstone'], emoji('gem'))}")
-                auto_opened.append("\n".join(lines))
-            else:
-                ci = data[user_id].setdefault("crate_inv", {})
-                ci[roll["crate"]] = ci.get(roll["crate"], 0) + 1
-                crate_drops[roll["crate"]] = crate_drops.get(roll["crate"], 0) + 1
+    shard_drops, crate_drops, auto_opened = (({}, {}, []) if guided          # no random drops in the scripted-safe first hunt
+                                             else roll_hunt_materials(user_id, catches, tool_name, biome, boosts=boosts))
 
     # Quests
     tool_tier = TOOLS.get(tool_name, {}).get("tier", 1)
@@ -9723,8 +9742,11 @@ def explore_fire(user_id: str) -> dict:
         lines.append(f"🏆 **Region complete!** You earned the {res['region_decor']} decoration for your profile.")
     if res and res.get("level_ups"):
         lines.append(f"{USER_EMOJIS['level_up']} **Level up!** Now level **{res['level']}**.")
-    if res and res.get("crate_drops"):
-        lines.append("📦 **Drop:** " + ", ".join(f"{n}× {c}" for c, n in res["crate_drops"].items()))
+    if res:
+        lines += material_lines(res.get("shard_drops"), res.get("crate_drops"), res.get("auto_opened"))
+        _flee = res.get("animal_encounter")
+        if _flee and _flee.get("kind") == "fled":
+            lines.append(f"💨 A **{_flee['animal']}** caught your scent and bolted before you got close.")
     lines += _ex_advance(user_id, st)
     if _ex_over(st):
         lines.append("🧭 **The light is fading — your expedition is over.**")
@@ -11235,6 +11257,8 @@ def start_animal_encounter(user_id: str, animal: str, biome: str) -> dict:
     return {"kind": "fight", "animal": animal, "bonus": bonus, "pre_dmg": pre_dmg}
 
 def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float = 1.0) -> dict:
+    fight_ = data[user_id].get("fight") or {}
+    from_explore = bool(fight_.get("explore"))
     data[user_id]["fight"] = None
     animal_value = ANIMAL_DATA.get(name, {}).get("value", 0)
     animal_xp    = ANIMAL_DATA.get(name, {}).get("xp", 0)
@@ -11246,6 +11270,13 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     healthy_bonus = ANIMAL_ENCOUNTER_HEALTHY_BONUS if (mx and hp / mx > 0.75) else 0.0
     mult    = ANIMAL_ENCOUNTER_REWARD_MULT * (1 + healthy_bonus) * bonus_mult
     xp_mult = ANIMAL_ENCOUNTER_XP_MULT * (1 + healthy_bonus) * bonus_mult
+    explore_x = 0
+    if from_explore:                                  # a hard-won Explore catch never pays less than an ordinary Explore catch
+        _tool = data[user_id].get("tool", "Bare Hands")
+        explore_x = (EXPLORE_REWARD_MULT * TOOLS.get(_tool, {}).get("multi_catch", 1)
+                     / max(1, int(fight_.get("explore_hits", 1))))
+        mult    = max(mult, explore_x * (1 + healthy_bonus) * bonus_mult)
+        xp_mult = max(xp_mult, explore_x * (1 + healthy_bonus) * bonus_mult)
     sell_value = int(animal_value * (1 + boosts.get("sell", 0) / 100) * mult * ev_sell_mult())
     xp_earned  = int(animal_xp * (1 + boosts.get("xp", 0) / 100) * xp_mult * ev_xp_mult())
     d = data[user_id]
@@ -11253,8 +11284,30 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     d["_pending_sell"] = (d.get("_pending_sell") or 0) + sell_value
     d["xp"] = d.get("xp", 0) + xp_earned
     d["total_money_earned"] = d.get("total_money_earned", 0) + sell_value
-    record_catch(user_id, name, d.get("tool", "Bare Hands"), sell_value)
-    level_ups = apply_level_ups(user_id)
+    tool_ = d.get("tool", "Bare Hands")
+    shard_drops, crate_drops, auto_opened, region_decor = {}, {}, [], ""
+    mode_tok = _hunt_mode.set("explore" if from_explore else "quick")
+    try:
+        record_catch(user_id, name, tool_, sell_value)
+        level_ups = apply_level_ups(user_id)
+        rarity_ = ANIMAL_DATA.get(name, {}).get("rarity", "common")
+        quest_progress(user_id, "animals_caught", 1)                    # a fight won is a catch: quests count it
+        quest_progress(user_id, "animal_caught_specific", 1, animal=name)
+        quest_progress(user_id, "rarity_caught", 1, rarity=rarity_)
+        quest_progress(user_id, "xp_earned_quest", xp_earned)
+        if level_ups:
+            quest_progress(user_id, "levels_gained_quest", level_ups)
+        if from_explore:
+            shard_drops, crate_drops, auto_opened = roll_hunt_materials(user_id, [{"animal": name}], tool_, biome)
+            n_ = sum(shard_drops.values()) + sum(crate_drops.values()) + len(auto_opened)
+            if n_:
+                quest_progress(user_id, "crate_drops_earned", n_)
+            region_decor = _grant_region_decor(user_id, biome)
+            season_progress(user_id, "explore_catches", 1)
+            if isinstance(d.get("explore"), dict):
+                d["explore"].setdefault("bag", []).append({"name": name, "value": sell_value, "perfect": False})
+    finally:
+        _hunt_mode.reset(mode_tok)
     st = d.setdefault("stats", {})
     st["animal_fights_won"] = st.get("animal_fights_won", 0) + 1
 
@@ -11270,7 +11323,8 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     analytics(user_id, "animal_fight_won", animal=name, biome=biome)
     return {"kind": "win", "animal": name, "sell_value": sell_value, "xp": xp_earned,
             "level_ups": level_ups, "level": d["level"], "hp": hp, "max_hp": mx,
-            "dropped_items": dropped}
+            "dropped_items": dropped, "explore": from_explore, "explore_mult": round(explore_x, 1),
+            "shard_drops": shard_drops, "crate_drops": crate_drops, "auto_opened": auto_opened, "region_decor": region_decor}
 
 def _animal_fight_ko(user_id: str, name: str, biome: str) -> dict:
     data[user_id]["fight"] = None
@@ -11435,6 +11489,18 @@ def build_animal_fight_components(user_id: str, intro: bool = False,
         *([_ar] if (_ar := _gear_select_row(user_id, "afight", eid)) else []),
     ]}]
 
+def material_lines(shard_drops: dict | None, crate_drops: dict | None, auto_opened: list | None) -> list:
+    """Short "what dropped" lines for shards, crates and auto-opened crates."""
+    out = []
+    if shard_drops:
+        out.append(f"{emoji('gem')} **Shards:** " + ", ".join(f"{n}× {_rarity_label(r)}" for r, n in shard_drops.items()))
+    if crate_drops:
+        out.append("📦 **Crate:** " + ", ".join(f"{n}× {c}" for c, n in crate_drops.items()))
+    for ao in (auto_opened or []):
+        out.append("📦 **Auto-opened:** " + ao.replace("\n* ", " · "))
+    return out
+
+
 def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
     name = outcome.get("animal", "the animal")
     ico = animal_emoji(name)
@@ -11449,10 +11515,16 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
         if outcome.get("dropped_items"):
             names = ", ".join(f"{ITEMS.get(n, {}).get('emoji', '')} {n}" for n in outcome["dropped_items"])
             drop_line = f"\n-# Also found: {names}"
+        for line_ in material_lines(outcome.get("shard_drops"), outcome.get("crate_drops"), outcome.get("auto_opened")):
+            drop_line += f"\n-# {line_}"
+        if outcome.get("region_decor"):
+            drop_line += f"\n-# 🏆 **Region complete!** You earned the {outcome['region_decor']} decoration for your profile."
+        bonus_note = (f" · ×{outcome['explore_mult']:g} Explore bonus"
+                      if outcome.get("explore") and outcome.get("explore_mult", 0) > ANIMAL_ENCOUNTER_REWARD_MULT else "")
         body = (
             f"### {ico} {name} — Caught!\n"
             f"A hard-won catch.\n"
-            f"-# **+ ◈ {outcome['sell_value']:,}** · **+ {outcome['xp']:,} XP**\n"
+            f"-# **+ ◈ {outcome['sell_value']:,}** · **+ {outcome['xp']:,} XP**{bonus_note}\n"
             f"-# {emoji('hp') or '❤️'} HP: **{outcome['hp']}/{outcome.get('max_hp', PLAYER_BASE_HP)}**{lvl}{drop_line}"
         )
         color = 0x2ECC71
@@ -11477,7 +11549,8 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
         _art_block(body, ico, name),
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Hunt",     "custom_id": f"hunt:again:{user_id}"},
+            {"type": 2, "style": 3, "label": "Back to the map" if outcome.get("explore") and explore_enabled(user_id) else "Hunt",
+             "custom_id": f"hunt:again:{user_id}"},
             {"type": 2, "style": 1, "label": "Sell All", "custom_id": f"hunt:sell_all:{user_id}"},
             {"type": 2, "style": 2, "label": "◀ Back",   "custom_id": f"hunt:back:{user_id}"},
         ]},
