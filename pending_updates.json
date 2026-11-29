@@ -278,5 +278,10 @@
     "key": "2026-11-28-explore-fights-drops",
     "title": "Explore: shards and crates drop properly, and hard-won catches count",
     "message": "- **Shards and crates in Explore:** each Explore catch now rolls for materials several times, so you earn them at a similar pace to Quick Hunt, and the map panel lists every shard and crate you get.\n- **Dangerous animals you beat from the map now count as Explore catches:** Explore pay (never less than a normal Explore catch), region completion, Explore quests and the season, plus shard and crate drops. The result card has a **Back to the map** button.\n- A dangerous animal you beat now also counts toward your catch quests in either mode."
+  },
+  {
+    "key": "2026-11-29-received-notices",
+    "title": "You're told when you receive something",
+    "message": "When a friend, an admin or an event gives you something, a private **\"You received something!\"** card now appears on your next command or button. It covers gifts (money and gems), referral rewards, admin grants and refunds, giveaway wins and the titles/badges handed out when events end."
   }
 ]

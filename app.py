@@ -1447,6 +1447,7 @@ def _duck_resolve(ev: dict) -> None:
                 and st.get("contrib", 0) >= DUCK_CONTRIB_MIN:
             if _grant_event_reward(uid, title=end["title"], badge="event_duck", completes_event=True):
                 granted += 1
+                notify_player(uid, f"🦆 **Duck Takeover** ended ({end['label']}): you earned the title **\"{end['title']}\"** and a badge.")
             mark_user_dirty(uid)
     try:
         bot.loop.create_task(_broadcast_update({
@@ -2333,7 +2334,8 @@ def _ev3_finalize(ev: dict) -> None:
                 continue
             title = spec["medals"].get(place)
             if title:
-                _grant_event_reward(uid, title=title, badge="event_tournament")
+                if _grant_event_reward(uid, title=title, badge="event_tournament"):
+                    notify_player(uid, f"{emoji('sports_medal')} **{spec['name']}** finished: you placed #{place} and earned **\"{title}\"**.")
                 mark_user_dirty(uid)
         for uid, ent in ev.get("board", {}).items():
             if uid in data and ent["pts"] >= 9:
@@ -3497,7 +3499,8 @@ def _ev3_conquest_finalize(ev: dict, spec: dict) -> None:
             if m in data:
                 cs = td.get("conq", {})
                 if cs.get("k") == ev["started_ts"] and (m in cs.get("pending", {}) or any(m in w for w in cs.get("who", {}).values())):
-                    _grant_event_reward(m, title=spec["placements"][place], badge="event_conquest")
+                    if _grant_event_reward(m, title=spec["placements"][place], badge="event_conquest"):
+                        notify_player(m, f"{emoji('sports_medal')} **{spec['name']}**: your tribe placed — you earned **\"{spec['placements'][place]}\"**.")
                     mark_user_dirty(m)
         backend.mark_tribes_dirty(tn)
 
@@ -6744,6 +6747,40 @@ def has_new_mail_notice(user_id: str) -> bool:
         if d.get("gift_mail_notice_seen", "") != gift_notice_key:
             return True
     return False
+
+# ─────────────────────────────────────────────
+# RECEIVED-SOMETHING NOTICES  ·  a friend, an admin or an event gave you something
+# ─────────────────────────────────────────────
+# data[uid]["inbox"] = [{"t": text, "ts": when}]. Whoever gives a player something queues a line; the player sees one private
+# card listing them on their next command or button, then the list is cleared.
+
+INBOX_MAX = 15
+
+
+def notify_player(user_id: str, text: str) -> None:
+    """Queue a "you received something" line. Call it inside the same transaction as the reward so both are saved together."""
+    if user_id not in data:
+        return
+    box = data[user_id].setdefault("inbox", [])
+    box.append({"t": text[:300], "ts": int(time.time())})
+    del box[:-INBOX_MAX]
+    mark_user_dirty(user_id)
+
+
+async def maybe_notify_inbox(interaction: discord.Interaction, user_id: str) -> None:
+    d = data.get(user_id)
+    if not d or not d.get("inbox") or not interaction.response.is_done() or onboarding_active(user_id):
+        return
+    box, d["inbox"] = d["inbox"], []                 # taken first, so two quick clicks can't show it twice
+    mark_user_dirty(user_id)
+    lines = [f"{n['t']}\n-# <t:{n['ts']}:R>" for n in box]
+    body = f"### {emoji('gift')} You received something!\n" + "\n".join(lines)
+    try:
+        await send_ephemeral_v2(interaction, body[:3900], 0x2ECC71)
+    except Exception:
+        d["inbox"] = box + d.get("inbox", [])         # not delivered: keep it for next time
+        logger.exception("inbox notice failed")
+
 
 # ─────────────────────────────────────────────
 # BAN HELPERS
@@ -11118,6 +11155,7 @@ async def _referral_deliver(referred_id: str) -> None:
 
         def _g2():
             add_gems(referrer, REFERRAL_QUALIFY_GEMS, "referral")
+            notify_player(referrer, f"{emoji('handshake')} A friend you referred qualified: **{REFERRAL_QUALIFY_GEMS} gems** for you.")
             if ms:
                 if ms.get("title") and _grant_title(referrer, ms["title"]):
                     got.append(f'title "{ms["title"]}"')
@@ -11125,6 +11163,7 @@ async def _referral_deliver(referred_id: str) -> None:
                     got.append(f'the {SPECIAL_BADGES.get(ms["badge"], {}).get("label", ms["badge"])} badge')
                 if ms.get("gems"):
                     add_gems(referrer, ms["gems"], "referral milestone")
+                    notify_player(referrer, f"{emoji('handshake')} Referral milestone reached: **{ms['gems']} gems**.")
                     got.append(f"{ms['gems']} gems")
         if await _referral_grant_once(referrer, f"ref:{uid}:referrer", _g2):
             analytics(referrer, "referral_reward", qualified_total=seq)
@@ -18995,6 +19034,7 @@ async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = T
         except Exception:
             pass
 
+    await maybe_notify_inbox(interaction, user_id)
     await maybe_notify_daily_theme(interaction, user_id)
     await maybe_notify_event_start(interaction, user_id)
     return user_id
@@ -22132,6 +22172,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     }
                     data[recipient_id].setdefault("gift_mails", []).insert(0, gift_entry)
                     data[recipient_id]["gift_mails"] = data[recipient_id]["gift_mails"][:20]
+                    _gift_what = f"◈ {parsed:,}" if fmt == "money" else f"{emoji('gem')} {parsed:,} gems"
+                    notify_player(recipient_id, f"{emoji('gift')} **{interaction.user.display_name}** sent you **{_gift_what}**"
+                                                + (f" — _{message[:120]}_" if message else "") + " (it's in `/mail` too).")
+                    data[recipient_id]["gift_mail_notice_seen"] = str(gift_entry["ts"])      # no second "new mail" card
 
             if already:
                 await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} This gift was already sent.", 0xE74C3C)
@@ -28206,7 +28250,7 @@ def _gw_prize_text(p: dict) -> str:
         return f"{ITEMS.get(name, {}).get('emoji', '')} {n}× {name}"
     return name
 
-async def _gw_grant(uid: str, prize: dict, gid: str = "") -> None:
+async def _gw_grant(uid: str, prize: dict, gid: str = "", notify: bool = True) -> None:
     """Pay one winner. Custom prizes are delivered by the host, so only the stat moves.
     With a giveaway id the payout is idempotent: a marker saved in the SAME transaction as the prize means a
     retry after a crash (reward saved, giveaway record not yet) skips the grant instead of paying twice."""
@@ -28231,6 +28275,10 @@ async def _gw_grant(uid: str, prize: dict, gid: str = "") -> None:
                 add_item(uid, name, n)
             st = data[uid].setdefault("stats", {})
             st["giveaways_won"] = st.get("giveaways_won", 0) + 1
+            if notify:
+                what = {"money": f"**◈ {n:,}**", "gems": f"**{n:,} gems**", "crate": f"**{n}× {name}**",
+                        "item": f"**{n}× {name}**"}.get(t, f"**{name}** (the host will deliver it)")
+                notify_player(uid, f"{emoji('party_popper')} You **won a giveaway**: {what}.")
 
 # ── card ──────────────────────────────────────
 
@@ -28416,7 +28464,7 @@ async def gw_grab(gid: str, uid: str) -> tuple[bool, str, bool]:
         g["winners"].append(uid)
         g["entrants"][uid] = {"ts": time.time()}
         try:
-            await _gw_grant(uid, g["prize"], gid)
+            await _gw_grant(uid, g["prize"], gid, notify=False)          # a drop winner sees it as they click
             g.setdefault("paid", []).append(uid)
         except Exception:
             logger.exception("loot drop grant failed for %s", uid)   # stays unpaid -> the ticker retries
@@ -30200,7 +30248,38 @@ def _admin_text_summary(op: str, target: str, value: str, qty: int) -> str:
     }.get(op, "…")
 
 
+def _admin_notice_text(op: str, params: dict) -> str:
+    """What to tell the player after an admin gave them something ('' for anything that isn't a gift: takes, resets, bans...)."""
+    amount, value, qty = params.get("amount"), str(params.get("value", "")), int(params.get("qty", 1) or 1)
+    given = {
+        "give_money": f"**◈ {int(amount or 0):,}**",
+        "give_gems": f"**{int(amount or 0):,} gems**",
+        "give_item": f"**{qty:,}× {value}**",
+        "give_ammo": f"**{qty:,}× {value}** ammo",
+        "give_crate": f"**{qty:,}× {value}**",
+        "refund_crates": f"a refund of **{qty:,}× {value}**",
+        "give_shard": f"**{qty:,}× {value} shard(s)**",
+        "give_crystal": f"**{qty:,}× {value} crystal(s)**",
+        "grant_tool": f"the tool **{value}**",
+        "grant_all_tools": "**every tool** in the game",
+        "grant_title": f"the title **\"{value}\"**",
+        "grant_special": f"the **{SPECIAL_BADGES.get(value, {}).get('label', value)}** badge",
+        "max_boosts": "**maxed personal boosts**",
+    }.get(op)
+    return f"{emoji('tools') or '🛠️'} An **admin** gave you {given}." if given else ""
+
+
 async def _admin_apply(op: str, params: dict, admin_id: str) -> tuple[str, str]:
+    """Execute an admin action and tell the player when it gave them something. Returns (panel_section, result_banner)."""
+    section, banner = await _admin_apply_action(op, params, admin_id)
+    target, text = params.get("target"), _admin_notice_text(op, params)
+    if text and target in data and not str(banner).startswith((emoji("cross_mark"), emoji("warning"))):
+        async with user_transaction(target):
+            notify_player(target, text)
+    return section, banner
+
+
+async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str, str]:
     """Execute an admin action. Returns (panel_section, result_banner)."""
     target = params.get("target")
     if target and op != "delete_account":

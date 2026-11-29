@@ -2952,6 +2952,35 @@ def test_an_explore_catch_rolls_materials_several_times_and_names_every_drop():
     assert any("Shards" in x for x in lines) and any("Rare Crate" in x for x in lines) and any("Auto-opened" in x for x in lines)
 
 
+def test_gifts_admin_grants_and_giveaways_leave_a_notice_shown_once():
+    d = _fresh(level=300)
+    d["inbox"] = []
+    run(app._admin_apply("give_money", {"target": U, "amount": 5000}, "1"))
+    run(app._admin_apply("give_crate", {"target": U, "value": "Rare Crate", "qty": 2}, "1"))
+    run(app._admin_apply("take_money", {"target": U, "amount": 100}, "1"))                  # a take is not a gift
+    run(app._gw_grant(U, {"type": "gems", "amount": 7}))
+    run(app._gw_grant(U, {"type": "money", "amount": 9}, notify=False))                       # a loot-drop clicker already sees it
+    texts = [n["t"] for n in d["inbox"]]
+    assert len(texts) == 3 and "5,000" in texts[0] and "2× Rare Crate" in texts[1] and "giveaway" in texts[2] and "7 gems" in texts[2]
+    with tr.Harness() as h:
+        it = tr.FakeInteraction(U, "x")
+        it.response.done = True
+        run(app.maybe_notify_inbox(it, U))
+        assert len(h.ephemerals) == 1 and "You received something" in h.ephemerals[0] and "Rare Crate" in h.ephemerals[0]
+        run(app.maybe_notify_inbox(it, U))
+        assert len(h.ephemerals) == 1 and d["inbox"] == []                                     # once only
+        for n in range(40):
+            app.notify_player(U, f"line {n}")
+        assert len(d["inbox"]) == app.INBOX_MAX and d["inbox"][-1]["t"] == "line 39"
+
+        async def boom(*a, **k):
+            raise RuntimeError("discord down")
+        app.send_ephemeral_v2 = boom
+        run(app.maybe_notify_inbox(it, U))
+        assert len(d["inbox"]) == app.INBOX_MAX                                                # kept for next time
+    assert app._admin_notice_text("clear_idle", {}) == "" and "every tool" in app._admin_notice_text("grant_all_tools", {})
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(td.tt._ensure_db())
