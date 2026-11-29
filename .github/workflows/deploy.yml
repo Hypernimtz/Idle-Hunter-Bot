@@ -61,6 +61,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       PANEL_API_KEY: ${{ secrets.PANEL_API_KEY }}
+      # The panel sometimes drops the TLS handshake from GitHub's runners (curl exit 35): retry instead of failing the deploy.
+      CURL_RETRY: --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20
     steps:
       - uses: actions/checkout@v4
 
@@ -75,18 +77,22 @@ jobs:
         # Hydrodactyl serves each server under /servers/wings/<id> or /servers/elytra/<id>
         # depending on its daemon type — probe both and keep the one that answers.
         run: |
-          for kind in wings elytra; do
-            api="$PANEL_HOST/api/client/servers/$kind/$SERVER_ID"
-            code=$(curl -s -o /dev/null -w '%{http_code}' \
-              -H "Authorization: Bearer $PANEL_API_KEY" \
-              -H "Accept: application/json" "$api/resources")
-            echo "$kind -> HTTP $code"
-            if [ "$code" = "200" ]; then
-              echo "API=$api" >> "$GITHUB_ENV"
-              exit 0
-            fi
+          for attempt in 1 2 3; do
+            for kind in wings elytra; do
+              api="$PANEL_HOST/api/client/servers/$kind/$SERVER_ID"
+              rc=0
+              code=$(curl -s $CURL_RETRY -o /dev/null -w '%{http_code}' \
+                -H "Authorization: Bearer $PANEL_API_KEY" \
+                -H "Accept: application/json" "$api/resources") || rc=$?
+              echo "$kind -> HTTP $code (curl exit $rc)"
+              if [ "$code" = "200" ]; then
+                echo "API=$api" >> "$GITHUB_ENV"
+                exit 0
+              fi
+            done
+            sleep 20
           done
-          echo "::error::Neither daemon prefix answered 200 — check the API key's access to server $SERVER_ID."
+          echo "::error::Neither daemon prefix answered 200. HTTP 401/403 = bad API key; HTTP 000 with curl exit 35 or 28 = the panel could not be reached (re-run later)."
           exit 1
 
       - name: Locate the bot folder on the server
@@ -94,7 +100,7 @@ jobs:
         run: |
           for dir in "$BOT_DIR" / /root /home/container; do
             [ -n "$dir" ] || continue
-            if curl -sS -G                 -H "Authorization: Bearer $PANEL_API_KEY"                 -H "Accept: application/json"                 --data-urlencode "directory=$dir"                 "$API/files/list" | jq -e '.data[]?.attributes | select(.name == "app.py")' > /dev/null; then
+            if curl -sS $CURL_RETRY -G                 -H "Authorization: Bearer $PANEL_API_KEY"                 -H "Accept: application/json"                 --data-urlencode "directory=$dir"                 "$API/files/list" | jq -e '.data[]?.attributes | select(.name == "app.py")' > /dev/null; then
               echo "Found app.py in $dir"
               echo "TARGET_DIR=$dir" >> "$GITHUB_ENV"
               exit 0
@@ -109,7 +115,7 @@ jobs:
           for f in app.py backend.py game_data.py event_data.py event_scenes.py leaderboard_push.py pending_updates.json requirements.txt; do
             path="${TARGET_DIR%/}/$f"
             echo "Uploading $f -> $path"
-            curl -sS --fail-with-body -X POST \
+            curl -sS $CURL_RETRY --fail-with-body -X POST \
               -H "Authorization: Bearer $PANEL_API_KEY" \
               -H "Accept: application/json" \
               -H "Content-Type: text/plain" \
@@ -119,7 +125,7 @@ jobs:
 
       - name: Restart the server
         run: |
-          curl -sS --fail-with-body -X POST \
+          curl -sS $CURL_RETRY --fail-with-body -X POST \
             -H "Authorization: Bearer $PANEL_API_KEY" \
             -H "Accept: application/json" \
             -H "Content-Type: application/json" \
@@ -128,14 +134,14 @@ jobs:
 
       - name: Wait for the bot to come back up
         run: |
-          for i in $(seq 1 24); do
+          for i in $(seq 1 60); do
             sleep 5
-            state=$(curl -sS \
+            state=$(curl -sS $CURL_RETRY \
               -H "Authorization: Bearer $PANEL_API_KEY" \
               -H "Accept: application/json" \
-              "$API/resources" | jq -r '.attributes.current_state // "unknown"')
+              "$API/resources" | jq -r '.attributes.current_state // "unknown"') || state="unreachable"
             echo "state: $state"
             if [ "$state" = "running" ]; then exit 0; fi
           done
-          echo "::error::Server did not reach 'running' within 2 minutes."
+          echo "::error::Server did not reach 'running' within 5 minutes. The files WERE uploaded - check the server console."
           exit 1
