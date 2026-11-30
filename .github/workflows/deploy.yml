@@ -38,23 +38,19 @@ jobs:
           python-version: "3.13"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python tests/test_v2.py
-      - run: python tests/test_races.py
-      - run: python tests/test_tribe_treasury.py
-      - run: python tests/test_tribe_teamwork.py
-      - run: python tests/test_combat_rules.py
-      - run: python tests/test_hunt_balance.py
-      - run: python tests/test_gamble_limits.py
-      - run: python tests/test_events_v3.py
-      - run: python tests/test_fight_duel.py
-      - run: python tests/test_idle_camp.py
-      - run: python tests/test_myth_fight.py
-      - run: python tests/test_settings.py
-      - run: python tests/test_giveaway.py
-      - run: python tests/test_inspect.py
-      - run: python tests/test_status.py
-      - run: python tests/test_lifetime.py
-      - run: python tests/test_profile.py
+      - name: Run the test suites
+        # A failing suite's last lines are published as an annotation, so the reason shows on the run's summary page.
+        run: |
+          for t in v2 races tribe_treasury tribe_teamwork combat_rules hunt_balance gamble_limits events_v3 fight_duel idle_camp myth_fight settings giveaway inspect status lifetime profile; do
+            echo "== test_$t"
+            if ! python "tests/test_$t.py" > out.log 2>&1; then
+              cat out.log
+              msg=$(grep -vE '^ +ok ' out.log | tail -n 15 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+              echo "::error title=test_$t failed::$msg"
+              exit 1
+            fi
+            cat out.log
+          done
 
   deploy:
     needs: test
@@ -136,12 +132,18 @@ jobs:
         run: |
           for i in $(seq 1 60); do
             sleep 5
-            state=$(curl -sS $CURL_RETRY \
+            rc=0
+            body=$(curl -sS $CURL_RETRY -w '\n%{http_code}' \
               -H "Authorization: Bearer $PANEL_API_KEY" \
               -H "Accept: application/json" \
-              "$API/resources" | jq -r '.attributes.current_state // "unknown"') || state="unreachable"
-            echo "state: $state"
+              "$API/resources") || rc=$?
+            code=$(printf '%s' "$body" | tail -n 1)
+            json=$(printf '%s' "$body" | sed '$d')
+            state=$(printf '%s' "$json" | jq -r '.attributes.current_state // "unknown"' 2>/dev/null) || state="unreadable"
+            uptime=$(printf '%s' "$json" | jq -r '.attributes.resources.uptime // "?"' 2>/dev/null) || uptime="?"
+            echo "state: $state (uptime $uptime ms, HTTP $code, curl exit $rc)"
             if [ "$state" = "running" ]; then exit 0; fi
           done
-          echo "::error::Server did not reach 'running' within 5 minutes. The files WERE uploaded - check the server console."
+          fields=$(printf '%s' "$json" | jq -c '(.attributes // .) | keys' 2>/dev/null) || fields="not JSON"
+          echo "::error::Server did not report 'running' within 5 minutes. The files WERE uploaded. Last answer: state=$state, uptime=$uptime ms, HTTP $code, curl exit $rc, fields=$fields"
           exit 1
