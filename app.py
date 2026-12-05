@@ -2811,7 +2811,12 @@ async def _handle_ev3(interaction: discord.Interaction, parts: list, values: lis
     if sub == "themeact":
         async with user_transaction(owner_id):
             note = _theme_action(owner_id, parts[2], values)
-        await smart_update_v2(interaction, build_theme_panel(owner_id, note))
+        # Reward claims answer privately; the panel itself just refreshes (it may be a public message).
+        private = parts[2] in THEME_CLAIM_ACTIONS and bool(note)
+        await smart_update_v2(interaction, build_theme_panel(owner_id, "" if private else note))
+        if private:
+            failed = note.startswith((emoji("cross_mark"), emoji("warning")))
+            await send_ephemeral_v2(interaction, note, 0xE74C3C if failed else 0x2ECC71)
         return True
 
     pair = _ev3_pair()
@@ -3161,6 +3166,10 @@ def _sat_claim(uid: str) -> str:
 
 
 # ── actions + panel ──────────────────────────────────────────
+
+# The actions that hand the player something (Friday's call pays, Saturday's claim, Sunday's free heal).
+THEME_CLAIM_ACTIONS = ("fri_ans", "sat_claim", "sun_heal")
+
 
 def _theme_action(uid: str, action: str, values: list) -> str:
     k = theme_key()
@@ -6949,10 +6958,58 @@ def _clean_node(node):
             _clean_node(v)
     return node
 
+# ── Clickable command names ──  Panels write commands as `/daily` or `/tribe create`; on the way out they become
+# real </command:id> mentions. The ids come from Discord itself when on_ready syncs the commands (COMMAND_ID).
+_CMD_TEXT_RE = re.compile(r"(?<!`)`/([a-z0-9_-]+(?: [a-z0-9_-]+){0,2})`(?!`)")
+V2_TEXT_LIMIT = 4000                    # Discord's cap on the text of one components message
+
+
+def cmd_mention(path: str, guild=None) -> str | None:
+    """"tribe create" -> "</tribe create:123>", or None when it isn't a runnable command with a known id."""
+    parts = path.split()
+    if not parts:
+        return None
+    node = bot.tree.get_command(parts[0], guild=guild)
+    for name in parts[1:]:
+        node = node.get_command(name) if isinstance(node, app_commands.Group) else None
+    cid = COMMAND_ID.get(parts[0])
+    if node is None or isinstance(node, app_commands.Group) or not cid:
+        return None                     # a group on its own can't be run, so it can't be clicked
+    return f"</{' '.join(parts)}:{cid}>"
+
+
+def linkify_commands(text: str) -> str:
+    return _CMD_TEXT_RE.sub(lambda m: cmd_mention(m.group(1)) or m.group(0), text)
+
+
+def _text_nodes(node):
+    if isinstance(node, list):
+        for c in node:
+            yield from _text_nodes(c)
+    elif isinstance(node, dict):
+        if node.get("type") == 10 and isinstance(node.get("content"), str):
+            yield node
+        for v in node.values():
+            if isinstance(v, (list, dict)):
+                yield from _text_nodes(v)
+
+
+def _linkify_components(node) -> None:
+    texts = list(_text_nodes(node))
+    total = sum(len(t["content"]) for t in texts)
+    for t in texts:
+        new = linkify_commands(t["content"])
+        grown = total + len(new) - len(t["content"])
+        if new != t["content"] and grown <= V2_TEXT_LIMIT:     # a mention is longer: never push a panel over the cap
+            t["content"], total = new, grown
+
+
 def _clean_components(node):
     """Entry point for every outgoing component list. (Top-right thumbnails are
     opt-in per panel via _gtop(), e.g. the gamble games — never applied globally.)"""
-    return _clean_node(node)
+    _clean_node(node)
+    _linkify_components(node)
+    return node
 
 # A dropped / reset connection to Discord (host network blips: "Connection reset
 # by peer", DNS hiccups, timeouts). These are not bugs in a handler — retry the
@@ -7094,6 +7151,7 @@ async def send_ephemeral_v2(interaction: discord.Interaction, content: str, colo
     """
     container = [{"type": 17, "accent_color": color, "spoiler": False,
         "components": [{"type": 10, "content": content}]}]
+    _clean_components(container)
 
     if not interaction.response.is_done():
         await _raw(interaction, {"type": 4, "data": {
@@ -13200,7 +13258,9 @@ def build_statistics_components(user_id: str, display_name: str, viewer_id: str 
     content = (
         f"{_profile_title(USER_EMOJIS['stats'], display_name, 'Statistics', user_id, viewer_id)}\n\n"
         f"Started hunting on **{joined_fmt}**.\n"
-        f"Have been hunting for {duration_str}.\n\n"
+        f"Have been hunting for {duration_str}.\n"
+        f"{emoji('clock')} Time played: **{play_time_str(user_id)}**\n"
+        f"-# Active time since {PLAY_TIME_SINCE}; breaks over {PLAY_SESSION_GAP_SEC // 60} minutes don't count.\n\n"
         f"{emoji('fire')} Current daily streak: **{streak}**\n"
         f"{emoji('trophy')} Best daily streak: **{best_streak}**\n\n"
         f"{emoji('money_bag')} Net worth: **◈ {nw:,}**\n"
@@ -18999,6 +19059,29 @@ async def _admin_maintenance_nudge(interaction: discord.Interaction, user_id: st
         pass
 
 
+# ── PLAY TIME ──  stats["play_seconds"]: the gaps between a player's own actions, ignoring breaks.
+PLAY_SESSION_GAP_SEC = 5 * 60          # a longer pause than this is a break, not play
+PLAY_TIME_SINCE = "Dec 5, 2026"        # when counting began (older play was never recorded)
+
+
+def track_play_time(user_id: str, now: float | None = None) -> None:
+    st = data[user_id].setdefault("stats", {})
+    now = time.time() if now is None else now
+    gap = now - float(st.get("last_active_ts", 0) or 0)
+    if 0 < gap <= PLAY_SESSION_GAP_SEC:
+        st["play_seconds"] = float(st.get("play_seconds", 0) or 0) + gap
+    st["last_active_ts"] = now
+    mark_user_dirty(user_id)
+
+
+def play_time_str(user_id: str) -> str:
+    minutes = int(float(data[user_id].get("stats", {}).get("play_seconds", 0) or 0) // 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours:,}h {minutes}m"
+    return f"{minutes}m" if minutes else "under a minute"
+
+
 async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = True) -> str | None:
     """Run the shared per-interaction bootstrap (init user, maintenance / ban /
     verify gates) and return the caller's user id, or ``None`` when a gate has
@@ -19054,6 +19137,7 @@ async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = T
         await update_user_servers(user_id, interaction.guild)
         await _maybe_defer()
         await _admin_maintenance_nudge(interaction, user_id)
+        track_play_time(user_id)
         return user_id
 
     # Maintenance — type 4 immediate response, no defer
@@ -19120,6 +19204,7 @@ async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = T
     await maybe_notify_inbox(interaction, user_id)
     await maybe_notify_daily_theme(interaction, user_id)
     await maybe_notify_event_start(interaction, user_id)
+    track_play_time(user_id)
     return user_id
 
 
@@ -24441,6 +24526,72 @@ def build_balance_components(user_id: str, display_name: str, viewer_id: str | N
                  "custom_id": f"nav:menu:{user_id}"},
             ]}]
     return comps
+
+@bot.tree.command(name="inventory", description="Your bag: the animals you caught and what they're worth")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+async def inventory_cmd(interaction: discord.Interaction):
+    user_id = await _common_init(interaction)
+    if not user_id: return
+    await send_v2_followup(interaction, build_inventory_components(
+        user_id, interaction.user.display_name, standalone=True))
+    await check_everything(interaction, user_id)
+
+def command_paths() -> dict:
+    """{"hunt": cmd, "tribe": group, "tribe create": cmd, ...} for every command players can use anywhere."""
+    out: dict = {}
+
+    def walk(node, path):
+        out[path] = node
+        if isinstance(node, app_commands.Group):
+            for child in node.commands:
+                walk(child, f"{path} {child.name}")
+    for c in bot.tree.get_commands():
+        if isinstance(c, (app_commands.Command, app_commands.Group)) and c not in _STAFF_COMMANDS:
+            walk(c, c.name)
+    return out
+
+
+def build_command_card(path: str, node, color: int) -> list:
+    """One command (or a group with all its subcommands) written the way /help lists it."""
+    if isinstance(node, app_commands.Group):
+        rows = [f"`/{p}` — {c.description or 'No description'}"
+                for p, c in sorted(command_paths().items())
+                if p.startswith(path + " ") and not isinstance(c, app_commands.Group)]
+        body = f"### {emoji('book')} /{path}\n{node.description or ''}\n\n" + "\n".join(rows)
+    else:
+        body = f"### {emoji('book')} `/{path}`\n{node.description or 'No description'}"
+        options = [f"· **{p.display_name}**{'' if p.required else ' (optional)'}"
+                   + (f" — {p.description}" if p.description and p.description != "…" else "")
+                   for p in node.parameters]
+        if options:
+            body += "\n\n**Options**\n" + "\n".join(options)
+    return [{"type": 17, "accent_color": color, "spoiler": False, "components": [{"type": 10, "content": body[:3900]}]}]
+
+
+@bot.tree.command(name="showcmd", description="(Bot admin) Show a command in help form, for everyone in this chat")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+@app_commands.describe(command="Command to show, e.g. hunt or tribe create")
+async def showcmd_cmd(interaction: discord.Interaction, command: str):
+    if not is_admin(interaction):
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Bot admins only. Use `/help` for the command list.", 0xE74C3C)
+        return
+    user_id = str(interaction.user.id)
+    init_user(user_id)
+    path = " ".join(command.lower().lstrip("/").split())
+    node = command_paths().get(path)
+    if node is None:
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} There's no command called **/{path[:60]}**.", 0xE74C3C)
+        return
+    await send_v2_followup(interaction, build_command_card(path, node, _accent(user_id)))
+
+
+@showcmd_cmd.autocomplete("command")
+async def showcmd_autocomplete(interaction: discord.Interaction, current: str):
+    typed = current.lower().lstrip("/").strip()
+    return [app_commands.Choice(name=f"/{p}", value=p) for p in sorted(command_paths()) if typed in p][:25]
+
 
 @bot.tree.command(name="balance", description="See your money and gems (or another player's)")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -32392,6 +32543,8 @@ async def on_ready():
         if _STAFF is not None:
             try:
                 _staff_synced = await bot.tree.sync(guild=_STAFF)
+                for _sc in _staff_synced:
+                    COMMAND_ID[_sc.name] = str(_sc.id)
                 _staff_state = "synced"
                 print(f"Synced {len(_staff_synced)} staff-only commands to guild {_STAFF.id}")
             except Exception as e:

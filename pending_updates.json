@@ -298,5 +298,20 @@
     "key": "2026-12-05-sold-menu-button",
     "title": "Menu button after selling",
     "message": "The **Inventory Sold** panel now has **Hunt** and **Menu** buttons, so you can jump straight to the main menu after a Sell All."
+  },
+  {
+    "key": "2026-12-05-inventory-playtime",
+    "title": "/inventory and time played",
+    "message": "New **`/inventory`** command: opens your bag straight away, with Sell All.\nYour profile's **Statistics** page now shows **Time played**. It counts active time from today; breaks over 5 minutes don't count."
+  },
+  {
+    "key": "2026-12-05-clickable-commands",
+    "title": "Command names are clickable",
+    "message": "Commands mentioned on the bot's panels, including group commands like `/tribe create`, are now blue and clickable."
+  },
+  {
+    "key": "2026-12-05-theme-claims-private",
+    "title": "Daily Theme rewards reply privately",
+    "message": "When you claim a **Daily Theme** reward (Friday's call, Saturday's claim or Sunday's free heal), the result now comes as a private message only you can see."
   }
 ]

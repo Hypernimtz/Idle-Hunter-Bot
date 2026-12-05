@@ -46,6 +46,8 @@ Invite the bot to your server or install it as a user app, then run any command 
 | `/daily` | Claim your daily reward |
 | `/tribe` | View or manage your tribe |
 | `/prestige` | Reset for a permanent boost multiplier |
+| `/inventory` | Your bag: caught animals, what they're worth, Sell All |
+| `/showcmd` | Bot admins: post any command's help card in the current chat |
 | `/balance` | See your money and gems (or another player's) |
 | `/profile` | View your profile and statistics |
 | `/leaderboard` | View global rankings |

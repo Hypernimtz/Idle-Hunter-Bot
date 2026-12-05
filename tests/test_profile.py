@@ -249,6 +249,60 @@ def test_inspect_bio_reads_and_clears():
         app.send_ephemeral_v2, app._insp_open = saved
 
 
+def test_play_time_counts_active_gaps_and_skips_breaks():
+    _fresh("77")
+    st = app.data["77"]["stats"]
+    st.pop("play_seconds", None)
+    st.pop("last_active_ts", None)
+    t0 = 1_000_000.0
+    app.track_play_time("77", t0)                                   # first action: nothing to measure yet
+    assert app.play_time_str("77") == "under a minute"
+    app.track_play_time("77", t0 + 200)
+    app.track_play_time("77", t0 + 400)
+    app.track_play_time("77", t0 + 400 + app.PLAY_SESSION_GAP_SEC + 1)   # a break: not counted
+    assert st["play_seconds"] == 400 and app.play_time_str("77") == "6m"
+    st["play_seconds"] = 3 * 3600 + 120
+    blob = json.dumps(app.build_statistics_components("77", "Hunter"), ensure_ascii=False)
+    assert "Time played: **3h 2m**" in blob
+    kept = backend.Stats.from_dict(st).to_dict()                     # survives a save and reload
+    assert kept["play_seconds"] == st["play_seconds"] and "last_active_ts" in kept
+
+
+def test_inventory_command_exists():
+    assert app.bot.tree.get_command("inventory") is not None
+
+
+def test_written_commands_become_clickable_mentions():
+    saved = dict(app.COMMAND_ID)
+    app.COMMAND_ID.update({"inventory": "111", "tribe": "222"})
+    try:
+        out = app.linkify_commands("Use `/inventory`, **`/tribe create`**, `/tribe`, `/nothing`, `/inventory now`.")
+        assert "</inventory:111>" in out and "**</tribe create:222>**" in out
+        assert "`/tribe`" in out and "`/nothing`" in out and "`/inventory now`" in out
+        assert app.linkify_commands("```/inventory```") == "```/inventory```"
+        comps = [{"type": 17, "components": [{"type": 10, "content": "`/inventory`"},
+                                              {"type": 1, "components": [{"type": 2, "label": "`/inventory`"}]}]}]
+        app._clean_components(comps)
+        assert comps[0]["components"][0]["content"] == "</inventory:111>"
+        assert comps[0]["components"][1]["components"][0]["label"] == "`/inventory`"      # buttons can't show mentions
+        long = [{"type": 10, "content": "x" * 3985 + " `/inventory`"}]
+        app._clean_components(long)
+        assert long[0]["content"].endswith("`/inventory`")                              # never over Discord's cap
+    finally:
+        app.COMMAND_ID.clear()
+        app.COMMAND_ID.update(saved)
+
+
+def test_showcmd_cards_for_a_command_and_a_group():
+    paths = app.command_paths()
+    assert "inventory" in paths and "tribe create" in paths
+    one = json.dumps(app.build_command_card("balance", paths["balance"], 0), ensure_ascii=False)
+    assert "`/balance`" in one and "Options" in one and "(optional)" in one
+    group = json.dumps(app.build_command_card("tribe", paths["tribe"], 0), ensure_ascii=False)
+    assert "`/tribe create`" in group
+    assert app.bot.tree.get_command("showcmd") is not None
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 

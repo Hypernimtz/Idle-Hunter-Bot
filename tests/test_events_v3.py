@@ -690,6 +690,29 @@ def test_recovery_sunday_doubles_regen_and_gives_one_full_heal():
         app.current_theme = real
 
 
+def test_a_theme_reward_claim_is_answered_privately():
+    d = _reset()
+    real = _theme(6)
+    saved = app.send_ephemeral_v2, app.smart_update_v2
+    private, panels = [], []
+
+    async def eph(interaction, text, color=0):
+        private.append(text)
+
+    async def upd(interaction, components):
+        panels.append(json.dumps(components, ensure_ascii=False))
+    app.send_ephemeral_v2, app.smart_update_v2 = eph, upd
+    try:
+        d["health"]["hp"] = 5
+        it = type("I", (), {"user": type("U", (), {"id": U})()})()
+        run(app._handle_ev3(it, ["ev3", "themeact", "sun_heal", U], []))
+        assert len(private) == 1 and "fully healed" in private[0]
+        assert len(panels) == 1 and "fully healed" not in panels[0]
+    finally:
+        app.send_ephemeral_v2, app.smart_update_v2 = saved
+        app.current_theme = real
+
+
 # ── tribe events ────────────────────────────────────────────
 
 def _tribe(name, n):
