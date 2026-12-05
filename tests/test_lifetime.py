@@ -129,6 +129,32 @@ def test_profile_stats_page_shows_both_counts():
         assert "this run" in blob and "345" in blob
 
 
+# ── daily streak board ──────────────────────────────────────────────────────
+
+def _day(ago):
+    return (app.datetime.now(app.timezone.utc) - app.timedelta(days=ago)).strftime("%Y-%m-%d")
+
+
+def test_daily_streak_board_ranks_the_streak_still_held():
+    _fresh()
+    app._outages.clear()
+    app._LB_CACHE.clear()
+    tr._mk_user("20", daily_streak=12, last_daily_date=_day(0))
+    tr._mk_user("21", daily_streak=30, last_daily_date=_day(1))     # yesterday: still intact
+    tr._mk_user("22", daily_streak=50, last_daily_date=_day(90))    # long gone: worn away
+    tr._mk_user("23", daily_streak=0, last_daily_date="")
+    fn = app.HUNTER_LB_STATS["Daily Streak"]
+    assert [fn(u) for u in ("20", "21", "22", "23")] == [12, 30, 0, 0]
+    blob = json.dumps(app.build_leaderboard_v2_components("20", None, "hunter", "global", "Daily Streak", 0, "weekly"),
+                      ensure_ascii=False)
+    assert "Daily Streak (Current)" in blob and "**30** days" in blob
+    assert blob.index("**30** days") < blob.index("**12** days")
+    assert "lb:period:" not in blob                                  # no gain views for a current value
+    assert app._lb_period_value("21", "Daily Streak", "daily") == 30
+    other = json.dumps(app.build_leaderboard_v2_components("20", None, "hunter", "global", "Level", 0, "weekly"))
+    assert "lb:period:weekly" in other
+
+
 # ── admin maintenance reminder ──────────────────────────────────────────────
 
 class _Resp:

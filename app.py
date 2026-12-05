@@ -18157,12 +18157,25 @@ HUNTER_LB_STATS = {
     "Mythic Creatures Slain": lambda uid: data[uid].get("stats", {}).get("myths_killed", 0),
     "Tracking Successes":     lambda uid: data[uid].get("stats", {}).get("tracks_completed", 0),
     "Regions Explored":       lambda uid: len(data[uid].get("guide_seen", [])),
+    "Daily Streak":           lambda uid: lb_daily_streak(uid),
 }
 
 LB_STAT_HINTS = {
     "Total Animals Caught":    "Since your last prestige / reset",
     "Lifetime Animals Caught": "Whole account, never resets",
+    "Daily Streak":            "Current /daily streak; missed days wear it down",
 }
+
+# Boards of a value that is only meaningful "right now": no Daily / Weekly gain views.
+LB_CURRENT_ONLY = {"Daily Streak"}
+
+
+def lb_daily_streak(uid: str) -> int:
+    """The /daily streak a player still holds today. The stored number only changes on a claim, so the wear for
+    missed days is applied here too; otherwise someone who stopped playing would keep their place forever."""
+    d = data[uid]
+    streak = int(d.get("daily_streak", 0) or 0)
+    return calc_streak(d.get("last_daily_date", ""), streak) if streak > 0 else 0
 
 LB_PERIOD_LABELS = {"all": "All-Time", "daily": "Today", "weekly": "This Week"}
 
@@ -18182,7 +18195,7 @@ def _lb_period_value(uid: str, stat: str, period: str) -> int:
     daily/weekly period started (snapshotted lazily, per user)."""
     stat    = stat if stat in HUNTER_LB_STATS else "Level"
     current = HUNTER_LB_STATS[stat](uid)
-    if period == "all":
+    if period == "all" or stat in LB_CURRENT_ONLY:
         return current
     d      = data[uid]
     snaps  = d.setdefault("lb_snap", {})
@@ -18291,6 +18304,9 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
                                      page: int = 0, period: str = "all") -> list:
     PS     = 10
     medals = {0: f"{emoji('first_place_medal')}", 1: f"{emoji('second_place_medal')}", 2: f"{emoji('third_place_medal')}"}
+    current_only = mode == "hunter" and stat in LB_CURRENT_ONLY
+    if current_only:
+        period = "all"      # local only: the player's chosen period comes back when they switch stats
     if mode == "hunter":
         val_fn = lambda u: _lb_period_value(u, stat, period)
         def _rank_hunters():
@@ -18308,13 +18324,15 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
             pos     = page * PS + i
             val     = val_fn(uid)
             val_str = f"◈ {val:,}" if stat == "Money" else f"**{val:,}**"
-            you     = " ← you" if uid == user_id else ""
+            if stat == "Daily Streak":
+                val_str = f"{emoji('fire')} **{val:,}** day{'' if val == 1 else 's'}"
+            you    = " ← you" if uid == user_id else ""
             fb = featured_badge_suffix(uid)
             lines.append(f"{medals.get(pos, f'**#{pos+1}**')} `{get_username(uid)}`{fb} — {val_str}{you}")
         vpos   = next((i for i, u in enumerate(ranked) if u == user_id), None)
         footer = f"-# Your rank: **#{vpos+1}**" if vpos is not None else "-# Not ranked."
         scope_label  = f"{guild.name} Server" if scope == "server" and guild else "Global"
-        period_label = LB_PERIOD_LABELS.get(period, "All-Time")
+        period_label = "Current" if current_only else LB_PERIOD_LABELS.get(period, "All-Time")
         content = (
             f"### {emoji('leaderboard')} {scope_label} Leaderboard — {stat} ({period_label})\n\n"
             + "\n".join(lines)
@@ -18368,6 +18386,7 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
         components.append({"type": 1, "components": [{"type": 3,
             "custom_id": f"lb:stat:{user_id}",
             "placeholder": "Sort by stat...", "options": stat_options}]})
+    if mode == "hunter" and not current_only:
         components.append({"type": 1, "components": [
             {"type": 2, "style": 3 if period == "all" else 2, "label": "All-Time",
              "custom_id": f"lb:period:all:{user_id}"},
