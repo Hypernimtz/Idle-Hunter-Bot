@@ -13676,7 +13676,7 @@ def build_hunt_sold_components(user_id: str, sold: dict) -> list:
     btn_row = {"type": 1, "components": [
         {"type": 2, "style": 3, "label": "Hunt",     "custom_id": f"hunt:again:{user_id}"},
         {"type": 2, "style": 1, "label": "Sell All", "custom_id": f"hunt:sell_all:{user_id}", "disabled": True},
-        {"type": 2, "style": 2, "label": "◀ Back",   "custom_id": f"hunt:sellback:{user_id}"},
+        {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"},
     ]}
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body},

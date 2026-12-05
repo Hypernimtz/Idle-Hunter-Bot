@@ -293,5 +293,10 @@
     "key": "2026-12-05-vote-streak",
     "title": "Vote cash grows with your daily streak",
     "message": "Your `/vote` cash now rises with your `/daily` streak, using the same bonus as the daily reward. `/vote` is also ready for a second site, **Top.gg**: once it is switched on, each site has its own 12h cooldown and pays its own reward (gems come with your first 2 vote claims each day)."
+  },
+  {
+    "key": "2026-12-05-sold-menu-button",
+    "title": "Menu button after selling",
+    "message": "The **Inventory Sold** panel now has **Hunt** and **Menu** buttons, so you can jump straight to the main menu after a Sell All."
   }
 ]

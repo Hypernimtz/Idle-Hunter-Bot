@@ -2189,11 +2189,12 @@ def test_clear_dms_asks_first_and_only_deletes_the_bots_own_messages():
     assert app.bot.tree.get_command("cleardm") is not None
 
 
-def test_the_sold_panels_back_button_goes_to_hunting_not_home():
+def test_the_sold_panel_offers_hunt_and_menu_and_old_back_buttons_still_hunt():
     import types
     d = _fresh()
     blob = json.dumps(app.build_hunt_sold_components(U, {"count": 2, "total": 50}))
-    assert f"hunt:sellback:{U}" in blob and f"hunt:back:{U}" not in blob
+    assert f"hunt:again:{U}" in blob and f"nav:menu:{U}" in blob
+    assert "Back" not in blob and f"hunt:back:{U}" not in blob
     shown = []
 
     async def rec(interaction, uid, **kw):
