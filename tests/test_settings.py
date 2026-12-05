@@ -143,13 +143,13 @@ def test_crate_charm_is_now_shard_charm_and_old_purchases_carry_over():
 def test_daily_panel_reminds_you_to_vote():
     import json
     d = _fresh("9")
-    app.vote_checking_enabled = lambda: True              # the vote panel needs a vote-check token; pretend it's configured
+    app.DBL_TOKEN, app.TOPGG_TOKEN = "tok", ""            # the vote panel needs a vote-check token
     d["vote_cd"] = 0
     ready = app.build_daily_components("9")
     blob = json.dumps(ready, ensure_ascii=False)
     assert "Vote reward ready" in blob and "vote:claim:9" in blob and app.VOTE_URL in blob
-    row = next(c for c in ready[0]["components"] if c.get("type") == 1)["components"]
-    assert len(row) <= 5 and sum(1 for b in row if b["style"] == 5) == 1
+    rows = [c["components"] for c in ready[0]["components"] if c.get("type") == 1]
+    assert all(len(r) <= 5 for r in rows) and sum(1 for r in rows for b in r if b["style"] == 5) == 1
     d["vote_cd"] = __import__("time").time() + 3600       # already claimed -> just a countdown, no buttons
     waiting = app.build_daily_components("9")
     blob = json.dumps(waiting, ensure_ascii=False)

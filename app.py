@@ -120,7 +120,7 @@ from game_data import (
     SCRATCH_PAD_GRID_SIZE, SCRATCH_PAD_COLS, SCRATCH_PAD_PRIZE_COUNT, SCRATCH_PAD_MAX_PICKS,
     SCRATCH_PAD_REWARDS, roll_scratch_pad_prize,
     VOTE_URL, VOTE_COOLDOWN_HOURS, VOTE_REWARD_CRATE, VOTE_REWARD_MONEY_X, VOTE_REWARD_GEMS,
-    VOTE_REWARD_CRATE_REPEAT, VOTE_CLAIM_WINDOW_HOURS,
+    VOTE_REWARD_CRATE_REPEAT, VOTE_CLAIM_WINDOW_HOURS, TOPGG_VOTE_URL, VOTE_GEM_CLAIMS_PER_DAY,
     DAILY_STREAK_FULL_DAYS, DAILY_STREAK_SLOW_PER_DAY, DAILY_STREAK_MAX_BONUS,
     # Quests
     QUEST_TEMPLATES, QUEST_TIERS, QUESTS_PER_DAY, QUESTS_MAX,
@@ -191,8 +191,10 @@ def ph(e: str) -> str:
 BOT_TOKEN = os.getenv("TOKEN")
 # discordbotlist.com bot-owner API token (NOT the Discord bot token) — used to
 # verify a /vote claim actually happened before paying it out. Optional: if
-# unset, /vote claims fall back to the honor-system cooldown only.
+# unset, that site is not offered (votes are never paid unverified).
 DBL_TOKEN = os.getenv("DBL_TOKEN", "").strip()
+# Top.gg API token (listing page > Integrations & API). Same rule: no token, no Top.gg vote option.
+TOPGG_TOKEN = os.getenv("TOPGG_TOKEN", "").strip()
 
 logger = logging.getLogger(__name__)
 
@@ -15761,9 +15763,76 @@ def vote_crate_for(user_id: str) -> str:
     return VOTE_REWARD_CRATE if vd.get("tag") != today_utc() or vd.get("n", 0) <= 0 else VOTE_REWARD_CRATE_REPEAT
 
 
+VOTE_SITES = {
+    # "action" is the button's custom_id verb: vote:<action>:<user id>
+    "dbl":   {"name": "discordbotlist.com", "cd": "vote_cd",       "action": "claim"},
+    "topgg": {"name": "Top.gg",             "cd": "vote_cd_topgg", "action": "claimtg"},
+}
+
+
+def vote_sites() -> list:
+    """The sites whose votes can be verified (their API token is set). Only these are offered and paid."""
+    return [s for s, token in (("dbl", DBL_TOKEN), ("topgg", TOPGG_TOKEN)) if token]
+
+
 def vote_checking_enabled() -> bool:
-    """Votes can only be paid when they can be verified against discordbotlist.com."""
-    return bool(DBL_TOKEN)
+    return bool(vote_sites())
+
+
+def vote_url(site: str) -> str:
+    if site != "topgg":
+        return VOTE_URL
+    bot_id = getattr(getattr(bot, "user", None), "id", None) or os.getenv("APPLICATION_ID", "") or 0
+    return TOPGG_VOTE_URL.format(bot_id=bot_id)
+
+
+def vote_next_ts(user_id: str, site: str) -> float:
+    return data[user_id].get(VOTE_SITES[site]["cd"], 0)
+
+
+def vote_ready_sites(user_id: str) -> list:
+    return [s for s in vote_sites() if time.time() >= vote_next_ts(user_id, s)]
+
+
+def vote_money_for(user_id: str) -> int:
+    """Cash for the player's next vote claim: level-scaled, raised by the /daily streak they hold."""
+    base = VOTE_REWARD_MONEY_X * crate_value_scale(data[user_id].get("level", 1))
+    return int(base * (1 + daily_streak_bonus(lb_daily_streak(user_id))))
+
+
+def vote_gems_for(user_id: str) -> int:
+    vd = data[user_id].get("vote_day") or {}
+    claims = vd.get("n", 0) if vd.get("tag") == today_utc() else 0
+    return VOTE_REWARD_GEMS if claims < VOTE_GEM_CLAIMS_PER_DAY else 0
+
+
+def vote_reward_line(user_id: str) -> str:
+    crate, gems = vote_crate_for(user_id), vote_gems_for(user_id)
+    return (f"{CRATE_TIERS[crate]['emoji']} 1× {crate} · ◈ ~{vote_money_for(user_id):,}"
+            + (f" · {emoji('gem')} {gems}" if gems else "")
+            + f" · {ITEMS['Scratch Pad']['emoji']} 1× Scratch Pad")
+
+
+def vote_streak_line(user_id: str) -> str:
+    streak = lb_daily_streak(user_id)
+    bonus = int(daily_streak_bonus(streak) * 100)
+    if not bonus:
+        return f"-# {emoji('fire')} Keep a `/daily` streak going to raise your vote cash."
+    return f"-# {emoji('fire')} Daily streak **{streak}** days: **+{bonus}%** vote cash"
+
+
+def vote_buttons(user_id: str, site: str, claim: bool) -> list:
+    """Link to a site's vote page, plus its claim button when a reward is waiting."""
+    only = len(vote_sites()) < 2
+    btns = [{"type": 2, "style": 5, "label": f"Vote on {VOTE_SITES[site]['name']}",
+             "emoji": emoji_partial("ballot_box"), "url": vote_url(site)}]
+    if claim:
+        # "star" in the EMOJI registry is "★" (U+2605), which Discord's button validator rejects: use a real emoji.
+        btns.append({"type": 2, "style": 3,
+                     "label": "Claim Reward" if only else f"Claim {VOTE_SITES[site]['name']}",
+                     "emoji": emoji_partial("⭐"),
+                     "custom_id": f"vote:{VOTE_SITES[site]['action']}:{user_id}"})
+    return btns
 
 
 def build_daily_components(user_id: str, claimed: bool = False,
@@ -15801,37 +15870,32 @@ def build_daily_components(user_id: str, claimed: bool = False,
             f"-# Missing a day only shaves your streak a little (1, 2, 4… days) — it doesn't reset to zero.\n"
             f"-# Resets <t:{nxt_ts}:R>"
         )
-    vote_ready = time.time() >= data[user_id].get("vote_cd", 0) and vote_checking_enabled()
-    if vote_ready:
-        _vm = int(VOTE_REWARD_MONEY_X * crate_value_scale(data[user_id].get("level", 1)))
-        _vc = vote_crate_for(user_id)
+    ready_sites = vote_ready_sites(user_id)
+    if ready_sites:
         vote_text = (
             f"### {emoji('ballot_box')} Vote reward ready!\n"
-            f"Vote for Idle Hunter (every **{VOTE_COOLDOWN_HOURS}h**) and claim "
-            f"{CRATE_TIERS[_vc]['emoji']} 1× {_vc} · ◈ ~{_vm:,} · "
-            f"{emoji('gem')} {VOTE_REWARD_GEMS} · {ITEMS['Scratch Pad']['emoji']} 1× Scratch Pad.\n"
-            f"-# Vote first, then press **Claim Vote Reward**."
+            f"Vote on {' or '.join('**' + VOTE_SITES[s]['name'] + '**' for s in ready_sites)} and claim "
+            f"{vote_reward_line(user_id)}.\n"
+            f"{vote_streak_line(user_id)}\n"
+            f"-# Vote first, then press the claim button. Each site once every **{VOTE_COOLDOWN_HOURS}h**."
         )
     elif not vote_checking_enabled():
         vote_text = f"-# {emoji('ballot_box')} Vote rewards are paused until vote checking is set up."
     else:
         vote_text = (f"-# {emoji('ballot_box')} Next vote reward "
-                     f"<t:{int(data[user_id].get('vote_cd', 0))}:R> · `/vote`")
+                     f"<t:{int(min(vote_next_ts(user_id, s) for s in vote_sites()))}:R> · `/vote`")
     btns = []
     if not already and not claimed:
         btns.append({"type": 2, "style": 3, "label": "Claim Daily",
                      "custom_id": f"daily:claim:{user_id}"})
-    if vote_ready:
-        btns.append({"type": 2, "style": 5, "label": "Vote", "emoji": emoji_partial("ballot_box"),
-                     "url": VOTE_URL})
-        btns.append({"type": 2, "style": 1, "label": "Claim Vote Reward", "emoji": emoji_partial("⭐"),
-                     "custom_id": f"vote:claim:{user_id}"})
     btns.append({"type": 2, "style": 2, "label": "◀ Back",
                  "custom_id": f"nav:back:{user_id}"})
+    vote_rows = [{"type": 1, "components": vote_buttons(user_id, s, True)} for s in ready_sites]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 10, "content": vote_text},
+        *vote_rows,
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": btns},
     ]}]
@@ -19770,8 +19834,9 @@ async def report_error_to_owner(where: str, error: BaseException, interaction=No
     try:
         import traceback
         err = getattr(error, "original", None) or error
-        if _is_transient_net_error(err):
-            logger.warning("network error in %s (%s) — not reported", where, type(err).__name__)
+        if _is_transient_net_error(err) or isinstance(err, discord.DiscordServerError):
+            # DiscordServerError = a 5xx from Discord itself: nothing in the bot to fix.
+            logger.warning("network / Discord outage in %s (%s) — not reported", where, type(err).__name__)
             return
         sig = f"{where}|{type(err).__name__}|{str(err)[:120]}"
         now = time.time()
@@ -21863,59 +21928,63 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         return
 
     # ── DAILY ─────────────────────────────────
-    if parts[0] == "vote" and parts[1] == "claim":
+    if parts[0] == "vote" and parts[1] in ("claim", "claimtg"):
+        site = "topgg" if parts[1] == "claimtg" else "dbl"
+        site_name, cd_key = VOTE_SITES[site]["name"], VOTE_SITES[site]["cd"]
         owner_id = parts[2]
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
-        if time.time() < data[owner_id].get("vote_cd", 0):
+        if time.time() < data[owner_id].get(cd_key, 0):
             await smart_update_v2(interaction, build_vote_components(owner_id))
             return
 
         # Verify the vote actually happened before touching the lock — this is
         # a slow external HTTP call, and must never run while holding the user
-        # lock. "since_ts" derives the last successful claim time from vote_cd
-        # (it's always set to last_claim + VOTE_COOLDOWN_HOURS on a claim), so
-        # a brand-new account (vote_cd == 0) accepts any vote on record.
-        if not vote_checking_enabled():
-            # No honor system: without DBL_TOKEN a vote can't be verified, so nothing is paid.
+        # lock. "since_ts" derives this site's last successful claim time from its
+        # cooldown (always set to last_claim + VOTE_COOLDOWN_HOURS on a claim), so
+        # a brand-new account (cooldown 0) accepts any recent vote.
+        if site not in vote_sites():
+            # No honor system: without the site's token a vote can't be verified, so nothing is paid.
             await send_ephemeral_v2(interaction,
                 f"{emoji('cross_mark')} Vote rewards are paused — vote checking isn't set up right now.", 0xE74C3C)
             return
-        _last_claim = data[owner_id].get("vote_cd", 0) - VOTE_COOLDOWN_HOURS * 3600 if data[owner_id].get("vote_cd", 0) else 0
+        _cd = data[owner_id].get(cd_key, 0)
+        _last_claim = _cd - VOTE_COOLDOWN_HOURS * 3600 if _cd else 0
         since_ts = max(_last_claim, time.time() - VOTE_CLAIM_WINDOW_HOURS * 3600)   # old votes never count, even for a first claim
-        verified = await check_dbl_recent_vote(owner_id, since_ts)
+        verified = await check_vote(site, owner_id, since_ts)
         if verified is None:
             await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Couldn't reach discordbotlist.com to check your vote — try again in a minute.",
+                f"{emoji('cross_mark')} Couldn't reach {site_name} to check your vote — try again in a minute.",
                 0xE74C3C)
             return
         if verified is False:
             await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} We haven't seen your vote yet — vote on discordbotlist.com, then try again.",
+                f"{emoji('cross_mark')} We haven't seen your vote yet — vote on {site_name}, then try again.",
                 0xE74C3C)
             return
 
         claimed = False
-        money_amt = 0
+        money_amt = gems_amt = 0
         vcrate = VOTE_REWARD_CRATE
         async with user_transaction(owner_id):
             # Re-check under the lock so a double-click can't claim twice.
-            if time.time() >= data[owner_id].get("vote_cd", 0):
-                level = data[owner_id].get("level", 1)
-                money_amt = int(VOTE_REWARD_MONEY_X * crate_value_scale(level))
-                add_money(owner_id, money_amt, "vote")
-                add_gems(owner_id, VOTE_REWARD_GEMS, "vote")
-                data[owner_id]["total_money_earned"] = data[owner_id].get("total_money_earned", 0) + money_amt
+            if time.time() >= data[owner_id].get(cd_key, 0):
+                money_amt = vote_money_for(owner_id)
+                gems_amt = vote_gems_for(owner_id)
                 vcrate = vote_crate_for(owner_id)
+                add_money(owner_id, money_amt, "vote")
+                if gems_amt:
+                    add_gems(owner_id, gems_amt, "vote")
+                data[owner_id]["total_money_earned"] = data[owner_id].get("total_money_earned", 0) + money_amt
                 ci = data[owner_id].setdefault("crate_inv", {})
                 ci[vcrate] = ci.get(vcrate, 0) + 1
                 vd = data[owner_id].get("vote_day") or {}
                 data[owner_id]["vote_day"] = {"tag": today_utc(), "n": (vd.get("n", 0) if vd.get("tag") == today_utc() else 0) + 1}
                 add_item(owner_id, "Scratch Pad", 1)
-                data[owner_id]["vote_cd"] = time.time() + VOTE_COOLDOWN_HOURS * 3600
+                data[owner_id][cd_key] = time.time() + VOTE_COOLDOWN_HOURS * 3600
                 claimed = True
-        await smart_update_v2(interaction, build_vote_components(owner_id, claimed, money_amt, vcrate))
+        await smart_update_v2(interaction, build_vote_components(owner_id, claimed, money_amt, vcrate, gems_amt))
         if claimed:
             await check_achievements_and_badges(interaction, owner_id)
         return
@@ -25483,6 +25552,8 @@ async def daily_cmd(interaction: discord.Interaction):
     await check_everything(interaction, user_id)
 
 DBL_UPVOTES_URL = "https://discordbotlist.com/api/v1/bots/{bot_id}/upvotes"
+# Top.gg v1: 200 with the active vote, 404 when this Discord user has none.
+TOPGG_VOTE_CHECK_URL = "https://top.gg/api/v1/projects/@me/votes/{user_id}?source=discord"
 
 async def check_dbl_recent_vote(user_id: str, since_ts: float, bot_id: int | str | None = None) -> bool | None:
     """True if discordbotlist.com shows a vote from this user newer than
@@ -25520,57 +25591,84 @@ async def check_dbl_recent_vote(user_id: str, since_ts: float, bot_id: int | str
             return True
     return False
 
-def build_vote_components(user_id: str, claimed: bool = False, money_amt: int = 0, crate_name: str = "") -> list:
-    now = time.time()
-    enabled = vote_checking_enabled()
-    ready = now >= data[user_id].get("vote_cd", 0) and enabled
+async def check_topgg_recent_vote(user_id: str, since_ts: float) -> bool | None:
+    """Same contract as check_dbl_recent_vote: True = a vote newer than ``since_ts``, False = none,
+    None = the check could not run."""
+    url = TOPGG_VOTE_CHECK_URL.format(user_id=int(user_id))
+    headers = {"Authorization": f"Bearer {TOPGG_TOKEN}"}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as session:
+            async with session.get(url, headers=headers) as resp:
+                if resp.status == 404:
+                    return False
+                if resp.status != 200:
+                    logger.warning("Top.gg vote check failed: HTTP %s", resp.status)
+                    return None
+                payload = await resp.json()
+        ts = datetime.fromisoformat(str(payload["created_at"]).replace("Z", "+00:00")).timestamp()
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError) as e:
+        logger.warning("Top.gg vote check errored: %s", e)
+        return None
+    return ts > since_ts
+
+
+async def check_vote(site: str, user_id: str, since_ts: float) -> bool | None:
+    if site == "topgg":
+        return await check_topgg_recent_vote(user_id, since_ts)
+    return await check_dbl_recent_vote(user_id, since_ts)
+
+
+def build_vote_components(user_id: str, claimed: bool = False, money_amt: int = 0, crate_name: str = "",
+                          gems: int = VOTE_REWARD_GEMS) -> list:
+    sites, ready = vote_sites(), vote_ready_sites(user_id)
     crate_name = crate_name or vote_crate_for(user_id)
     if claimed:
         body = (
             f"### {emoji('ballot_box')} Vote Reward Claimed!\n"
             f"You received **{CRATE_TIERS[crate_name]['emoji']} 1× {crate_name}**, "
-            f"**◈ {money_amt:,}**, **{emoji('gem')} {VOTE_REWARD_GEMS}**, "
-            f"and **{ITEMS['Scratch Pad']['emoji']} 1× Scratch Pad**!\n"
-            f"-# {emoji('star')} Thanks for the support — come back in **{VOTE_COOLDOWN_HOURS}h**."
+            f"**◈ {money_amt:,}**, " + (f"**{emoji('gem')} {gems}**, " if gems else "")
+            + f"and **{ITEMS['Scratch Pad']['emoji']} 1× Scratch Pad**!\n"
+            + (f"{vote_streak_line(user_id)}\n")
+            + (f"-# {emoji('star')} You can still vote on **{VOTE_SITES[ready[0]]['name']}** for another reward."
+               if ready else
+               f"-# {emoji('star')} Thanks for the support — each site again in **{VOTE_COOLDOWN_HOURS}h**.")
         )
-    elif not enabled:
+    elif not sites:
         body = (
             f"### {emoji('ballot_box')} Vote for Idle Hunter\n"
             f"Vote rewards are **paused** — vote checking isn't set up right now, so claims can't be verified.\n"
             f"-# You can still support the bot with the button below."
         )
-    elif not ready:
-        body = (
-            f"### {emoji('ballot_box')} Vote for Idle Hunter\n"
-            f"You've already claimed your vote reward.\n"
-            f"-# Next reward <t:{int(data[user_id]['vote_cd'])}:R>"
-        )
     else:
-        level = data[user_id].get("level", 1)
-        preview_money = int(VOTE_REWARD_MONEY_X * crate_value_scale(level))
-        check_line = (f"-# We check discordbotlist.com for your vote before paying out. "
-                      f"First claim each day gives a **{VOTE_REWARD_CRATE}**, a second one a **{VOTE_REWARD_CRATE_REPEAT}**.")
-        body = (
-            f"### {emoji('ballot_box')} Vote for Idle Hunter\n"
-            f"Vote on discordbotlist.com, then come back and claim your reward:\n"
-            f"-# {CRATE_TIERS[crate_name]['emoji']} 1× {crate_name} · ◈ ~{preview_money:,} "
-            f"· {emoji('gem')} {VOTE_REWARD_GEMS} · {ITEMS['Scratch Pad']['emoji']} 1× Scratch Pad\n"
-            f"-# {emoji('clock')} One claim every **{VOTE_COOLDOWN_HOURS}h**.\n"
-            f"{check_line}"
-        )
-    btns = [{"type": 2, "style": 5, "label": "Vote on discordbotlist.com",
-             "emoji": emoji_partial("ballot_box"), "url": VOTE_URL}]
-    if ready and not claimed:
-        # "star" in the EMOJI registry is "★" (U+2605 BLACK STAR) — a plain
-        # dingbat Discord's button validator rejects as "Invalid emoji". Use
-        # an actual Unicode emoji glyph directly instead of that registry key.
-        btns.append({"type": 2, "style": 3, "label": "Claim Reward",
-                     "emoji": emoji_partial("⭐"), "custom_id": f"vote:claim:{user_id}"})
-    btns.append({"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"nav:back:{user_id}"})
+        status = "\n".join(
+            f"· **{VOTE_SITES[s]['name']}** — "
+            + ("ready to claim" if s in ready else f"next <t:{int(vote_next_ts(user_id, s))}:R>")
+            for s in sites)
+        body = f"### {emoji('ballot_box')} Vote for Idle Hunter\n{status}\n"
+        if ready:
+            body += (
+                ("Vote on a site, then come back and claim. **Each site pays its own reward:**\n" if len(sites) > 1
+                 else "Vote, then come back and claim your reward:\n")
+                + f"-# {vote_reward_line(user_id)}\n"
+                f"{vote_streak_line(user_id)}\n"
+                f"-# {emoji('clock')} Once every **{VOTE_COOLDOWN_HOURS}h** per site. First claim each day gives a "
+                f"**{VOTE_REWARD_CRATE}**, later ones a **{VOTE_REWARD_CRATE_REPEAT}**; gems come with the first "
+                f"{VOTE_GEM_CLAIMS_PER_DAY} claims a day."
+            )
+        else:
+            body += f"-# You've claimed your vote reward.\n{vote_streak_line(user_id)}"
+    rows = [{"type": 1, "components": vote_buttons(user_id, s, s in ready)} for s in sites]
+    back = {"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"nav:back:{user_id}"}
+    if rows:
+        rows.append({"type": 1, "components": [back]})
+    else:
+        rows = [{"type": 1, "components": [
+            {"type": 2, "style": 5, "label": "Vote on discordbotlist.com",
+             "emoji": emoji_partial("ballot_box"), "url": VOTE_URL}, back]}]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": btns},
+        *rows,
     ]}]
 
 @bot.tree.command(name="vote", description="Vote for Idle Hunter and claim a reward")
@@ -26477,7 +26575,15 @@ async def invite_cmd(interaction: discord.Interaction):
     url1 = invite_url()
     url2 = "https://discord.gg/X9JzdxeS8p"
     # Public on purpose (not ephemeral): the invite is meant to be seen and shared.
-    await interaction.response.defer()
+    try:
+        await interaction.response.defer()
+    except discord.DiscordServerError:
+        await asyncio.sleep(1)                       # Discord briefly unavailable: one more try
+        try:
+            await interaction.response.defer()
+        except discord.HTTPException as e:
+            logger.warning("/invite: Discord unavailable (%s)", e)
+            return
     route = Route("POST", "/webhooks/{application_id}/{token}",
                   application_id=interaction.application_id,
                   token=interaction.token)

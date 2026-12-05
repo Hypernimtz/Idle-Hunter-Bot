@@ -401,6 +401,16 @@ def test_check_dbl_recent_vote_without_bot_id_returns_none():
     assert result is None
 
 
+def test_check_topgg_recent_vote_reads_the_v1_answers():
+    vote = {"created_at": "2026-09-28T12:00:00.000Z", "expires_at": "2026-09-29T00:00:00.000Z", "weight": 1}
+    ask = lambda since: (lambda: app.check_topgg_recent_vote("12345", since))
+    assert _with_fake_dbl_response(200, vote, ask(0.0)) is True
+    assert _with_fake_dbl_response(200, vote, ask(time.time() + 10**9)) is False   # older than the last claim
+    assert _with_fake_dbl_response(404, {}, ask(0.0)) is False                     # no active vote
+    assert _with_fake_dbl_response(401, {}, ask(0.0)) is None                      # our problem, not "didn't vote"
+    assert _with_fake_dbl_response(200, {}, ask(0.0)) is None
+
+
 # ─────────────────────────────────────────────────────────────
 # Shared _apply_reward_simple (crate-opening refactor regression)
 # ─────────────────────────────────────────────────────────────

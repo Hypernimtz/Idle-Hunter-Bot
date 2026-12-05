@@ -5730,14 +5730,16 @@ def roll_scratch_pad_prize(value_scale: int = 1) -> dict:
         return {"type": "crate", "name": rdata["name"], "qty": 1}
     return {"type": "money", "amount": 1}
 
-# ── /vote — discordbotlist.com upvote reward ─────────────────────────────
+# ── /vote — discordbotlist.com and Top.gg upvote rewards ─────────────────────────────
 VOTE_URL             = "https://discordbotlist.com/bots/idle-hunter/upvote"
-VOTE_COOLDOWN_HOURS  = 12   # matches discordbotlist's real per-vote cooldown
+TOPGG_VOTE_URL       = "https://top.gg/bot/{bot_id}/vote"
+VOTE_COOLDOWN_HOURS  = 12   # per site; matches the sites' own per-vote cooldown
 VOTE_REWARD_CRATE    = "Epic Crate"        # the first claim of each UTC day ...
 VOTE_REWARD_CRATE_REPEAT = "Rare Crate"    # ... later claims that same day give this (two votes/day is allowed)
 VOTE_CLAIM_WINDOW_HOURS = 24               # a vote older than this never counts, even for a first claim
 VOTE_REWARD_MONEY_X  = 10   # multiples of crate_value_scale(level)
 VOTE_REWARD_GEMS     = 5    # small on purpose — see the gem-faucet budget (100 gems ≈ $1)
+VOTE_GEM_CLAIMS_PER_DAY = 2  # with two sites a player can claim 4x a day; only the first 2 pay gems
 
 # Gold-shop items price_x (see healing_item_price()/item_shop_price() in app.py)
 ITEM_GOLD_SHOP = {

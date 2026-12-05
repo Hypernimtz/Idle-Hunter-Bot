@@ -103,6 +103,56 @@ def test_an_unverified_vote_pays_nothing():
         assert "Couldn't reach" in _click(f"vote:claim:{U}")
 
 
+def test_vote_cash_rises_with_the_daily_streak():
+    tt._reset()
+    d = tt._mk_user(U, level=100, money=0, gems=0)
+    d["daily_streak"], d["last_daily_date"] = 0, ""
+    base = app.vote_money_for(U)
+    d["daily_streak"], d["last_daily_date"] = 50, gd.today_utc()
+    assert app.vote_money_for(U) == int(gd.VOTE_REWARD_MONEY_X * app.crate_value_scale(100) * 1.5) > base
+    with _Patch("tok", True):
+        _click(f"vote:claim:{U}")
+    assert d["money"] == app.vote_money_for(U)
+
+
+def test_two_vote_sites_pay_separately_and_gems_stop_after_two_claims():
+    tt._reset()
+    d = tt._mk_user(U, level=100, money=0, gems=0)
+    old = app.TOPGG_TOKEN, app.check_topgg_recent_vote
+    asked = []
+
+    async def fake(uid, since_ts):
+        asked.append(uid)
+        return True
+    app.TOPGG_TOKEN, app.check_topgg_recent_vote = "tg", fake
+    try:
+        with _Patch("tok", True):
+            panel = json.dumps(app.build_vote_components(U), ensure_ascii=False)
+            assert f"vote:claim:{U}" in panel and f"vote:claimtg:{U}" in panel and "top.gg/bot/" in panel
+            _click(f"vote:claim:{U}")
+            assert d["vote_cd"] > time.time() and app.vote_ready_sites(U) == ["topgg"]
+            _click(f"vote:claimtg:{U}")
+            assert asked == [U] and d["vote_cd_topgg"] > time.time() and app.vote_ready_sites(U) == []
+            assert d["gems"] == 2 * gd.VOTE_REWARD_GEMS and d["items"].get("Scratch Pad") == 2
+            money = d["money"]
+            _click(f"vote:claimtg:{U}")                              # still cooling down: nothing
+            assert d["money"] == money
+            d["vote_cd"] = 0                                          # third claim of the day: no gems
+            _click(f"vote:claim:{U}")
+            assert d["money"] > money and d["gems"] == 2 * gd.VOTE_REWARD_GEMS
+    finally:
+        app.TOPGG_TOKEN, app.check_topgg_recent_vote = old
+
+
+def test_top_gg_is_hidden_and_unpaid_without_its_token():
+    tt._reset()
+    d = tt._mk_user(U, level=100, money=0, gems=0)
+    with _Patch("tok", True):
+        assert "claimtg" not in json.dumps(app.build_vote_components(U))
+        assert "paused" in _click(f"vote:claimtg:{U}")
+    assert d["money"] == 0 and not d.get("crate_inv")
+
+
 def test_streak_payout_bonus_tapers_but_the_streak_still_counts():
     assert app.daily_streak_bonus(0) == 0
     assert app.daily_streak_bonus(30) == 0.30 and app.daily_streak_bonus(100) == 1.0

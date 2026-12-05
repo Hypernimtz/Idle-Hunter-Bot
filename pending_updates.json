@@ -288,5 +288,10 @@
     "key": "2026-12-04-streak-leaderboard",
     "title": "Daily Streak leaderboard",
     "message": "`/leaderboard` has a new **Daily Streak** board: pick it in the stat menu to see who holds the longest `/daily` streak right now. Missed days wear a streak down on the board just as they do when you next claim."
+  },
+  {
+    "key": "2026-12-05-vote-streak",
+    "title": "Vote cash grows with your daily streak",
+    "message": "Your `/vote` cash now rises with your `/daily` streak, using the same bonus as the daily reward. `/vote` is also ready for a second site, **Top.gg**: once it is switched on, each site has its own 12h cooldown and pays its own reward (gems come with your first 2 vote claims each day)."
   }
 ]
