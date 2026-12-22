@@ -138,7 +138,7 @@ from game_data import (
     TRIBE_XP_BOSS, TRIBE_UNLOCK_TREASURY, TRIBE_UNLOCK_BOSS, TRIBE_DEPOSIT_MIN_MONEY,
     TRIBE_PROPOSAL_HOURS, TRIBE_UPGRADE_HISTORY, TRIBE_TREASURY_UPGRADES, tribe_upgrade_cost,
     TRIBE_EMBLEMS, TRIBE_BANNER_COLORS, TRIBE_BANNER_PRICE,
-    TRIBE_BOSS_HP_PER_SCALE, TRIBE_BOSS_DAMAGE, TRIBE_BOSS_MIN_SHARE,
+    TRIBE_BOSS_HP_PER_SCALE, TRIBE_BOSS_DAMAGE, TRIBE_BOSS_DAY_CAP, TRIBE_BOSS_MIN_SHARE,
     TRIBE_BOSS_TREASURY_PER_SCALE, TRIBE_BOSSES,
     # Tribe teamwork: hunting parties, territory, weekly chest
     TRIBE_PARTY_WINDOW_MIN, TRIBE_PARTY_TIERS, TRIBE_PARTY_CP_BONUS,
@@ -4382,7 +4382,7 @@ def _ensure_tribe_fields(td: dict) -> dict:
         active = len([1 for v in prev.get("contrib", {}).values() if v > 0])
         scale  = max(TRIBE_CONTRACT_MIN_GROUP, active)
         td["week"] = {
-            "tag": tag, "contrib": {}, "scale_group": scale,
+            "tag": tag, "contrib": {}, "scale_group": scale, "active": active,
             "contracts": _roll_tribe_contracts(td, scale),
             "explore_biomes": [], "task_members": [], "reroll_used": False, "rerolls": 0,
             "cp": {}, "party_hunts": 0, "held_outpost": False,
@@ -5047,10 +5047,22 @@ def _boss_ensure(td: dict) -> None:
         _tribe_log(td, f"{_boss_spec(b.get('key', '')).get('emoji', '')} **{_boss_spec(b.get('key', ''))['name']}** escaped before it could be brought down.")
     y, w, _ = datetime.now(timezone.utc).isocalendar()
     spec = TRIBE_BOSSES[(y * 53 + w) % len(TRIBE_BOSSES)]
-    scale = max(TRIBE_CONTRACT_MIN_GROUP, td["week"].get("scale_group", TRIBE_CONTRACT_MIN_GROUP))
-    td["boss"] = {"tag": tag, "key": spec["key"], "stage": "active", "damage": {},
-                  "dealt": 0, "max_hp": int(TRIBE_BOSS_HP_PER_SCALE * scale * spec["hp_mult"])}
+    # last week's active hunters; a tribe with no last week counts its members, up to the usual minimum group
+    group = td["week"].get("active") or min(TRIBE_CONTRACT_MIN_GROUP, max(1, len(_tribe_current_members(td))))
+    left  = max(1, min(7, _math.ceil((_week_end_ts() - time.time()) / 86400)))      # days this boss can be fought
+    td["boss"] = {"tag": tag, "key": spec["key"], "stage": "active", "damage": {}, "dealt": 0,
+                  "max_hp": int(TRIBE_BOSS_HP_PER_SCALE * group * spec["hp_mult"] * left / 7),
+                  "cap": TRIBE_BOSS_DAY_CAP, "day": {}}
     _tribe_log(td, f"{spec['emoji']} **{spec['name']}** has appeared! Everyone hunt to bring it down.")
+
+def _boss_day_left(b: dict, uid: str) -> int | None:
+    """Damage this hunter can still deal today. None = no daily limit (a boss that was already
+    being fought when the limit was introduced keeps its old rules)."""
+    if not b.get("cap"):
+        return None
+    day = b.get("day") or {}
+    used = day.get("by", {}).get(str(uid), 0) if day.get("d") == today_utc() else 0
+    return max(0, b["cap"] - used)
 
 def _boss_feed(td: dict, uid: str, source: str, catches: int) -> bool:
     """Add boss damage for one activity. True when this hit defeated it."""
@@ -5066,10 +5078,17 @@ def _boss_feed(td: dict, uid: str, source: str, catches: int) -> bool:
         dmg = TRIBE_BOSS_DAMAGE["quest"]
     elif source == "myth_kill":
         dmg = TRIBE_BOSS_DAMAGE["myth_kill"]
+    uid = str(uid)
     dmg = min(dmg, b["max_hp"] - b["dealt"])
+    left = _boss_day_left(b, uid)
+    if left is not None:
+        dmg = min(dmg, left)
     if dmg <= 0:
         return False
-    uid = str(uid)
+    if left is not None:
+        if (b.get("day") or {}).get("d") != today_utc():
+            b["day"] = {"d": today_utc(), "by": {}}
+        b["day"]["by"][uid] = b["day"]["by"].get(uid, 0) + dmg
     b["dealt"] += dmg
     b["damage"][uid] = b["damage"].get(uid, 0) + dmg
     if b["dealt"] >= b["max_hp"]:
@@ -18274,6 +18293,12 @@ def build_tribe_components(user_id: str, tribe_name: str,
                 body_l.append(f"{emoji('trophy')} **Defeated!** Crates paid to every contributor.")
             mine = b["damage"].get(user_id, 0)
             body_l += ["", f"Your damage: **{mine:,}**"]
+            left_ = _boss_day_left(b, user_id)
+            if left_ is not None and b["stage"] == "active":
+                body_l.append(f"Today: **{b['cap'] - left_}/{b['cap']}** · "
+                              + ("keep hunting!" if left_ else f"you've hit it as hard as you can. Back <t:{next_midnight_ts()}:R>."))
+                days_ = -(-(b["max_hp"] - b["dealt"]) // b["cap"])
+                body_l.append(f"-# {days_} more full day{'s' if days_ != 1 else ''} of hunting between you all brings it down.")
             top = sorted(b["damage"].items(), key=lambda kv: kv[1], reverse=True)[:5]
             if top:
                 body_l += ["", "**Top damage**"]

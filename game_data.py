@@ -4044,12 +4044,15 @@ TRIBE_CONTRACT_CRATES = ("Uncommon Crate", "Uncommon Crate", "Rare Crate")   # p
 # ─────────────────────────────────────────────
 # TRIBE BOSS  ·  one shared boss per week once a tribe reaches TRIBE_UNLOCK_BOSS
 # ─────────────────────────────────────────────
-# HP = TRIBE_BOSS_HP_PER_SCALE * the week's frozen scaling group * the boss's hp_mult
-# (the same group size the weekly contracts use, so a 1-player tribe can't solo it).
-# Normal play deals the damage; a defeated boss pays tribe XP, a treasury gift, a
+# HP = TRIBE_BOSS_HP_PER_SCALE * hunters who were active last week * the boss's hp_mult, less if
+# the boss appears partway through the week (a tribe that has just unlocked it).
+# Normal play deals the damage, up to TRIBE_BOSS_DAY_CAP per hunter per day: everyone needs about
+# three good days whatever their gear, so one veteran can't finish the tribe's week in 20 minutes
+# and a small tribe can still win. a defeated boss pays tribe XP, a treasury gift, a
 # crate per real contributor and a title for the top damage dealer.
 TRIBE_BOSS_HP_PER_SCALE = 1_000
 TRIBE_BOSS_DAMAGE = {"hunt": 1, "catch": 1, "daily": 10, "quest": 15, "myth_kill": 150}
+TRIBE_BOSS_DAY_CAP = 350               # most damage one hunter can deal per day (UTC)
 TRIBE_BOSS_MIN_SHARE = 0.03            # damage share needed to earn the crate
 TRIBE_BOSS_TREASURY_PER_SCALE = 5_000  # ◈ gifted to the treasury on a kill
 TRIBE_BOSSES = [
