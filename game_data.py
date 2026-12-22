@@ -2594,7 +2594,7 @@ TRIBE_EXPEDITIONS = {
             "cliffs":  {"label": "The Cliff Path", "emoji": EMOJI["person_climbing"],
                         "desc": "Exposed and slow, but you see everything coming.",
                         "goal_mult": 1.15, "xp": 1100, "crate": "Rare Crate",
-                        "badge": "recruiter"},
+                        "title": "Cliffwalker"},
         },
     },
     "great_migration": {
@@ -3168,7 +3168,7 @@ def trophy_duration_hours(trophy: str) -> int:
 MARKET_TAX            = 0.05             # of every sale, burned (removed from the economy)
 MARKET_MAX_LISTINGS   = 10               # active listings per seller
 MARKET_LISTING_HOURS  = 72               # unsold listings return to the seller after this
-MARKET_MAX_PRICE      = 100_000_000_000  # per item
+MARKET_PRICE_CAP_X    = 10               # highest price each = this × the item's fair value (app.market_price_cap)
 MARKET_MIN_LEVEL      = 10               # to sell — keeps fresh alt accounts from funnelling loot
 MARKET_MIN_AGE_DAYS   = 3
 
@@ -3714,6 +3714,13 @@ LEVEL_UP_CASH_X       = 8      # catches' worth of ◈ per level gained
 def level_up_cash(level_before: int, level_after: int) -> int:
     """◈ paid for going from ``level_before`` to ``level_after``."""
     return sum(LEVEL_UP_CASH_X * crate_value_scale(lvl) for lvl in range(level_before + 1, level_after + 1))
+
+
+def crate_average_money(crate_name: str, level: int) -> int:
+    """Average ◈ one of these crates pays when it was earned at ``level``."""
+    pool = CRATE_REWARDS.get(crate_name, [])
+    money = sum(w * (d["min_x"] + d["max_x"]) / 2 for w, kind, d in pool if kind == "money" and "min_x" in d)
+    return int(money / max(1, sum(w for w, *_ in pool)) * crate_value_scale(level))
 
 
 def open_crate(crate_name: str, value_scale: int = 1) -> dict:

@@ -249,6 +249,27 @@ def test_boss_defeat_pays_once_and_rewards_top_damage():
     assert td["boss"] is b
 
 
+def test_one_boss_crate_a_week_even_from_two_tribes():
+    _reset()
+    for name, lead in (("T", "L1"), ("T2", "L2")):
+        _mk_tribe(name, lead, level=game_data.TRIBE_UNLOCK_BOSS)
+    _mk_user("H")
+
+    def beat(name, lead, tag=None):
+        td = app.tribe_data[name]
+        b = td["boss"]
+        b.update(stage="active", damage={"H": 900, lead: 100}, dealt=b["max_hp"], tag=tag or b["tag"])
+        app._boss_defeat(td)
+        run(app._boss_pay_out(name))
+        assert b["stage"] == "done"
+    beat("T", "L1")
+    beat("T2", "L2")                                                   # joined another tribe the same week
+    crates = lambda u: sum(app.data[u].get("crate_inv", {}).values())
+    assert crates("H") == 1 and crates("L1") == crates("L2") == 1
+    beat("T2", "L2", "2099-W01")                                       # another week pays again
+    assert crates("H") == 2 and app.data["H"]["stats"]["tribe_bosses"] == 3
+
+
 def test_boss_pay_out_survives_unpaid_rollover():
     _reset()
     td = _mk_tribe("T", "L", level=game_data.TRIBE_UNLOCK_BOSS)
