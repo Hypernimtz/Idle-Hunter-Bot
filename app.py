@@ -344,7 +344,8 @@ def myth_repeat_bounty_range(creature: str) -> tuple[int, int]:
 MYTH_XP_MULT             = 3.0   # mythic kills should out-XP a lucky danger-encounter roll
 MYTH_WIN_HEAL_PCT        = 0.35  # a kill patches you up: +35% of max HP, so a win doesn't mean a medkit bill
 PRESTIGE_MIN_LEVEL    = 1000
-PRESTIGE_MIN_MONEY    = 1_000_000_000
+PRESTIGE_MIN_MONEY    = 1_000_000_000      # the first prestige; see prestige_cost for the later ones
+PRESTIGE_COST_STEP    = PRESTIGE_MIN_MONEY // 10   # each prestige you have adds this much to the next one
 VERIFY_MAX_FAILS      = 5       # wrong /verify codes in a row before a temporary lockout
 VERIFY_LOCK_SECONDS   = 300
 PRESTIGE_BOOST_PER    = 20      # permanent +% Luck / Sell / XP per prestige
@@ -5971,6 +5972,10 @@ def add_personal_boost(user_id: str, stat: str, amount: int) -> None:
     b   = data[user_id].setdefault("boosts", {})
     cur = b.get(stat, 0)
     b[stat] = cur if cur >= MAX_PERSONAL_BOOST else min(MAX_PERSONAL_BOOST, cur + amount)
+
+def prestige_cost(prestige: int) -> int:
+    """◈ needed to go from `prestige` to the next one: 1B, 1.1B, 1.2B ... The only place this is worked out."""
+    return PRESTIGE_MIN_MONEY + PRESTIGE_COST_STEP * max(0, int(prestige))
 
 def get_prestige_boost(user_id: str) -> int:
     return data[user_id].get("prestige", 0) * PRESTIGE_BOOST_PER
@@ -15465,7 +15470,7 @@ TUTORIAL_GUIDE: list[tuple[str, str]] = [
     ("Prestige", (
         f"### {emoji('prestige')} Prestige is the endgame!\n"
         "Hit Level 1,000 and ◈ 1B? You can `/prestige` for a "
-        "**permanent +20% to all boosts**.\n"
+        "**permanent +20% to all boosts**. Each prestige costs ◈ 100M more than the last.\n"
         "-# Tribe, badges, titles and all your gems are kept on prestige — level, gear, "
         "boosts and materials reset."
     )),
@@ -16533,13 +16538,15 @@ def build_prestige_components(user_id: str) -> list:
     parked   = " and ".join(([f"**{tickets:,}** lottery ticket{'s' if tickets != 1 else ''}"] if tickets else [])
                             + ([f"**{listed}** market listing{'s' if listed != 1 else ''}"] if listed else []))
     lvl_ok   = level >= PRESTIGE_MIN_LEVEL
-    money_ok = money >= PRESTIGE_MIN_MONEY
+    cost     = prestige_cost(current)
+    money_ok = money >= cost
     body = (
         f"### {emoji('prestige')} Prestige {next_p}\n"
         f"Current: **Prestige {current}** (+{current * PRESTIGE_BOOST_PER}% all boosts)\n\n"
         f"**Requirements:**\n"
         f"-# {emoji('check_mark') if lvl_ok else emoji('cross_mark')} Level **{PRESTIGE_MIN_LEVEL:,}** (you: {level:,})\n"
-        f"-# {emoji('check_mark') if money_ok else emoji('cross_mark')} **◈ {PRESTIGE_MIN_MONEY:,}** (you: ◈ {money:,})\n\n"
+        f"-# {emoji('check_mark') if money_ok else emoji('cross_mark')} **◈ {cost:,}** (you: ◈ {money:,})\n"
+        f"-# Every prestige costs a little more: the one after this needs ◈ {prestige_cost(next_p):,}.\n\n"
         f"**Reward:** gain **+{PRESTIGE_BOOST_PER}%** permanent Luck, Sell & XP — new total **+{boost}%**\n"
         + (f"{emoji('warning')} You have **{unclaimed}** finished quest{'s' if unclaimed != 1 else ''} you haven't claimed — "
            f"claim {'them' if unclaimed != 1 else 'it'} first, quests are cleared when you prestige.\n" if unclaimed else "")
@@ -22690,7 +22697,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             # (the first reset drops level/money below the requirements).
             if player_in_combat(owner_id) or _fd_staked(owner_id):
                 _busy = True
-            elif data[owner_id]["level"] >= PRESTIGE_MIN_LEVEL and data[owner_id]["money"] >= PRESTIGE_MIN_MONEY:
+            elif data[owner_id]["level"] >= PRESTIGE_MIN_LEVEL and data[owner_id]["money"] >= prestige_cost(data[owner_id].get("prestige", 0)):
                 await market_purge_for_reset(owner_id)
                 new_p = apply_account_reset(owner_id, prestige=True)
                 _ok = True
