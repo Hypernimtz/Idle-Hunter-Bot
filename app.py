@@ -5171,8 +5171,12 @@ async def _boss_pay_out(tname: str) -> None:
                 bb = tribe_data.get(tname, {}).get("boss")
                 if not bb or uid in bb.get("paid", []):
                     continue
-                ci = data[uid].setdefault("crate_inv", {})
-                ci[entry["crate"]] = ci.get(entry["crate"], 0) + 1
+                weeks = data[uid].setdefault("boss_crate_weeks", [])       # one boss crate a week, whatever tribes you were in
+                if bb.get("tag") not in weeks:
+                    weeks.append(bb.get("tag"))
+                    del weeks[:-6]
+                    ci = data[uid].setdefault("crate_inv", {})
+                    ci[entry["crate"]] = ci.get(entry["crate"], 0) + 1
                 if entry.get("title"):
                     _grant_title(uid, entry["title"])
                 st = data[uid].setdefault("stats", {})
