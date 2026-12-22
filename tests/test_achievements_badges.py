@@ -188,6 +188,36 @@ def test_a_catch_achievement_already_paid_is_neither_paid_again_nor_taken_back()
     assert d["money"] == 5 and "Hunting In My Sleep" in app.get_earned_titles("7711")
 
 
+def test_season_laps_after_level_50_give_stars_and_titles_but_nothing_else():
+    S = gd.SEASON_PASS
+    full, lap = S["levels"] * S["xp_per_level"], S["lap_xp"]
+    assert app.season_laps(full - 1) == (0, 0) and app.season_laps(full + lap + 7) == (1, 7)
+    tt._reset()
+    d = tt._mk_user(U, level=1000)
+    old = app.season_phase
+    app.season_phase = lambda *a, **k: "live"
+    try:
+        st = app.season_roll(U)
+        st["xp"] = full + 100
+        d["special_badges"] = [S["badge"]]
+        wallet = (d["money"], d["gems"], dict(d.get("crate_inv") or {}))
+        assert "⭐" not in app.get_badge_display(U)
+        assert "to lap 1" in str(app.build_season_view(U, image=False))
+        st["xp"] = full + lap - 10
+        app._season_award(U, st, {"id": "x", "xp": 60})                      # the task that finishes the lap
+        assert d["season_stars"] == {S["badge"]: 1} and "⭐1" in app.get_badge_display(U)
+        st["xp"] = full + 3 * lap
+        app.season_roll(U)
+        app.season_roll(U)
+        assert d["season_stars"][S["badge"]] == 3 and d["earned_titles"].count(S["lap_titles"][3]) == 1
+        assert (d["money"], d["gems"], dict(d.get("crate_inv") or {})) == wallet
+        assert "⭐3" in str(app.build_season_top(U)) and "weeks long" not in str(app.build_season_info(U))
+        app.apply_account_reset(U, prestige=True)
+        assert d["season_stars"][S["badge"]] == 3
+    finally:
+        app.season_phase = old
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 

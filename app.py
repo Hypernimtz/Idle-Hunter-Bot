@@ -12899,7 +12899,7 @@ def get_badge_display(user_id: str) -> str:
         parts.append(ico if ico else f"`{bdef['abbr']}{'🏆' if tier == 2 else '🥇'}`")
     for badge_key in _special_badge_keys(user_id):
         ico = badge_emoji(badge_key, 1)
-        parts.append(ico if ico else f"`{SPECIAL_BADGES[badge_key]['abbr']}★`")
+        parts.append((ico if ico else f"`{SPECIAL_BADGES[badge_key]['abbr']}★`") + season_badge_stars(user_id, badge_key))
     return " ".join(parts) if parts else ""
 
 def _badge_tier(user_id: str, badge_key: str) -> int:
@@ -25412,6 +25412,39 @@ def season_level(xp: int) -> int:
     return min(SEASON_PASS["levels"], max(0, int(xp)) // SEASON_PASS["xp_per_level"])
 
 
+def season_laps(xp: int) -> tuple:
+    """(laps finished, XP into the current lap) after the last season level."""
+    over = max(0, int(xp) - SEASON_PASS["levels"] * SEASON_PASS["xp_per_level"])
+    return divmod(over, SEASON_PASS["lap_xp"])
+
+
+def season_level_text(xp: int) -> str:
+    laps = season_laps(xp)[0]
+    return f"level {season_level(xp)}" + (f" · ⭐{laps}" if laps else "")
+
+
+def season_badge_stars(user_id: str, badge_key: str) -> str:
+    """The stars a player's laps have put on that season's badge (kept after the season ends)."""
+    n = (data.get(user_id, {}).get("season_stars") or {}).get(badge_key, 0)
+    return f"⭐{n}" if n else ""
+
+
+def _season_lap_sync(user_id: str) -> None:
+    """Hand out the stars and titles for laps finished so far. Safe to call any number of times."""
+    d, st = data[user_id], season_state(user_id)
+    laps, had = season_laps(st["xp"])[0], (d.get("season_stars") or {}).get(SEASON_PASS["badge"], 0)
+    if laps <= had:
+        return
+    d.setdefault("season_stars", {})[SEASON_PASS["badge"]] = laps
+    got = []
+    for need, title in SEASON_PASS["lap_titles"].items():
+        if laps >= need:
+            got += _grant_event_reward(user_id, title=title)
+    st["notes"] = (st.get("notes", []) + [f"⭐ Season lap **{laps}** finished: your season badge has {laps} star{'s' if laps != 1 else ''}"
+                                          + (f", and you earned the {' and '.join(got)}" if got else "")])[-SEASON_NOTES_MAX:]
+    mark_user_dirty(user_id)
+
+
 def _season_eligible(user_id: str, t: dict) -> bool:
     need = t.get("need")
     if need == "ammo":
@@ -25451,6 +25484,7 @@ def season_roll(user_id: str) -> dict:
         st["w_week"] = wk
         st["weekly"] = _season_pick(user_id, SEASON_WEEKLY_TASKS, 3, "w" + wk)
         mark_user_dirty(user_id)
+    _season_lap_sync(user_id)                  # XP earned past the last level before laps existed counts too
     return st
 
 
@@ -25481,6 +25515,7 @@ def _season_award(user_id: str, st: dict, t: dict) -> tuple:
     _season_stamp(user_id)
     st["xp"] += t["xp"]
     _season_stamp(user_id)
+    _season_lap_sync(user_id)
     st["tasks_done"] = st.get("tasks_done", 0) + 1
     t["claimed"] = True
     after = season_level(st["xp"])
@@ -25632,6 +25667,7 @@ def season_menu_line(user_id: str) -> str:
     st = season_state(user_id)
     n = len(season_claimable(user_id))
     return (f"{SEASON_PASS['emoji']} **{SEASON_PASS['name']}** · level {season_level(st['xp'])}/{SEASON_PASS['levels']}"
+            + (f" · ⭐{season_laps(st['xp'])[0]}" if season_laps(st["xp"])[0] else "")
             + (f" · **{n}** reward{'s' if n != 1 else ''} to claim" if n else ""))
 
 
@@ -25894,7 +25930,12 @@ def _season_head(user_id: str) -> str:
     per = SEASON_PASS["xp_per_level"]
     ph_ = season_phase()
     if lvl >= SEASON_PASS["levels"]:
-        bar_line = f"**Level {lvl}/{SEASON_PASS['levels']}** — maxed out! 🎉"
+        laps, into = season_laps(st["xp"])
+        bar, pct = ui_progress(into, SEASON_PASS["lap_xp"])
+        nxt = next(((n, t) for n, t in SEASON_PASS["lap_titles"].items() if n > laps), None)
+        bar_line = (f"**All {lvl} levels done** 🎉 · ⭐ **{laps}** lap{'s' if laps != 1 else ''}\n"
+                    f"{into:,}/{SEASON_PASS['lap_xp']:,} XP to lap {laps + 1}: a star on your season badge"
+                    + (f" (lap {nxt[0]}: title \"{nxt[1]}\")" if nxt else "") + f"\n{bar} {pct}")
     else:
         bar, pct = ui_progress(st["xp"] - lvl * per, per)
         bar_line = f"**Level {lvl}/{SEASON_PASS['levels']}** · {st['xp'] - lvl * per}/{per} XP to level {lvl + 1}\n{bar} {pct}"
@@ -25969,7 +26010,7 @@ def build_season_tasks(user_id: str) -> list:
     notes = "\n".join(f"-# {n}" for n in st.get("notes", [])[-3:])
     body = (f"### {SEASON_PASS['emoji']} Season Tasks\n"
             f"-# Finish tasks to earn **Season XP** — every {SEASON_PASS['xp_per_level']} XP is a level with a free reward. "
-            f"You are level **{season_level(st['xp'])}** ({st['xp']:,} XP).")
+            f"You are **{season_level_text(st['xp'])}** ({st['xp']:,} XP).")
     live = season_phase() == "live"
     waiting_xp = sum(t["xp"] for t in _season_unclaimed(st))
     return [{"type": 17, "accent_color": 0xB59BFF, "spoiler": False, "components": [
@@ -25992,9 +26033,11 @@ def build_season_tasks(user_id: str) -> list:
 def build_season_info(user_id: str) -> list:
     S = SEASON_PASS
     body = (f"### {S['emoji']} {S['name']} — Season {S['id']}\n*{S['tagline']}*\n\n"
-            f"A season is a few weeks long. Do your normal hunting, finish **season tasks** for **Season XP**, and climb the track — "
+            f"This season ends <t:{season_end_ts()}:D>. Do your normal hunting, finish **season tasks** for **Season XP**, and climb the track — "
             f"**{S['levels']} levels**, a free reward on every one. Rewards are crates, items, healing, a few gems, titles and "
-            f"keepsakes for your profile; nothing here changes what the game pays.\n\n"
+            f"keepsakes for your profile; nothing here changes what the game pays.\n"
+            f"After level {S['levels']}, every {S['lap_xp']:,} Season XP is a **lap**: a star on your season badge, and a title at laps "
+            f"{', '.join(str(n) for n in S['lap_titles'])}.\n\n"
             f"**How to play it**\n"
             f"- `/season tasks` — 3 daily and 3 weekly tasks (they count what quests count). Finish one, then press **Claim tasks** to get its Season XP.\n"
             f"- `/season view` — the pass, ten levels a page. **Claim** collects everything you've unlocked.\n"
@@ -26020,7 +26063,7 @@ def build_season_top(user_id: str) -> list:
         rows.append((st["xp"], uid))
     rows.sort(reverse=True)
     medals = ["🥇", "🥈", "🥉"]
-    lines = [f"{medals[i] if i < 3 else f'`{i + 1}.`'} **{get_username(uid)}** — level {season_level(xp)} · {xp:,} XP"
+    lines = [f"{medals[i] if i < 3 else f'`{i + 1}.`'} **{get_username(uid)}** — {season_level_text(xp)} · {xp:,} XP"
              for i, (xp, uid) in enumerate(rows[:10])]
     mine = next((i + 1 for i, (_, uid) in enumerate(rows) if uid == user_id), None)
     body = (f"### {SEASON_PASS['emoji']} Season Top\n" + ("\n".join(lines) if lines else "-# Nobody has earned any Season XP yet — be the first!")
