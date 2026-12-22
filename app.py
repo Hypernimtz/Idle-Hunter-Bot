@@ -321,6 +321,8 @@ FIGHT_MONSTER_DMG      = 2.0     # one normal hit = this x (9 + tier/4 .. 15 + t
 FIGHT_LUCK_ACC_CAP     = 8       # luck adds 1% to hit per 25 luck, up to this much (prestige luck has no limit)
 FIGHT_POWER_TIRED      = 30      # a second Power Attack in a row is this much less likely to land
 FIGHT_REST_HEAL        = (6, 12) # HP recovered by Defend when there is nothing to block ...
+ANIMAL_FIGHT_DMG       = 1.65    # a dangerous animal's normal hit, times this (each move then has its own power)
+ANIMAL_REST_HEAL_CAP   = 1       # how often Defend lets you catch your breath in an animal fight
 FIGHT_REST_HEAL_CAP    = 3       # ... but only this many times a fight (no stalling)
 MYTH_FIRST_KILL_VALUE_MULT = 5          # first mythic kill ever: 5× the creature's value
 MYTH_FIRST_KILL_GEMS       = 100
@@ -11380,13 +11382,30 @@ def build_refer_components(user_id: str, code: str,
 # always. Reuses the SAME ambush/normal/shaken vocabulary as myth tracking
 # (Sprint 4) rather than inventing new terms, but as a single roll — a full
 # multi-step tracking dialogue doesn't fit a hunt that can fire every 3s.
-# data[uid]["fight"] = {kind:"animal", animal, biome, eid, mhp, mhp_max, turn,
-#                        guard, log, bonus}. Player HP lives in
+# data[uid]["fight"] = {kind:"animal", animal, biome, eid, mhp, mhp_max, turn, tell,
+#                        moves, acts, log, bonus}: the same "read its next move" rounds as the
+# mythic fight below (FIGHT_TELLS / FIGHT_REPLIES in game_data.py). Player HP lives in
 # data[uid]["health"] — the same pool the mythic fight below now also uses.
 
 def animal_fight_active(user_id: str) -> bool:
     f = data.get(user_id, {}).get("fight")
     return bool(f and f.get("kind") == "animal")
+
+def _animal_style(behavior: str) -> str:
+    return behavior if behavior in FIGHT_STYLES else "timid"
+
+def _animal_fight_ensure(user_id: str) -> dict | None:
+    """The live animal fight, with the animal's next move picked (a fight that was already running
+    when the fight rules changed gets one here; its HP and round are kept)."""
+    f = data[user_id].get("fight")
+    if not f or f.get("kind") != "animal":
+        return None
+    if "tell" not in f:
+        f.pop("guard", None)
+        f["tell"] = ({"m": "open"} if f.get("bonus") == "ambush" and f.get("turn", 1) == 1
+                     else fight_next_tell(_animal_style(animal_combat_stats(f["animal"], f.get("biome"))["behavior"]), [], []))
+        mark_user_dirty(user_id)
+    return f
 
 def _animal_encounter_roll(user_id: str, stats: dict, biome: str | None = None) -> str:
     """One-shot ambush determination for a normal danger encounter. Returns
@@ -11432,9 +11451,10 @@ def start_animal_encounter(user_id: str, animal: str, biome: str) -> dict:
         h["hp"] = max(1, h["hp"] - pre_dmg)
     data[user_id]["fight"] = {
         "kind": "animal", "animal": animal, "biome": biome, "eid": secrets.token_hex(4),
-        "mhp": mhp, "mhp_max": stats["hp"], "turn": 1, "guard": False,
+        "mhp": mhp, "mhp_max": stats["hp"], "turn": 1,
         "log": [], "bonus": bonus, "ts": time.time(),
     }
+    _animal_fight_ensure(user_id)
     st = data[user_id].setdefault("stats", {})
     st["animal_fights_started"] = st.get("animal_fights_started", 0) + 1
     analytics(user_id, "animal_encounter", animal=animal, biome=biome, bonus=bonus)
@@ -11521,8 +11541,8 @@ def _animal_fight_ko(user_id: str, name: str, biome: str) -> dict:
 def animal_fight_turn(user_id: str, action: str) -> dict:
     """Resolve one round. Mutates — call inside a user_transaction.
     Returns {kind: 'ongoing'|'win'|'ko'|'escape'|'none'}."""
-    f = data[user_id].get("fight")
-    if not f or f.get("kind") != "animal":
+    f = _animal_fight_ensure(user_id)
+    if not f or action not in FIGHT_ACTIONS:
         return {"kind": "none"}
     name  = f["animal"]
     biome = f.get("biome", data[user_id].get("biome", "village"))
@@ -11552,63 +11572,61 @@ def animal_fight_turn(user_id: str, action: str) -> dict:
         mark_user_dirty(user_id)
         return {"kind": "escape", "animal": name, "hurt": hurt}
 
+    move  = f["tell"]["m"]
+    rep   = _fight_reply(f, action)
+    opens = rep.get("opens") == "always"
+    ico   = animal_emoji(name)
+    _fight_learn(user_id, f, action)
     stim_mult = 1 + item_buff_value(user_id, "hunters_stim") / 100
     dealt = 0
-    if action == "attack":
-        if random.random() < min(0.97, acc):
-            dealt = int(R(dmin, dmax) * stim_mult)
-            log.append(f"{emoji('target')} You hit the {name} for **{dealt}**.")
+    if action in ("attack", "power"):
+        hit = (acc * 100 if action == "attack" else POWER_ATTACK_ACCURACY * 100) + rep.get("acc", 0)
+        if action == "power" and _fight_tired(f):
+            hit -= FIGHT_POWER_TIRED
+        if R(1, 100) <= hit:
+            dealt = max(1, int(R(dmin, dmax) * stim_mult * (POWER_ATTACK_DAMAGE_MULT if action == "power" else 1) * rep.get("dmg", 1)))
+            opens = opens or rep.get("opens") == "hit"
+            log.append(_fight_hit_line(action, move, dealt))
         else:
-            log.append(f"{emoji('target')} Your shot goes wide.")
-    elif action == "power":
-        if random.random() < POWER_ATTACK_ACCURACY:
-            dealt = int(R(dmin, dmax) * POWER_ATTACK_DAMAGE_MULT * stim_mult)
-            log.append(f"{emoji('impact')} Power attack connects for **{dealt}**!")
-        else:
-            log.append(f"{emoji('impact')} You overcommit and miss completely.")
+            log.append(_fight_miss_line(action))
         # Swamp: the noise of a power attack can draw a second hunter (louder gear, likelier; quiet gear, less so).
-        loud = frule.get("loud_hit", 0.0) * (1 + 0.5 * _gear(user_id)["noise"])
+        loud = frule.get("loud_hit", 0.0) * (1 + 0.5 * _gear(user_id)["noise"]) if action == "power" else 0
         if loud > 0 and stats["damage"][1] > 0 and random.random() < loud:
             f["_loud"] = True
     elif action == "defend":
-        f["guard"] = True
-        log.append(f"{emoji('shield')} You brace for its counterattack.")
+        if rep.get("rest"):
+            log.append(_fight_rest(user_id, f, ANIMAL_REST_HEAL_CAP))
+        elif rep.get("counter"):
+            dealt = max(1, int(R(dmin, dmax) * stim_mult * rep["counter"]))
+            log.append(f"{_fa_icon('defend')} Blocked! You hit back for **{dealt}**.")
+    elif action == "dodge" and move in ("guard", "open"):
+        log.append(f"{_fa_icon('dodge')} You dive aside. Nothing was coming.")
     elif action == "heal":
         log.append(combat_heal(user_id))
-    else:
-        return {"kind": "none"}
 
     if dealt:
         f["mhp"] = max(0, f["mhp"] - dealt)
     if f["mhp"] <= 0:
-        f["log"] = (f.get("log", []) + log)[-4:]
         return _animal_fight_win(user_id, name, biome)
 
-    # ── the animal's turn ──
-    guarded = f.pop("guard", False)
-    if stats["damage"][1] > 0 and random.random() < stats["attack_chance"]:
-        base = R(*stats["damage"])
-        mdmg = max(1, int(base * 0.4)) if guarded else base
-        mdmg = max(1, int(mdmg * (1 - item_buff_value(user_id, "iron_plating") / 100)))
-        if guarded:
-            log.append(f"{emoji('shield')} It lunges — your guard soaks most of it (**{mdmg}**).")
-        else:
-            log.append(f"{emoji('warning')} The {name} strikes back for **{mdmg}**.")
+    # ── the animal's move ──
+    if move != "open" and stats["damage"][1] > 0:
+        mdmg = R(*stats["damage"]) * ANIMAL_FIGHT_DMG * FIGHT_TELLS[move]["power"] * rep.get("taken", 1.0)
+        mdmg = max(1, int(mdmg * (1 - item_buff_value(user_id, "iron_plating") / 100))) if mdmg > 0 else 0
         h["hp"] = max(0, h["hp"] - mdmg)
-    else:
-        log.append(f"The {name} hesitates.")
+        log.append(_fight_taken_line(ico, action, move, mdmg))
 
     if f.pop("_loud", False):                         # swamp: a second hunter answers the noise
         extra = max(1, int(R(*stats["damage"]) * 0.7))
         h["hp"] = max(0, h["hp"] - extra)
         log.append(f"{emoji('warning')} The noise draws a second hunter out of the water — it rakes you for **{extra}**!")
 
-    f["turn"] = f.get("turn", 1) + 1
+    _fight_advance(f, action, _animal_style(stats["behavior"]), opens)
     th = frule.get("turn_hp")                         # desert heat / tundra cold / volcanic ash wear you down in long fights
     if th and f["turn"] - 1 >= th[0] and h["hp"] > 0:
         h["hp"] = max(0, h["hp"] - th[1])
         log.append(f"The land wears at you (**-{th[1]} HP**).")
-    f["log"] = (f.get("log", []) + log)[-4:]
+    f["log"] = log[-5:]
     if h["hp"] <= 0:
         return _animal_fight_ko(user_id, name, biome)
     mark_user_dirty(user_id)
@@ -11616,8 +11634,8 @@ def animal_fight_turn(user_id: str, action: str) -> dict:
 
 def build_animal_fight_components(user_id: str, intro: bool = False,
                                   extra_catches: list | None = None) -> list:
-    f = data[user_id].get("fight")
-    if not f or f.get("kind") != "animal":
+    f = _animal_fight_ensure(user_id)
+    if not f:
         return build_menu_components(user_id, data[user_id].get("_display_name", "Hunter"))
     name = f["animal"]
     ico = animal_emoji(name)
@@ -11652,24 +11670,27 @@ def build_animal_fight_components(user_id: str, intro: bool = False,
         f"{log_txt}"
     )
     _fr = biome_rule(biome).get("fight_blurb") if FEATURE_BIOME_RULES else ""
-    if _fr:
+    first_round = f.get("turn", 1) == 1               # the standing facts once, then only what just happened
+    if _fr and first_round:
         body += f"\n-# {BIOME_EMOJIS.get(biome, '')} **{biome_rule(biome)['name']}** — {_fr}"
-    if FEATURE_GEAR_ROLES:
+    if FEATURE_GEAR_ROLES and first_round:
         body += f"\n-# {_gear_summary(user_id)}"
     heal_avail = any(n > 0 for n in data[user_id].get("healing_inv", {}).values())
     eid = f["eid"]
     def _abtn(action, label, style, emj, disabled=False):
         return {"type": 2, "style": style, "label": label, "emoji": emoji_partial(emj),
-                "disabled": disabled, "custom_id": f"hunt:afight:{action}:{eid}:{user_id}"}
+                "disabled": disabled, "custom_id": f"hunt:afight:{action}:{_fight_ref(f)}:{user_id}"}
     return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
         _art_block(head, ico, name),
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [_abtn("attack", "Attack", 3, "bow"),
-                                    _abtn("power", "Power Attack", 1, "impact")]},
-        {"type": 1, "components": [_abtn("defend", "Defend", 2, "shield"),
-                                    _abtn("heal", "Heal", 2, "adhesive_bandage", disabled=not heal_avail),
-                                    _abtn("flee", "Flee", 4, "runner")]},
+        {"type": 10, "content": _fight_tell_text(user_id, f)},
+        {"type": 1, "components": [_abtn("attack", "Attack", 1, "bow"),
+                                    _abtn("power", "Power Attack", 1, "impact"),
+                                    _abtn("defend", "Defend", 1, "shield"),
+                                    _abtn("dodge", "Dodge", 1, "dash")]},
+        {"type": 1, "components": [_abtn("heal", "Heal", 2, "adhesive_bandage", disabled=not heal_avail),
+                                    _abtn("flee", "Flee", 2, "runner")]},
         *([_ar] if (_ar := _gear_select_row(user_id, "afight", eid)) else []),
     ]}]
 
@@ -11990,8 +12011,9 @@ def _start_beginner_challenge(user_id: str) -> str:
     data[user_id]["fight"] = {
         "kind": "animal", "animal": animal, "biome": "village",
         "eid": secrets.token_hex(4), "mhp": soft_hp, "mhp_max": stats["hp"],
-        "turn": 1, "guard": False, "log": [], "bonus": "ambush", "challenge": True,
+        "turn": 1, "log": [], "bonus": "ambush", "challenge": True,
     }
+    _animal_fight_ensure(user_id)
     st = data[user_id].setdefault("stats", {})
     st["animal_fights_started"] = st.get("animal_fights_started", 0) + 1
     analytics(user_id, "beginner_challenge_started", animal=animal)
@@ -12114,6 +12136,47 @@ def _fight_learn(user_id: str, st: dict, action: str) -> None:
         if seen.get(m, 0) < FIGHT_HINTS_UNTIL:
             seen[m] = seen.get(m, 0) + 1
 
+def _fight_hit_line(action: str, move: str, dealt: int) -> str:
+    """What your attack did, in the words of the move it met."""
+    if move == "guard":
+        return (f"{_fa_icon('power')} You smash its guard for **{dealt}**! It reels." if action == "power"
+                else f"{_fa_icon('attack')} It glances off its guard: only **{dealt}**. A **Power Attack** gets through.")
+    if move == "charge" and action == "power":
+        return f"{_fa_icon('power')} **Interrupted!** You break its focus for **{dealt}**."
+    if move == "open":
+        return f"{_fa_icon(action)} Right in the opening: **{dealt}**!"
+    return f"{_fa_icon(action)} You hit it for **{dealt}**."
+
+def _fight_miss_line(action: str) -> str:
+    return f"{_fa_icon('power')} You swing hard and miss." if action == "power" else f"{_fa_icon('attack')} You miss."
+
+def _fight_taken_line(ico: str, action: str, move: str, dmg: int) -> str:
+    """What its move did to you."""
+    if dmg <= 0:
+        return (f"{_fa_icon('dodge')} You slip past the blow. **It crashes down, wide open!**" if move == "heavy"
+                else f"{ico} It holds its ground.")
+    if action == "defend":
+        return f"{ico} Your guard takes most of it: **-{dmg} HP**."
+    if action == "dodge":
+        return f"{ico} Too quick to dodge cleanly: **-{dmg} HP**."
+    if move == "guard":
+        return f"{ico} It snaps back at you: **-{dmg} HP**."
+    return f"{ico} {FIGHT_TELLS[move]['name']}: **-{dmg} HP**."
+
+def _fight_rest(user_id: str, st: dict, cap: int) -> str:
+    """Defend with nothing to block: catch your breath, a few times a fight."""
+    if st.get("rests", 0) >= cap:
+        return f"{_fa_icon('defend')} Nothing to block, and you're too winded to recover more."
+    st["rests"] = st.get("rests", 0) + 1
+    h = data[user_id]["health"]
+    heal = max(0, min(random.randint(*FIGHT_REST_HEAL), effective_max_hp(user_id) - h["hp"]))
+    h["hp"] += heal
+    return f"{_fa_icon('defend')} Nothing to block. You catch your breath (+{heal} HP)."
+
+def _fight_tired(st: dict) -> bool:
+    """A Power Attack throws you off balance: a second one straight after is far less likely to land."""
+    return st.get("acts", [""])[-1] == "power"
+
 def _fight_advance(st: dict, action: str, style: str, opens: bool, blur: float = 0.0) -> None:
     """End of a round: remember it and pick what the creature does next."""
     m = st["tell"]["m"]
@@ -12140,6 +12203,8 @@ def _fight_tell_text(user_id: str, st: dict) -> str:
     out = f"### {t['icon']} {t['name']}\n{line}"
     if data[user_id].get("fight_learned", {}).get(m, 0) < FIGHT_HINTS_UNTIL:
         out += f"\n-# {t['hint']}"
+    if _fight_tired(st):
+        out += "\n-# You're still off balance: another Power Attack right away will probably miss."
     return out
 
 def _myth_monster_hp(biome: str) -> int:
@@ -12366,31 +12431,17 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
             if get_ammo_count(user_id, an) == 0:
                 data[user_id]["equipped_ammo"] = None
         acc = (FIGHT_ATTACK_ACC if action == "attack" else FIGHT_POWER_ACC + pk_acc_b) + acc_b + rep.get("acc", 0)
-        if action == "power" and b.get("acts", [""])[-1] == "power":
+        if action == "power" and _fight_tired(b):
             acc -= FIGHT_POWER_TIRED
         if R(1, 100) <= acc:
             dealt = _land_hit(max(1, int(_raw() * (FIGHT_POWER_DMG if action == "power" else 1) * rep.get("dmg", 1))))
             opens = opens or rep.get("opens") == "hit"
-            if move == "guard":
-                log.append(f"{_fa_icon('power')} You smash its guard for **{dealt}**! It reels." if action == "power"
-                           else f"{_fa_icon('attack')} It glances off its guard: only **{dealt}**. A **Power Attack** gets through.")
-            elif move == "charge" and action == "power":
-                log.append(f"{_fa_icon('power')} **Interrupted!** You break its focus for **{dealt}**.")
-            elif move == "open":
-                log.append(f"{_fa_icon(action)} Right in the opening: **{dealt}**!")
-            else:
-                log.append(f"{_fa_icon(action)} You hit it for **{dealt}**.")
+            log.append(_fight_hit_line(action, move, dealt))
         else:
-            log.append(f"{_fa_icon(action)} You swing hard and miss." if action == "power" else f"{_fa_icon(action)} You miss.")
+            log.append(_fight_miss_line(action))
     elif action == "defend":
         if rep.get("rest"):
-            if b.get("rests", 0) < FIGHT_REST_HEAL_CAP:
-                b["rests"] = b.get("rests", 0) + 1
-                heal = min(R(*FIGHT_REST_HEAL), effective_max_hp(user_id) - h["hp"])
-                h["hp"] += max(0, heal)
-                log.append(f"{_fa_icon('defend')} Nothing to block. You catch your breath (+{max(0, heal)} HP).")
-            else:
-                log.append(f"{_fa_icon('defend')} Nothing to block, and you're too winded to recover more.")
+            log.append(_fight_rest(user_id, b, FIGHT_REST_HEAL_CAP))
         elif rep.get("counter"):
             dealt = _land_hit(max(1, int(_raw() * rep["counter"])))
             log.append(f"{_fa_icon('defend')} Blocked! You hit back for **{dealt}**.")
@@ -12413,7 +12464,7 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
             log.append(f"{ico} It keeps gathering power. **Brace yourself!**")
     elif move != "open":
         if share <= 0:
-            log.append(f"{_fa_icon('dodge')} You slip past the blow. **It crashes down, wide open!**" if move == "heavy" else f"{ico} It holds its ground.")
+            log.append(_fight_taken_line(ico, action, move, 0))
         else:
             mdmg = R(9 + diff // 4, 15 + diff // 2) * FIGHT_MONSTER_DMG * share
             if b.get("cornered"):
@@ -12429,14 +12480,8 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
             h["hp"] = max(0, h["hp"] - mdmg)
             if move == "unleash":
                 log.append(f"{ico} *{c.get('call', 'A savage roar')}*: **-{mdmg} HP**" + (" through your guard." if action == "defend" else "!"))
-            elif action == "defend":
-                log.append(f"{ico} Your guard takes most of it: **-{mdmg} HP**.")
-            elif action == "dodge":
-                log.append(f"{ico} Too quick to dodge cleanly: **-{mdmg} HP**.")
-            elif move == "guard":
-                log.append(f"{ico} It snaps back at you: **-{mdmg} HP**.")
             else:
-                log.append(f"{ico} {FIGHT_TELLS[move]['name']}: **-{mdmg} HP**.")
+                log.append(_fight_taken_line(ico, action, move, mdmg))
         if b.get("cornered") and not opens and move in ("quick", "heavy") and random.random() < FIGHT_CORNERED_OPENS:
             opens = True
             log.append(f"{ico} Desperate, it overreaches!")
@@ -13752,17 +13797,15 @@ def build_myth_fight_components(user_id: str, intro: bool = False) -> list:
         f"\n-# {emoji('warning')} You're fighting up close, so it hurts you more. "
         + (f"Load {FIGHT_SHOOT_AMMO}+ ammo to keep your distance." if tool_needs_ammo(data[user_id].get("tool", "Bare Hands"))
            else "A bow or gun with ammo keeps your distance."))
-    tired = ("\n-# You're still off balance: another Power Attack right away will probably miss."
-             if b.get("acts", [""])[-1] == "power" else "")
     gear = _gear(user_id)
     mult = gear["dmg"] * gear["myth_dmg"]
     weapon = (f"\n-# {tool_emoji(data[user_id].get('tool', 'Bare Hands'))} **{data[user_id].get('tool', 'Bare Hands')}** hits Mythicals for ×{mult:.2g}."
-              + (" **Slayer** weapons hit them hardest (×1.7)." if mult < 1.5 else "")) if FEATURE_GEAR_ROLES else ""
+              + (" **Slayer** weapons hit them hardest (×1.7)." if mult < 1.5 else "")) if FEATURE_GEAR_ROLES and b.get("turn", 1) == 1 else ""
     return [{"type": 17, "accent_color": 0x4B0082, "spoiler": False, "components": [
         _myth_art_block(head, name),
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
-        {"type": 10, "content": _fight_tell_text(user_id, b) + tired + no_ammo + weapon},
+        {"type": 10, "content": _fight_tell_text(user_id, b) + no_ammo + weapon},
         {"type": 1, "components": [_btn("attack", 1), _btn("power", 1), _btn("defend", 1), _btn("dodge", 1)]},
         {"type": 1, "components": [
             _btn("heal", 2, disabled=not any(data[user_id].get("healing_inv", {}).get(n, 0) > 0
@@ -21333,24 +21376,27 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         if parts[1] == "afight":
-            # custom_id: hunt:afight:<action>:<eid>:<uid> — a normal dangerous-
+            # custom_id: hunt:afight:<action>:<eid>.<round>:<uid> — a normal dangerous-
             # animal fight (separate from the mythic hunt:fight above).
             init_user(owner_id)
             action = parts[2] if len(parts) >= 5 else ""
             eid    = parts[3] if len(parts) >= 5 else None
-            f = data[owner_id].get("fight")
-            if not f or f.get("kind") != "animal" or f.get("eid") != eid:
+            f = _animal_fight_ensure(owner_id)
+            if not f or f.get("eid") != (eid or "").split(".")[0]:
                 await smart_update_v2(interaction,
                     build_menu_components(owner_id, interaction.user.display_name))
                 return
             _challenge = False
             _challenge_line = ""
             async with user_transaction(owner_id):
-                f = data[owner_id].get("fight")
+                f = _animal_fight_ensure(owner_id)
                 _challenge = bool(f and f.get("challenge"))
-                outcome = (animal_fight_turn(owner_id, action)
-                           if f and f.get("kind") == "animal" and f.get("eid") == eid
-                           else {"kind": "none"})
+                if not f or f.get("eid") != eid.split(".")[0]:
+                    outcome = {"kind": "none"}
+                elif eid != _fight_ref(f) or action not in FIGHT_ACTIONS:
+                    outcome = {"kind": "ongoing"}      # a double click or an old message: just redraw this round
+                else:
+                    outcome = animal_fight_turn(owner_id, action)
                 if _challenge and outcome.get("kind") == "win":
                     _challenge_line = _grant_beginner_challenge_reward(owner_id)     # one-time
             k = outcome.get("kind")

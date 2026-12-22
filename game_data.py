@@ -5351,8 +5351,8 @@ ANIMAL_ENCOUNTER_XP_MULT       = 2.0
 ANIMAL_ENCOUNTER_HEALTHY_BONUS = 0.10
 # Power Attack: a harder swing that misses more often. Its real job is breaking a guard
 # and interrupting a wind-up (see FIGHT_REPLIES).
-POWER_ATTACK_ACCURACY     = 0.70
-POWER_ATTACK_DAMAGE_MULT  = 1.6
+POWER_ATTACK_ACCURACY     = 0.60
+POWER_ATTACK_DAMAGE_MULT  = 1.4
 
 # ── THE FIGHT LANGUAGE (mythic creatures AND dangerous animals) ──
 # The creature picks its next move BEFORE you act and the panel shows it, so every round is a
