@@ -3766,8 +3766,8 @@ tribe_data: dict[str, dict] = {}
 # Dirty-tracking for the per-transaction flush. Backend's transaction context
 # managers flush on every exit; without this they re-serialise *every* user on
 # *every* mutation. These wrappers mark the owning user so the flush callback
-# (registered in on_ready) writes just the changed rows. The 20s autosave_users
-# loop stays a full write as the safety net for out-of-transaction mutations.
+# (registered in on_ready) writes just the changed rows. The autosave_users loop
+# is the safety net for mutations nobody marked: it compares every player.
 _dirty_users: set[str] = set()
 
 # ── Item ledger ─────────────────────────────────────────────────────────────
@@ -3858,18 +3858,33 @@ async def load_all_data():
     """Load all user and tribe data from SQLite on startup"""
     global data, tribe_data
     
-    # Load all users
+    # Load and migrate all users, a few per step so the connection to Discord stays alive. They go into a local dict:
+    # nothing can see a half-loaded player list (and _data_loaded_ok refuses every command until on_ready is done).
+    users: dict[str, dict] = {}
     async with backend._pool.execute("SELECT user_id, data FROM users") as cursor:
-        rows = await cursor.fetchall()
-        data = {row[0]: json.loads(row[1]) for row in rows}
-    
-    # Apply migrations
-    data = migrate_all_users(data)
-    
+        while rows := await cursor.fetchmany(20):
+            for uid, text in rows:
+                users[uid] = backend.migrate_user_dict(json.loads(text))
+            await asyncio.sleep(0)
+
     # Load all tribes
     async with backend._pool.execute("SELECT name, data FROM tribes") as cursor:
         rows = await cursor.fetchall()
-        tribe_data = {row[0]: json.loads(row[1]) for row in rows}
+
+    shadow = {}                            # item-ledger baseline: only changes from here on are logged
+    for i, (uid, d) in enumerate(users.items()):
+        # Accounts that predate the lifetime-animals counter start it at their current run.
+        st = d.setdefault("stats", {})
+        st["lifetime_caught"] = max(int(st.get("lifetime_caught", 0) or 0), int(d.get("total_caught", 0) or 0))
+        shadow[uid] = _inv_snapshot(d)
+        if i % 100 == 99:
+            await asyncio.sleep(0)
+
+    # From here on there is no await: users and tribes appear together, complete.
+    data = users
+    tribe_data = {row[0]: json.loads(row[1]) for row in rows}
+    _inv_shadow.clear()
+    _inv_shadow.update(shadow)
 
     # One-time cleanup: drop any uid that ended up in more than one role list
     # (a stale promote/demote could leave one). tribe_roster(repair=True) rewrites
@@ -3881,15 +3896,6 @@ async def load_all_data():
     # Backfill the tribe-progression fields on every existing tribe.
     for _td in tribe_data.values():
         _ensure_tribe_fields(_td)
-
-    # Accounts that predate the lifetime-animals counter start it at their current run.
-    for _d in data.values():
-        _st = _d.setdefault("stats", {})
-        _st["lifetime_caught"] = max(int(_st.get("lifetime_caught", 0) or 0), int(_d.get("total_caught", 0) or 0))
-
-    _inv_shadow.clear()
-    for _uid, _d in data.items():          # item-ledger baseline: only changes from here on are logged
-        _inv_shadow[_uid] = _inv_snapshot(_d)
 
     print(f"✅ Loaded {len(data)} users and {len(tribe_data)} tribes from SQLite")
 
@@ -8793,7 +8799,9 @@ _TRACK_BONUS_BLURB = {
 # animals and the hunter above it). If the art can't be fetched the renderer draws a plain stand-in instead.
 import io as _io
 import math as _math
+import threading as _threading
 import zlib as _zlib
+from collections import OrderedDict as _OrderedDict
 try:
     from PIL import Image as _PILImage, ImageDraw as _PILDraw, ImageFont as _PILFont
     _PIL_OK = True
@@ -10476,6 +10484,33 @@ def _ex_fit(im, size: int):
     return im.resize((size, size), _PILImage.LANCZOS)
 
 
+_ex_resized: _OrderedDict = _OrderedDict()     # (id, w, h) -> (source image, resized copy), oldest use first
+_ex_resized_lock = _threading.Lock()
+_EX_RESIZED_MAX = 8 * 1024 * 1024 // 4     # pixels kept: 8 MB, a few hundred sprites
+_ex_resized_px = 0
+
+
+def _ex_resize(im, w: int, h: int):
+    """im.resize(LANCZOS), remembered: the same trees and animals are drawn at the same size on every step.
+    The result is shared between renders, so never draw on it."""
+    global _ex_resized_px
+    key = (id(im), w, h)
+    with _ex_resized_lock:
+        hit = _ex_resized.get(key)
+        if hit is not None:                # the entry holds the source image, so its id can't have been reused
+            _ex_resized.move_to_end(key)
+            return hit[1]
+    out = im.resize((w, h), _PILImage.LANCZOS)
+    with _ex_resized_lock:
+        if key not in _ex_resized:
+            _ex_resized[key] = (im, out)
+            _ex_resized_px += w * h
+        while _ex_resized_px > _EX_RESIZED_MAX:
+            (_, ow, oh), _old = _ex_resized.popitem(last=False)
+            _ex_resized_px -= ow * oh
+    return out
+
+
 def _ex_put(canvas, im, x: int, y: int) -> None:
     """Lay an RGBA image on the (RGB) canvas, honouring its transparency."""
     canvas.paste(im, (x, y), im)
@@ -10484,7 +10519,7 @@ def _ex_put(canvas, im, x: int, y: int) -> None:
 def _ex_pasted(canvas, im, tx: int, ty: int, T: int, size: float, feet: float = .93) -> None:
     """Paste a sprite `size` tiles wide, centred on the tile with its feet on one shared baseline."""
     sz = max(8, int(T * size))
-    _ex_put(canvas, _ex_fit(im, sz), tx * T + (T - sz) // 2, ty * T + int(T * feet) - sz)
+    _ex_put(canvas, _ex_resize(im, sz, sz), tx * T + (T - sz) // 2, ty * T + int(T * feet) - sz)
 
 
 def _ex_put_prop(canvas, im, tx: int, ty: int, T: int, tiles: int = 1, scale: float = .94) -> None:
@@ -10492,7 +10527,7 @@ def _ex_put_prop(canvas, im, tx: int, ty: int, T: int, tiles: int = 1, scale: fl
     box = tiles * T
     f = min(box / im.width, box / im.height) * scale
     w, h = max(2, int(im.width * f)), max(2, int(im.height * f))
-    _ex_put(canvas, im.resize((w, h), _PILImage.LANCZOS), tx * T + (box - w) // 2, ty * T + box - h - int(box * .02))
+    _ex_put(canvas, _ex_resize(im, w, h), tx * T + (box - w) // 2, ty * T + box - h - int(box * .02))
 
 
 def _ex_proc_prop(kind: str, biome: str, r: random.Random, pal: dict, S: int):
@@ -10767,7 +10802,7 @@ def _ex_render(snap: dict) -> bytes:
                   fill=(255, 226, 110, 255))
         d.text((bx + 14, by), f"~{c['d']}", font=_ex_font(20), fill=(255, 255, 255, 255), anchor="mm")
     buf = _io.BytesIO()
-    canvas.save(buf, "PNG")
+    canvas.save(buf, "PNG", compress_level=2)       # the same pixels as the default (6) for 40% of the work; ~12% bigger
     return buf.getvalue()
 
 
@@ -10832,6 +10867,9 @@ async def _ex_fetch_sprites(names) -> None:
         await asyncio.gather(*(one(s, n, u) for n, u in todo))
 
 
+_draw_slots = asyncio.Semaphore(2)         # pictures drawn at once: leaves two of the Pi's four cores for everything else
+
+
 async def explore_image(user_id: str) -> bytes | None:
     if not _PIL_OK:
         return None
@@ -10839,7 +10877,8 @@ async def explore_image(user_id: str) -> bytes | None:
         snap = _ex_snapshot(user_id)
         await _ex_fetch_art(snap["biome"])
         await _ex_fetch_sprites({a["name"] for a in snap["animals"]})
-        return await asyncio.to_thread(_ex_render, snap)
+        async with _draw_slots:
+            return await asyncio.to_thread(_ex_render, snap)
     except Exception:
         logger.exception("explore map render failed")
         return None
@@ -10896,7 +10935,8 @@ async def explore_info_show(interaction, user_id: str) -> None:
     png = None
     if _PIL_OK:
         try:
-            png = await asyncio.to_thread(_ex_range_png, tool, _ex_biome(user_id))
+            async with _draw_slots:
+                png = await asyncio.to_thread(_ex_range_png, tool, _ex_biome(user_id))
         except Exception:
             logger.exception("explore range picture failed")
     comps = build_explore_info_components(user_id, image=png is not None)
@@ -18806,6 +18846,8 @@ def _lb_rebase_daily(tag: str) -> int:
         d.setdefault("lb_snap", {})["daily"] = _lb_make_snapshot(uid, "daily", tag)
         mark_user_dirty(uid)
         n += 1
+    if n:
+        save_dirty_soon()
     return n
 
 def get_server_user_ids(guild) -> list:
@@ -19516,12 +19558,7 @@ async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = T
     # instead of their real save. Refuse everything (type-4, no defer needed)
     # until the load has actually finished.
     if not _data_loaded_ok:
-        await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xE67E22, "spoiler": False,
-            "components": [{"type": 10, "content":
-                "### `⏳` Still Starting Up\n"
-                "Idle Hunter just restarted and is loading player data. "
-                "Try again in a few seconds."
-            }]}], ephemeral=True)
+        await send_v2_followup(interaction, _STARTING_UP, ephemeral=True)
         return None
 
     user_id = str(interaction.user.id)
@@ -19720,6 +19757,14 @@ async def _modal_gate(interaction: discord.Interaction, user_id: str | None = No
 # or the bot is in maintenance — the escape hatches.
 _CMD_GATE_EXEMPT = {"verify", "help", "invite"}
 
+_STARTING_UP = [{"type": 17, "accent_color": 0xE67E22, "spoiler": False,
+    "components": [{"type": 10, "content":
+        "### `⏳` Still Starting Up\n"
+        "Idle Hunter just restarted and is loading player data. "
+        "Try again in a few seconds."
+    }]}]
+
+
 async def _tree_gate(interaction: discord.Interaction) -> bool:
     """Global pre-check for EVERY slash command: maintenance → ban → verify.
 
@@ -19730,6 +19775,10 @@ async def _tree_gate(interaction: discord.Interaction) -> bool:
     """
     if interaction.type is discord.InteractionType.autocomplete:
         return True
+
+    if not _data_loaded_ok:                # no command, admin or not, may touch players who aren't loaded yet
+        await send_v2_followup(interaction, _STARTING_UP, ephemeral=True)
+        return False
 
     # Resolve the root command name. discord.py's ``interaction.command`` can come
     # back ``None`` (resolver miss on a stale/desynced tree); fall back to the raw
@@ -25921,7 +25970,8 @@ async def season_show(interaction, user_id: str, page: int | None = None, *, new
             await season_fetch_banner()
             snap_ = _season_snapshot(user_id, page)
             await season_fetch_icons(snap_)
-            png = await asyncio.to_thread(_season_render, snap_)
+            async with _draw_slots:
+                png = await asyncio.to_thread(_season_render, snap_)
         except Exception:
             logger.exception("season picture failed")
     comps = build_season_view(user_id, page, image=png is not None)
@@ -29820,6 +29870,8 @@ async def build_inspect_log_components(admin_id: str) -> list:
         f"last {st['days']}d" if st["days"] else "") if x) or "no filters"
     lines = "\n".join(_insp_line(r) for r in rows) or "-# No matching log entries."
     body = (f"### 📜 {get_username(uid)} — log\n-# `{uid}` · {total:,} entries · {filt} · page {page + 1}/{pages}\n\n{lines}")
+    if not st["days"] or st["days"] > backend.ECONOMY_LOG_DAYS:
+        body = body[:3700] + f"\n\n-# Money and gem details are kept for {backend.ECONOMY_LOG_DAYS} days (item changes for 45)."
     nav = {"type": 1, "components": [
         {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": f"insp:log:prev:{uid}:{admin_id}", "disabled": page == 0},
         {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"insp:log:noop:{uid}:{admin_id}", "disabled": True},
@@ -31680,14 +31732,58 @@ _add_staff_command(bot_group)
 # AUTOSAVE & TASKS
 # ─────────────────────────────────────────────
 
+_CLICK_SAVE_MAX = 20                       # most other players one click saves along with its own
+_dirty_saver: "asyncio.Task | None" = None
+
+def save_dirty_soon() -> None:
+    """Save every player marked dirty in the background, a few at a time."""
+    global _dirty_saver
+    if _data_loaded_ok and (_dirty_saver is None or _dirty_saver.done()):
+        _dirty_saver = asyncio.ensure_future(_save_dirty_slowly())
+
+async def _save_dirty_slowly() -> None:
+    failed = []
+    try:
+        while _dirty_users:
+            part = [_dirty_users.pop() for _ in range(min(10, len(_dirty_users)))]
+            failed += await backend.save_changed_users({uid: data[uid] for uid in part if uid in data})
+            await asyncio.sleep(0.02)
+    finally:
+        _dirty_users.update(failed)        # the autosave tries these again
+
+async def _flush_dirty_users(only=()):
+    """Write the players in ``only`` (the ones the calling transaction touched) and everyone else marked dirty.
+    A row that is already on disk exactly as it is in memory is skipped. If the batch fails, each row is retried on
+    its own so one unsavable account can't block the rest. Raises SaveFailed only when an account in ``only`` could
+    not be written — the transaction manager then rolls the action back.
+    ``only`` is written even when it isn't marked: another player's flush may have taken the mark mid-transaction."""
+    mine = {str(u) for u in only or ()}
+    if mine and len(_dirty_users - mine) > _CLICK_SAVE_MAX:
+        # Something marked a crowd at once (a new day's leaderboard baselines): this click saves its own players
+        # and the crowd follows in the background instead of holding it up.
+        batch_ids = [uid for uid in mine if uid in data]
+        _dirty_users.difference_update(mine)
+        save_dirty_soon()
+    else:
+        batch_ids = [uid for uid in mine | _dirty_users if uid in data]
+        _dirty_users.clear()
+    if not batch_ids:
+        return
+    batch_ids.sort(key=lambda uid: uid not in mine)          # the calling transaction's players first, in one commit
+    failed = await backend.save_changed_users({uid: data[uid] for uid in batch_ids})
+    _dirty_users.update(failed)            # retried by the next flush / the periodic autosave
+    if mine & set(failed):
+        raise backend.SaveFailed(f"could not save {sorted(mine & set(failed))}")
+
+
 @tasks.loop(seconds=30)
 async def autosave_users():
-    """Full safety-net save every 30 s. Per-transaction flushes only write changed rows
-    (see _flush_dirty_users); this catches any mutation made outside a
-    transaction, so it stays a full write."""
+    """Safety-net save every 30 s. Per-transaction flushes only write the players they touched
+    (see _flush_dirty_users); this catches any mutation made outside a transaction, so it compares
+    EVERY player with what is on disk (backend.save_changed_users) and writes the ones that differ."""
     if data:
         _dirty_users.clear()
-        await bulk_save_users(data)
+        _dirty_users.update(await backend.save_changed_users(data))
     try:
         await backend.flush_economy_buffer()
         inv_flush_touched()
@@ -32200,6 +32296,7 @@ async def weekly_leaderboard_task():
         for uid, d in data.items():
             d.setdefault("lb_snap", {})["weekly"] = _lb_make_snapshot(uid, "weekly", tag)
             mark_user_dirty(uid)
+        save_dirty_soon()
         _last_weekly_lb_tag = tag
         await _announce(text, channel_id=COMPETITIVE_CHANNEL_ID, role_id=COMPETITIVE_ROLE_ID, color=0xF1C40F,
                          buttons=[{"type": 2, "style": 1, "label": "View Leaderboard",
@@ -32894,7 +32991,7 @@ async def on_app_command_completion(interaction, command):
 
 @tasks.loop(hours=24)
 async def analytics_prune_task():
-    """Keep the analytics table bounded — drop rows older than 120 days."""
+    """Keep the log tables bounded: analytics 120 days, item ledger 45, money log 90 (older = permanent totals)."""
     try:
         removed = await backend.item_log_prune(45)
         if removed:
@@ -32904,6 +33001,12 @@ async def analytics_prune_task():
             print(f"🧹 Pruned {removed} old analytics rows.")
     except Exception as e:
         print("analytics prune error:", e)
+    try:
+        removed = await backend.economy_log_trim()
+        if removed:
+            print(f"🧹 Moved {removed} old money-log rows into the permanent totals.")
+    except Exception as e:
+        print("money log trim skipped, will try again tomorrow:", e)
 
 @analytics_prune_task.error
 async def _apte(error): print("Analytics prune task error:", error)
@@ -32990,7 +33093,6 @@ async def on_ready():
 
     try:
         await load_all_data()
-        _data_loaded_ok = True
         print("✅ Data loaded")
         try:
             await prune_empty_tribes()
@@ -33049,35 +33151,6 @@ async def on_ready():
     # Discord reply built on its result) completes. A fire-and-forget
     # asyncio.create_task() here would let the process crash between "the
     # player got their response" and "the row was actually written".
-    async def _flush_dirty_users(only=()):
-        """Write every changed user. If the batch fails, retry each row on its own so one unsavable account
-        can't block the rest. Raises SaveFailed only when an account in ``only`` (the one the calling
-        transaction touched) could not be written — the transaction manager then rolls the action back."""
-        if not _dirty_users:
-            return
-        batch_ids = [uid for uid in list(_dirty_users) if uid in data]
-        _dirty_users.clear()
-        if not batch_ids:
-            return
-        batch = {uid: data[uid] for uid in batch_ids}
-        try:
-            await bulk_save_users(batch)
-            return
-        except Exception as e:
-            print(f"incremental user save failed ({len(batch_ids)} rows), retrying one by one: {e}")
-        failed = []
-        for uid in batch_ids:
-            try:
-                await bulk_save_users({uid: data[uid]})
-            except Exception as e2:
-                failed.append(uid)
-                print(f"  could not save {uid}: {e2}")
-        for uid in failed:
-            _dirty_users.add(uid)          # retried by the next flush / the periodic autosave
-        mine = set(map(str, only or ())) & set(failed)
-        if mine:
-            raise backend.SaveFailed(f"could not save {sorted(mine)}")
-
     async def _flush_tribes_cb():
         # Write only the tribes a transaction actually touched (and drop rows of
         # disbanded ones). This used to rewrite EVERY tribe on every hunt by any
@@ -33103,6 +33176,8 @@ async def on_ready():
             raise backend.SaveFailed("could not save tribes") from e
 
     register_save_callbacks(_flush_dirty_users, _flush_tribes_cb)
+    # Only now: before this point a transaction would have been neither saved nor rolled back on an error.
+    _data_loaded_ok = True
 
     # Recovery refunds duels through the transaction managers, so it must run only now that the state refs and the
     # save callbacks are registered (before this the refund happened in memory and nothing was written to SQLite).

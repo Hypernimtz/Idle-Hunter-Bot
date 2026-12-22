@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import csv
+import hashlib
+import itertools
 import json
 import logging
 import os
@@ -56,13 +58,22 @@ async def init_databases():
     await _pool.execute("PRAGMA busy_timeout=5000")
     await init_schema()
 
+def _backup_dir(backup_dir: str | None = None) -> Path:
+    return Path(backup_dir or os.getenv("BACKUP_DIR", "") or (Path(_db_path).resolve().parent / "backups"))
+
+_backup_lock = asyncio.Lock()              # one backup at a time: the names only differ by the second
+
 async def backup_database(backup_dir: str | None = None, keep: int = 7) -> str | None:
+    async with _backup_lock:
+        return await _backup_database(backup_dir, keep)
+
+async def _backup_database(backup_dir: str | None, keep: int) -> str | None:
     """Write a consistent snapshot of the live DB (online backup API — safe while the
     bot is running, unlike copying the file) and prune to the newest ``keep``.
     Returns the new backup's path, or None if there is no open DB."""
     if _pool is None:
         return None
-    dest_dir = Path(backup_dir or os.getenv("BACKUP_DIR", "") or (Path(_db_path).resolve().parent / "backups"))
+    dest_dir = _backup_dir(backup_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / f"idle_hunter-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.db"
     # Copy from a SEPARATE read-only connection, in a worker thread. Both obvious
@@ -150,6 +161,23 @@ async def init_schema():
     await _pool.execute("""
         CREATE INDEX IF NOT EXISTS idx_economy_log_currency_created
         ON economy_log(currency, created_at)
+    """)
+
+    # What is left of economy_log rows older than ECONOMY_LOG_DAYS once economy_log_trim deletes them: permanent
+    # totals per day, and the same amounts per player, because the all-time figures leave out whoever is a tester now.
+    await _pool.execute("""
+        CREATE TABLE IF NOT EXISTS economy_daily (
+            day TEXT NOT NULL, currency TEXT NOT NULL, source TEXT NOT NULL,
+            earned INTEGER NOT NULL, spent INTEGER NOT NULL,
+            PRIMARY KEY (day, currency, source)
+        ) WITHOUT ROWID
+    """)
+    await _pool.execute("""
+        CREATE TABLE IF NOT EXISTS economy_user_totals (
+            currency TEXT NOT NULL, source TEXT NOT NULL, user_id TEXT NOT NULL,
+            earned INTEGER NOT NULL, spent INTEGER NOT NULL, last_at TEXT,
+            PRIMARY KEY (currency, source, user_id)
+        ) WITHOUT ROWID
     """)
 
     # Product analytics — funnel + retention events (Idle Hunter V2). Never
@@ -269,6 +297,7 @@ async def init_schema():
     """)
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_item_log_user ON item_log(user_id, created_at)")
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_item_log_name ON item_log(name, created_at)")
+    await _pool.execute("CREATE INDEX IF NOT EXISTS idx_item_log_created ON item_log(created_at)")   # the daily prune
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_economy_log_user ON economy_log(user_id, created_at)")
 
     # Giveaways / loot drops / number guesses / hunt races (/giveaway). One JSON row
@@ -307,26 +336,109 @@ _USER_UPSERT = """
 # ms and lets small saves (a form submit, a purchase) interleave with a full save.
 _SAVE_CHUNK = 40
 
+# What each player's row on disk holds: uid -> fingerprint of its JSON text. This is what lets the autosave skip
+# rows that didn't change, so it may only ever err towards writing:
+#   - the fingerprint is dropped BEFORE a write is queued and put back only once that write is committed, and only
+#     if no later write of the same player was queued meanwhile. Failed, cancelled or overlapping = unknown = written.
+#   - it is compared with the player's whole JSON, never with a "changed" flag, so a change made anywhere counts.
+#   - it starts empty, so the first autosave after a restart writes everybody, as does one every few hours.
+_saved_sig: dict[str, bytes] = {}
+_save_seq: dict[str, int] = {}                 # uid -> number of the last write queued for it
+_save_counter = itertools.count(1)
+_FULL_SAVE_EVERY = 6 * 3600
+_last_full_save = 0.0
+
+def _user_row(uid: str, data: dict) -> tuple:
+    return (uid, json.dumps(data), data.get("username", ""),
+            data.get("level", 1), data.get("money", 0), data.get("prestige", 0))
+
+def _row_sig(row: tuple) -> bytes:
+    return hashlib.blake2b(row[1].encode("utf-8", "surrogatepass"), digest_size=16).digest()
+
+def _rows_queued(uids) -> int:
+    """These players' rows are about to be written (or deleted): what is on disk is unknown until it lands."""
+    n = next(_save_counter)
+    for uid in uids:
+        _saved_sig.pop(uid, None)
+        _save_seq[uid] = n
+    return n
+
+def _rows_landed(n: int, sigs: dict[str, bytes]) -> None:
+    for uid, sig in sigs.items():
+        if _save_seq.get(uid) == n:
+            _saved_sig[uid] = sig
+
+async def _write_user_rows(rows: list[tuple]) -> None:
+    """Write and commit these rows as one unit on the connection's own thread: all of them or none, and no other
+    coroutine's statement can land between the write and its commit."""
+    sigs = {r[0]: _row_sig(r) for r in rows}
+    n = _rows_queued(sigs)
+
+    def work(conn):
+        conn.execute("SAVEPOINT user_rows")
+        try:
+            conn.executemany(_USER_UPSERT, rows)
+            conn.execute("RELEASE user_rows")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK TO user_rows")
+                conn.execute("RELEASE user_rows")
+            except sqlite3.Error:
+                pass                                  # the first error is the one to report
+            raise
+        conn.commit()
+
+    await _pool._execute(work, _pool._conn)
+    _rows_landed(n, sigs)
+
 async def bulk_save_users(users: dict[str, dict]):
     """Save many users, a chunk at a time, yielding to the event loop between
     chunks. Each user is serialised atomically within one loop step, so every row
     is a consistent snapshot even though the whole save spans several steps."""
-    if SAVES_DISABLED:
-        return
-    items = list(users.items())          # snapshot of membership; values read per chunk
-    for start in range(0, len(items), _SAVE_CHUNK):
-        rows = [
-            (uid, json.dumps(data), data.get("username", ""),
-             data.get("level", 1), data.get("money", 0), data.get("prestige", 0))
-            for uid, data in items[start:start + _SAVE_CHUNK]
-        ]
-        await _pool.executemany(_USER_UPSERT, rows)
-        await _pool.commit()
-        if start + _SAVE_CHUNK < len(items):
+    uids = list(users)                   # snapshot of membership; values read per chunk
+    for start in range(0, len(uids), _SAVE_CHUNK):
+        if SAVES_DISABLED:
+            return
+        rows = [_user_row(uid, users[uid]) for uid in uids[start:start + _SAVE_CHUNK] if uid in users]
+        if rows:
+            await _write_user_rows(rows)
+        if start + _SAVE_CHUNK < len(uids):
             await asyncio.sleep(0)
+
+async def save_changed_users(users: dict[str, dict], step: int = 10) -> list[str]:
+    """Write the users whose data differs from what is on disk, a few per loop step. Never raises for a bad row:
+    each one that fails is retried on its own, and the ids still unsaved are returned (the next run tries again)."""
+    global _last_full_save
+    if time.monotonic() - _last_full_save >= _FULL_SAVE_EVERY:
+        _last_full_save = time.monotonic()
+        _saved_sig.clear()
+    failed: list[str] = []
+    uids = list(users)
+    for start in range(0, len(uids), step):
+        if SAVES_DISABLED:
+            return failed
+        part, rows = [u for u in uids[start:start + step] if u in users], []
+        try:
+            rows = [r for r in (_user_row(u, users[u]) for u in part) if _saved_sig.get(r[0]) != _row_sig(r)]
+            if rows:
+                await _write_user_rows(rows)
+        except Exception as e:
+            print(f"saving {len(rows) or len(part)} players failed, retrying one by one: {e}")
+            for u in part:
+                try:
+                    row = _user_row(u, users[u]) if u in users and not SAVES_DISABLED else None
+                    if row and _saved_sig.get(u) != _row_sig(row):
+                        await _write_user_rows([row])
+                except Exception as e2:
+                    failed.append(u)
+                    print(f"  could not save {u}: {e2}")
+        if start + step < len(uids):
+            await asyncio.sleep(0)
+    return failed
 
 async def delete_user(user_id: str) -> None:
     """Permanently remove a user row from SQLite."""
+    _rows_queued([str(user_id)])
     await _pool.execute("DELETE FROM users WHERE user_id = ?", (str(user_id),))
     await _pool.commit()
 
@@ -707,47 +819,53 @@ async def economy_summary(currency: str = "money", top_n: int = 5,
     if _pool is None:
         return {"minted_all": 0, "burned_all": 0, "minted_24h": 0, "burned_24h": 0,
                 "top_earn": [], "top_spend": [], "top_earn_7d": [], "last_event_at": None}
-    where, params = "currency = ?", [currency]
+    where, params = "+currency = ?", [currency]
     if exclude_admin:
         where += " AND source NOT LIKE 'admin %'"
     users = [str(u) for u in exclude_users]
     if users:
         where += f" AND user_id NOT IN ({','.join('?' * len(users))})"
         params += users
-    async with _pool.execute(
-        f"""SELECT
-             COALESCE(SUM(CASE WHEN delta > 0 THEN delta ELSE 0 END), 0),
-             COALESCE(SUM(CASE WHEN delta < 0 THEN -delta ELSE 0 END), 0),
-             COALESCE(SUM(CASE WHEN delta > 0 AND created_at >= datetime('now', '-1 day')
-                          THEN delta ELSE 0 END), 0),
-             COALESCE(SUM(CASE WHEN delta < 0 AND created_at >= datetime('now', '-1 day')
-                          THEN -delta ELSE 0 END), 0),
+    # One pass, one row per source; the totals and top lists are added up from those rows. "+currency" keeps
+    # SQLite off the (currency, created_at) index: it matches nearly every row, so walking it means one random
+    # read per row, several times slower than reading the table front to back.
+    sql = f"""SELECT source,
+             SUM(CASE WHEN delta > 0 THEN delta ELSE 0 END),
+             SUM(CASE WHEN delta < 0 THEN -delta ELSE 0 END),
+             SUM(CASE WHEN delta > 0 AND created_at >= datetime('now', '-1 day') THEN delta ELSE 0 END),
+             SUM(CASE WHEN delta < 0 AND created_at >= datetime('now', '-1 day') THEN -delta ELSE 0 END),
+             SUM(CASE WHEN delta > 0 AND created_at >= datetime('now', '-7 days') THEN delta ELSE 0 END),
              MAX(created_at)
-           FROM economy_log WHERE {where}""",
-        params,
-    ) as cur:
-        minted_all, burned_all, minted_24h, burned_24h, last_event_at = await cur.fetchone()
-    async with _pool.execute(
-        f"""SELECT source, SUM(delta) FROM economy_log
-           WHERE {where} AND delta > 0 GROUP BY source ORDER BY 2 DESC LIMIT ?""",
-        params + [top_n],
-    ) as cur:
-        top_earn = await cur.fetchall()
-    async with _pool.execute(
-        f"""SELECT source, -SUM(delta) FROM economy_log
-           WHERE {where} AND delta < 0 GROUP BY source ORDER BY 2 DESC LIMIT ?""",
-        params + [top_n],
-    ) as cur:
-        top_spend = await cur.fetchall()
+           FROM economy_log WHERE {where} GROUP BY source"""
+    old_sql = f"SELECT source, SUM(earned), SUM(spent), MAX(last_at) FROM economy_user_totals WHERE {where} GROUP BY source"
+    # On a SEPARATE read-only connection in a worker thread (as backup_database does): on the bot's only
+    # connection, every player save would queue behind this scan.
+    src_path = Path(_db_path).resolve().as_posix()
+
+    def _read() -> list:
+        conn = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True, timeout=30)
+        try:
+            conn.execute("BEGIN")          # both reads see the same moment, even while old rows are being trimmed
+            by_source = {r[0]: list(r) for r in conn.execute(sql, params)}
+            for source, earned, spent, last_at in conn.execute(old_sql, params):    # already trimmed into totals
+                r = by_source.setdefault(source, [source, 0, 0, 0, 0, 0, None])
+                r[1] += earned
+                r[2] += spent
+                r[6] = max(r[6] or "", last_at or "") or None
+            return list(by_source.values())
+        finally:
+            conn.close()
+
+    rows = await asyncio.to_thread(_read)
+
+    def _top(col: int) -> list:
+        return sorted(((r[0], r[col]) for r in rows if r[col] > 0), key=lambda r: (-r[1], r[0]))[:top_n]
+
+    minted_all, burned_all, minted_24h, burned_24h = (sum(r[c] for r in rows) for c in (1, 2, 3, 4))
+    last_event_at = max((r[6] for r in rows if r[6]), default=None)
     # Last-7-days earn sources — all-time totals are dominated by history from
     # before a rebalance, so this is the view that shows whether a nerf worked.
-    async with _pool.execute(
-        f"""SELECT source, SUM(delta) FROM economy_log
-           WHERE {where} AND delta > 0 AND created_at >= datetime('now', '-7 days')
-           GROUP BY source ORDER BY 2 DESC LIMIT ?""",
-        params + [top_n],
-    ) as cur:
-        top_earn_7d = await cur.fetchall()
+    top_earn, top_spend, top_earn_7d = _top(1), _top(2), _top(5)
     return {
         "minted_all": minted_all, "burned_all": burned_all,
         "minted_24h": minted_24h, "burned_24h": burned_24h,
@@ -755,6 +873,101 @@ async def economy_summary(currency: str = "money", top_n: int = 5,
         "top_earn_7d": list(top_earn_7d),
         "last_event_at": last_event_at,
     }
+
+
+ECONOMY_LOG_DAYS = 90                      # how long single money / gem events are kept
+
+async def _backup_covers_trim(cutoff: str) -> bool:
+    """True once a readable backup from today holds every row the trim is about to delete (made now if need be)."""
+    where = "SELECT COUNT(*) FROM economy_log WHERE created_at < ?"
+
+    def _count(path) -> int:
+        conn = sqlite3.connect(f"file:{Path(path).resolve().as_posix()}?mode=ro", uri=True, timeout=30)
+        try:
+            return conn.execute(where, (cutoff,)).fetchone()[0]
+        except sqlite3.Error:
+            return -1
+        finally:
+            conn.close()
+
+    async with _backup_lock:               # the daily backup may be writing its file right now
+        found = sorted(_backup_dir().glob(f"idle_hunter-{datetime.now(timezone.utc):%Y%m%d}-*.db"))
+    need = await asyncio.to_thread(_count, _db_path)
+    if found and need >= 0 and await asyncio.to_thread(_count, found[-1]) >= need:
+        return True
+    path = await backup_database()
+    return bool(path) and need >= 0 and await asyncio.to_thread(_count, path) >= need
+
+async def economy_log_trim(days: int = ECONOMY_LOG_DAYS, batch: int = 200, pause: float = 0.25) -> int:
+    """Turn economy_log rows older than ``days`` into permanent totals and delete them. Returns rows removed.
+    Each small batch adds its totals and deletes its rows in ONE transaction, so whatever happens in between, a row
+    is counted exactly once: in the log or in the totals. Player balances are not involved."""
+    if _pool is None or SAVES_DISABLED:
+        return 0
+    async with _pool.execute("SELECT datetime('now', ?)", (f"-{int(days)} days",)) as cur:
+        cutoff = (await cur.fetchone())[0]
+    pick = "SELECT id, user_id, currency, source, delta, created_at FROM economy_log WHERE currency = ? AND created_at < ? LIMIT ?"
+
+    def work(conn, currency):
+        rows = conn.execute(pick, (currency, cutoff, batch)).fetchall()
+        if not rows:
+            return 0
+        daily, users = {}, {}
+        for _, uid, cur_, source, delta, at in rows:
+            for totals, key in ((daily, (at[:10], cur_, source)), (users, (cur_, source, uid))):
+                t = totals.setdefault(key, [0, 0, at])
+                t[0 if delta > 0 else 1] += abs(delta)
+                t[2] = max(t[2], at)
+        conn.execute("SAVEPOINT economy_trim")
+        try:
+            # Added up in Python: SQLite would silently turn a sum past 2^63 into an inexact number, this raises.
+            for (day, cur_, source), (earned, spent, _) in daily.items():
+                old = conn.execute("SELECT earned, spent FROM economy_daily WHERE day = ? AND currency = ? AND source = ?",
+                                   (day, cur_, source)).fetchone() or (0, 0)
+                conn.execute("INSERT OR REPLACE INTO economy_daily (day, currency, source, earned, spent) VALUES (?, ?, ?, ?, ?)",
+                             (day, cur_, source, old[0] + earned, old[1] + spent))
+            for (cur_, source, uid), (earned, spent, at) in users.items():
+                old = conn.execute("SELECT earned, spent, last_at FROM economy_user_totals WHERE currency = ? AND source = ? "
+                                   "AND user_id = ?", (cur_, source, uid)).fetchone() or (0, 0, "")
+                conn.execute("INSERT OR REPLACE INTO economy_user_totals (currency, source, user_id, earned, spent, last_at) "
+                             "VALUES (?, ?, ?, ?, ?, ?)",
+                             (cur_, source, uid, old[0] + earned, old[1] + spent, max(old[2] or "", at)))
+            gone = conn.executemany("DELETE FROM economy_log WHERE id = ?", [(r[0],) for r in rows]).rowcount
+            if gone != len(rows):
+                raise RuntimeError(f"trim expected to delete {len(rows)} rows, deleted {gone}")
+            conn.execute("RELEASE economy_trim")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK TO economy_trim")
+                conn.execute("RELEASE economy_trim")
+            except sqlite3.Error:
+                pass                                  # the first error is the one to report
+            raise
+        conn.commit()
+        return len(rows)
+
+    removed, currency, checked = 0, "", False
+    while True:
+        # Walk the currencies through the (currency, created_at) index instead of reading the table.
+        async with _pool.execute("SELECT MIN(currency) FROM economy_log WHERE currency > ?", (currency,)) as cur:
+            currency = (await cur.fetchone())[0]
+        if currency is None:
+            return removed
+        while not SAVES_DISABLED:
+            async with _pool.execute(pick, (currency, cutoff, 1)) as cur:
+                if await cur.fetchone() is None:
+                    break
+            if not checked:
+                # The first deletion on this database needs a backup from today; no backup, no deletion.
+                async with _pool.execute("SELECT 1 FROM economy_user_totals LIMIT 1") as cur:
+                    first = await cur.fetchone() is None
+                if first and not await _backup_covers_trim(cutoff):
+                    raise RuntimeError("no usable backup from today, so no old economy rows were deleted")
+                checked = True
+            removed += await _pool._execute(work, _pool._conn, currency)
+            await asyncio.sleep(pause)     # player saves go first
+        if SAVES_DISABLED:
+            return removed
 
 
 # ─────────────────────────────────────────────
@@ -1345,6 +1558,8 @@ async def _flush_atomic(uids=(), tribe_names=(), extra=()) -> None:
     except Exception as e:                                # unserialisable data: nothing was written
         raise SaveFailed(f"atomic save failed: {e}") from e
     extra = list(extra)
+    sigs = {r[0]: _row_sig(r) for r in user_rows}
+    queued = _rows_queued(sigs)
 
     def work(conn):
         conn.execute("SAVEPOINT atomic_flush")
@@ -1368,6 +1583,7 @@ async def _flush_atomic(uids=(), tribe_names=(), extra=()) -> None:
         await _pool._execute(work, _pool._conn)
     except Exception as e:
         raise SaveFailed(f"atomic save failed: {e}") from e
+    _rows_landed(queued, sigs)
     if tribe_names:
         _dirty_tribes.difference_update(tribe_names)      # written: nothing left to retry
 
@@ -1401,7 +1617,15 @@ def _snap_user(uid: str):
     if _users_ref is None:
         return _MISSING
     cur = _users_ref.get(uid, _MISSING)
-    return _MISSING if cur is _MISSING else copy.deepcopy(cur)
+    if cur is _MISSING:
+        return _MISSING
+    # The unsold animals can be thousands of names, and copying them one by one was most of the cost of a click.
+    # Names are plain strings, which nothing can change in place, so a copy of the list is already a full copy.
+    memo = {}
+    inv = cur.get("inv")
+    if type(inv) is list and set(map(type, inv)) <= {str}:
+        memo[id(inv)] = inv[:]                 # deepcopy uses this instead of making its own
+    return copy.deepcopy(cur, memo)
 
 
 def _restore_user(uid: str, snap) -> None:
