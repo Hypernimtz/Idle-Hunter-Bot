@@ -1049,6 +1049,24 @@ def hunt_cooldown_s(user_id: str) -> float:
     cd = get_total_boosts(user_id).get("cd", 0)
     return max(1.0, (HUNT_COOLDOWN - cd) * ev_hunt_cd_mult())
 
+HUNT_CLICK_SEC = 1.5     # time a Quick Hunt takes on top of its cooldown: the click itself plus the odd fight
+
+def hunt_income_per_min(user_id: str) -> float:
+    """What this player's own Quick Hunt earns per minute (◈), from what lasts: the best region their level and best owned
+    tool open, that tool's catches, vehicle, and personal + tribe + prestige boosts. Ammo, potions and trophies are left
+    out, so nobody can switch one on for a moment to raise a reward sized with this."""
+    d     = data[user_id]
+    tier  = best_tool_tier(user_id)
+    biome = next((b for b, lvl in reversed(BIOME_LEVELS) if d.get("level", 1) >= lvl and BIOME_TOOL_TIER.get(b, 1) <= tier),
+                 BIOME_LEVELS[0][0])
+    tool  = max([t for t in d.get("owned_tools", []) if t in TOOLS] + [d.get("tool", "Bare Hands")], key=get_tool_tier)
+    b     = get_total_boosts(user_id)
+    sell  = b["p_sell"] + b["t_sell"] + b["prestige_b"]
+    luck  = b["p_luck"] + b["t_luck"] + b["prestige_b"] + TOOLS.get(tool, {}).get("boost_luck", 0)
+    cd    = max(1.0, HUNT_COOLDOWN - VEHICLES.get(d.get("vehicle"), {}).get("boost_cd", 0))
+    return (biome_catch_value(biome) * TOOLS.get(tool, {}).get("multi_catch", 1) * ACTIVE_HUNT_SELL_MULT
+            * (1 + sell / 100) * (1 + 2 * rare_catch_chance(luck)) * 60 / (cd + HUNT_CLICK_SEC))
+
 # ── CRATE LEVELS ──  Crate money scales with level, and a crate is worth what it was worth when you GOT it, so saving
 # crates up pays nothing extra. d["crate_lv"] = {crate: {level: count}}. Only level-ups raise a level, so it is enough
 # to record everything not yet recorded just before one. Crates listed on the market are still yours until they sell,
@@ -16614,6 +16632,11 @@ def quest_daily_roll_if_needed(user_id: str):
     level  = d.get("level", 1)
     new_qs = roll_daily_quests(level, existing_templates, _quest_tool_tier(user_id), explore=explore_enabled(user_id))
  
+    # Money is sized to what the player earns by hunting and fixed here, so claiming later pays nothing extra
+    income = hunt_income_per_min(user_id)
+    for q in new_qs:
+        q["money_reward"] = max(q["money_reward"], daily_quest_money(q["template"], income))
+
     # Never exceed cap
     new_qs = new_qs[:slots_free]
     d["quests"].extend(new_qs)

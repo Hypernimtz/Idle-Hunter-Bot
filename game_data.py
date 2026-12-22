@@ -3784,6 +3784,13 @@ def pick_biome_animal(biome: str) -> str:
     return _random.choices(roster, weights=weights, k=1)[0]
 
 
+def biome_catch_value(biome: str) -> float:
+    """Average ◈ value of one ordinary catch in `biome`, with the real rarity weights."""
+    vals = [(ANIMAL_DATA[a]["value"], RARITY_PICK_WEIGHT.get(ANIMAL_DATA[a].get("rarity", "common"), 1.0) or 0.01)
+            for a in BIOME_ANIMALS.get(biome, []) if a in ANIMAL_DATA]
+    return sum(v * w for v, w in vals) / sum(w for _, w in vals) if vals else 1.0
+
+
 def roll_crate_rarity(biome: str) -> str:
     """Pick a crate rarity for a drop in ``biome`` from the tiered weight table."""
     w    = CRATE_TIER_WEIGHTS[_crate_tier_for_biome(biome)]
@@ -5041,6 +5048,23 @@ _QUEST_RARITY_POOL = ["uncommon", "rare", "epic", "legendary"]
 # base_money / QUEST_MONEY_DIVISOR = how many catches of the player's best biome a quest pays
 # (hunt_any: 5,000 / 2,000 = 2.5 catches for 10 hunts).
 QUEST_MONEY_DIVISOR = 2000
+
+# Daily quests: a full day of them (QUESTS_PER_DAY) pays about 5 minutes of the player's own Quick Hunt income, fixed when
+# the quest is made. (6 here because the income estimate leaves ammo out, and the clamp below trims a little.)
+# base_money still says which quests pay more than others, within these limits.
+QUEST_DAY_INCOME_MIN = 6
+QUEST_WEIGHT_RANGE   = (0.6, 1.6)
+_QUEST_BASE_MONEY_AVG = sum(t.get("base_money", 0) for t in QUEST_TEMPLATES) / len(QUEST_TEMPLATES)
+
+
+def daily_quest_money(template_id: str, income_per_min: float) -> int:
+    """◈ one daily quest pays a player who earns `income_per_min` by hunting."""
+    base = next((t.get("base_money", 0) for t in QUEST_TEMPLATES if t["id"] == template_id), 0)
+    if base <= 0:
+        return 0
+    lo, hi = QUEST_WEIGHT_RANGE
+    return _round_nice(income_per_min * QUEST_DAY_INCOME_MIN / QUESTS_PER_DAY * max(lo, min(hi, base / _QUEST_BASE_MONEY_AVG)))
+
 
 # A rare+ crate tier is only quested if at least this % of drops at the player's best biome are it
 # (Common/Uncommon are always fair game).
