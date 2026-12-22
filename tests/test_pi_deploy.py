@@ -124,6 +124,101 @@ def test_a_damaged_download_is_thrown_away():
         pd.download = real
 
 
+def _self_update(conclusion="success", changes=("app.py",), pip_fails=False):
+    """Run self_update on a fake clone; returns (folder, git commands, restarts)."""
+    _setup(Fake(conclusion=conclusion))
+    repo = Path(tempfile.mkdtemp())
+    for name in pd.FILES:
+        (repo / name).write_text("old")
+    ran, restarts = [], []
+
+    def git(*a):
+        ran.append(a)
+        if a[0] == "merge":
+            for name in changes:
+                (repo / name).write_text("new")
+        return "newsha" if "origin/main" in a else "oldsha"
+
+    def pip():
+        if pip_fails:
+            raise RuntimeError("pip")
+    real = pd.REPO, pd.restart_local_bot, pd.install_requirements
+    pd.REPO, pd.git, pd.install_requirements = repo, git, pip
+    pd.restart_local_bot = lambda: restarts.append(1)
+    try:
+        pd.self_update()
+    except RuntimeError:
+        pass
+    finally:
+        pd.REPO, pd.restart_local_bot, pd.install_requirements = real
+    return repo, ran, restarts
+
+
+def test_self_update_restarts_only_for_tested_bot_changes():
+    assert len(_self_update()[2]) == 1
+    assert _self_update(changes=("README.md",))[2] == []
+    for conclusion in ("failure", None):
+        _, ran, restarts = _self_update(conclusion=conclusion)
+        assert restarts == [] and not any(a[0] == "merge" for a in ran)
+    _, ran, restarts = _self_update(changes=("requirements.txt",), pip_fails=True)
+    assert restarts == [] and ran[-1][:1] == ("reset",) and "--keep" in ran[-1]
+
+
+def _migrate(broken=False, existing=False):
+    fake = Fake(state="offline")
+    _setup(fake)
+    real_request = fake.request
+
+    def request(url, **kw):
+        if "files/list" in url:
+            fake.calls.append(("GET", url))
+            names = ["app.py", "idle_hunter.db", "token.env", "lottery.json"]
+            return json.dumps({"data": [{"attributes": {"name": n}} for n in names]}).encode()
+        if url.endswith("/power"):
+            fake.calls.append(("POWER", json.loads(kw["body"])["signal"]))
+            return b""
+        return real_request(url, **kw)
+
+    def download(api, remote, dest):
+        if dest.name == "idle_hunter.db" and not broken:
+            con = sqlite3.connect(dest)
+            con.execute("create table t(x)")
+            con.commit()
+            con.close()
+        else:
+            dest.write_bytes(b"TOKEN=abc\nBACKUP_DIR=/home/container/b\n" if dest.name == "token.env" else b"junk")
+    repo = Path(tempfile.mkdtemp())
+    if existing:
+        (repo / "idle_hunter.db").write_text("keep me")
+    real = pd.REPO, pd.download
+    pd.REPO, pd.download, pd.request = repo, download, request
+    error = None
+    try:
+        pd.migrate()
+    except Exception as e:
+        error = e
+    finally:
+        pd.REPO, pd.download = real
+    return repo, [v for k, v in fake.calls if k == "POWER"], error
+
+
+def test_migrate_stops_the_panel_bot_and_moves_the_data():
+    repo, signals, error = _migrate()
+    assert error is None and signals == ["stop"]
+    assert sorted(p.name for p in repo.iterdir()) == ["idle_hunter.db", "lottery.json", "token.env"]
+    assert (repo / "token.env").read_text() == "TOKEN=abc\n# BACKUP_DIR=/home/container/b\n"
+
+
+def test_a_failed_move_starts_the_panel_bot_again():
+    repo, signals, error = _migrate(broken=True)
+    assert error is not None and signals == ["stop", "start"] and list(repo.iterdir()) == []
+
+
+def test_migrate_never_overwrites_a_database():
+    repo, signals, error = _migrate(existing=True)
+    assert error is not None and signals == [] and (repo / "idle_hunter.db").read_text() == "keep me"
+
+
 if __name__ == "__main__":
     tests = sorted(n for n in globals() if n.startswith("test_"))
     for name in tests:

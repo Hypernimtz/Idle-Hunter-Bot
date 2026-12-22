@@ -54,7 +54,7 @@ jobs:
 
   deploy:
     needs: test
-    # Set the repo variable PI_DEPLOY to true once a Raspberry Pi does the deploying (tools/pi_deploy.py).
+    # Set the repo variable PI_DEPLOY to true once a Raspberry Pi runs the bot or does the deploying (tools/).
     if: vars.PI_DEPLOY != 'true'
     runs-on: ubuntu-latest
     env:

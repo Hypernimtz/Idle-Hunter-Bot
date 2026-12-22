@@ -5,7 +5,11 @@ Run by a systemd timer every few minutes (see pi_setup.sh). Each run:
   1. copies the newest database backup from the hosting panel to the Pi (every 6 hours), and
   2. if main has new bot files whose tests passed on GitHub, uploads them and restarts the bot.
 
-Needs PANEL_API_KEY in the environment. Standard library only.
+When the Pi runs the bot itself instead (see pi_host_setup.sh):
+  python3 pi_deploy.py --migrate      stop the bot on the panel and copy its data here (once)
+  python3 pi_deploy.py --self-update  pull tested code and restart the bot running on this Pi
+
+The panel modes need PANEL_API_KEY in the environment. Standard library only.
   python3 pi_deploy.py            normal run
   python3 pi_deploy.py --check    only check the key and find the bot folder; changes nothing
 """
@@ -13,9 +17,11 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -35,6 +41,7 @@ FILES = ("app.py", "backend.py", "game_data.py", "event_data.py", "event_scenes.
 # A commit touching one of these starts the tests on GitHub.
 TRIGGERS = ("*.py", "requirements.txt", "pending_updates.json", ".github/workflows/deploy.yml")
 STATE_FILES = ("runtime_state.json", "config.json", "lottery.json")    # live data besides the database
+SERVICE = "idle-hunter"             # the bot's systemd service when this Pi runs it
 BACKUP_EVERY_S = 6 * 3600
 KEEP_BACKUPS = 14
 
@@ -129,10 +136,10 @@ def files_digest() -> str:
     return h.hexdigest()
 
 
-def test_result() -> str:
-    """'success', 'failure' or 'pending': GitHub's test job for the code that is checked out."""
-    last_code_change = git("log", "-1", "--format=%H", "--", *TRIGGERS)
-    for sha in git("log", "-n", "30", "--format=%H").split():
+def test_result(ref: str = "HEAD") -> str:
+    """'success', 'failure' or 'pending': GitHub's test job for the code at ``ref``."""
+    last_code_change = git("log", "-1", "--format=%H", ref, "--", *TRIGGERS)
+    for sha in git("log", "-n", "30", "--format=%H", ref).split():
         url = f"https://api.github.com/repos/{GITHUB_REPO}/commits/{sha}/check-runs?check_name=test"
         runs = json.loads(request(url, headers={"Accept": "application/vnd.github+json"}))["check_runs"]
         if runs:
@@ -145,21 +152,25 @@ def test_result() -> str:
     return "pending"
 
 
+def power(api: str, action: str) -> None:
+    panel(f"{api}/power", method="POST", body=json.dumps({"signal": action}).encode(),
+          headers={"Content-Type": "application/json"})
+
+
 def upload_and_restart(api: str, bot_dir: str) -> None:
     for name in FILES:
         query = urllib.parse.urlencode({"file": f"{bot_dir}/{name}"})
         log(f"uploading {name}")
         panel(f"{api}/files/write?{query}", method="POST", body=(REPO / name).read_bytes(),
               headers={"Content-Type": "text/plain"})
-    panel(f"{api}/power", method="POST", body=b'{"signal":"restart"}',
-          headers={"Content-Type": "application/json"})
+    power(api, "restart")
 
 
-def wait_until_running(api: str) -> bool:
+def wait_until(api: str, wanted: str) -> bool:
     for _ in range(60):
         time.sleep(5)
         try:
-            if json.loads(panel(f"{api}/resources"))["attributes"]["current_state"] == "running":
+            if json.loads(panel(f"{api}/resources"))["attributes"]["current_state"] == wanted:
                 return True
         except Exception:
             pass
@@ -180,7 +191,7 @@ def deploy(state: dict) -> None:
     upload_and_restart(api, find_bot_dir(api))
     state["deployed"] = digest           # recorded now: a slow start must not restart the bot every few minutes
     save_state(state)
-    log(f"{sha}: deployed, the bot is running" if wait_until_running(api)
+    log(f"{sha}: deployed, the bot is running" if wait_until(api, "running")
         else f"{sha}: files uploaded, but the bot didn't report 'running' within 5 minutes — check the panel")
 
 
@@ -236,13 +247,115 @@ def backup(state: dict) -> None:
     save_state(state)
 
 
+# ── the Pi runs the bot itself ──
+def restart_local_bot() -> None:
+    """Ask the bot to save and exit; systemd starts it again. Needs no sudo: it's our own process."""
+    pid = subprocess.run(["systemctl", "show", "-p", "MainPID", "--value", SERVICE],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    if int(pid or 0) > 0:
+        os.kill(int(pid), signal.SIGINT)
+
+
+def install_requirements() -> None:
+    subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "-r", str(REPO / "requirements.txt")],
+                   check=True, timeout=1800)
+
+
+def self_update() -> None:
+    """Untested code never reaches this folder, so a crash restart can't load it either."""
+    git("fetch", "--quiet", "origin", "main")
+    old = git("rev-parse", "HEAD")
+    if old == git("rev-parse", "origin/main"):
+        return
+    result = test_result("origin/main")
+    if result != "success":
+        log(f"not updating, the tests on GitHub are {'failing' if result == 'failure' else 'not finished'}")
+        return
+    before, needs = files_digest(), (REPO / "requirements.txt").read_bytes()
+    git("merge", "--quiet", "--ff-only", "origin/main")
+    if files_digest() == before:         # only docs, tests or tools changed
+        return
+    if (REPO / "requirements.txt").read_bytes() != needs:
+        try:
+            install_requirements()
+        except Exception:
+            git("reset", "--quiet", "--keep", old)     # try again next time
+            raise
+    restart_local_bot()
+    log(f"updated to {git('rev-parse', '--short', 'HEAD')} and restarted the bot")
+
+
+def check_moved_database(path: Path) -> None:
+    con = sqlite3.connect(path)
+    try:
+        sound = con.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        tables = con.execute("SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")      # fold the -wal file into the database
+    finally:
+        con.close()
+    if not sound or not tables:
+        raise RuntimeError("the database arrived damaged or empty")
+
+
+def migrate() -> None:
+    """Stop the bot on the panel and copy its data into this folder. The panel's files are left as
+    they are; if anything goes wrong the bot there is started again."""
+    if (REPO / "idle_hunter.db").exists():
+        raise RuntimeError("there is already a database here; nothing was changed")
+    api = find_api()
+    bot_dir = find_bot_dir(api)
+    missing = {"idle_hunter.db", "token.env"} - {f["name"] for f in list_files(api, bot_dir or "/")}
+    if missing:
+        raise RuntimeError(f"the server has no {', '.join(sorted(missing))}; nothing was changed")
+    log("stopping the bot on the panel...")
+    power(api, "stop")
+    try:
+        if not wait_until(api, "offline"):
+            raise RuntimeError("the bot on the panel didn't stop")
+        present = {f["name"] for f in list_files(api, bot_dir or "/")}
+        wanted = ["idle_hunter.db", "idle_hunter.db-wal", "token.env", "admin_actions.log", *STATE_FILES]
+        with tempfile.TemporaryDirectory(dir=REPO) as tmp:
+            for name in wanted:
+                if name in present:
+                    log(f"copying {name}")
+                    download(api, f"{bot_dir}/{name}", Path(tmp) / name)
+            check_moved_database(Path(tmp) / "idle_hunter.db")
+            env = Path(tmp) / "token.env"
+            lines = env.read_bytes().splitlines(keepends=True)     # a BACKUP_DIR path from the host won't exist here
+            env.write_bytes(b"".join(b"# " + x if x.lstrip().startswith(b"BACKUP_DIR") else x for x in lines))
+            os.chmod(env, 0o600)
+            # the database goes last: the bot's service only starts once it is there
+            for name in sorted(wanted, key=lambda n: n == "idle_hunter.db"):
+                if name != "idle_hunter.db-wal" and (Path(tmp) / name).exists():
+                    (Path(tmp) / name).replace(REPO / name)
+    except BaseException:
+        log("that failed, so the bot on the panel is being started again")
+        power(api, "start")
+        raise
+    log("your data is on the Pi; the bot on the panel is stopped — don't start it again")
+
+
 def main() -> int:
+    if "--self-update" in sys.argv:
+        try:
+            self_update()
+        except Exception as e:
+            log(f"update failed: {e}")
+            return 1
+        return 0
     if not os.getenv("PANEL_API_KEY"):
         log("PANEL_API_KEY is not set")
         return 1
     if "--check" in sys.argv:
         bot_dir = find_bot_dir(find_api())
         log(f"the panel accepts the key; the bot is in {bot_dir or '/'}")
+        return 0
+    if "--migrate" in sys.argv:
+        try:
+            migrate()
+        except Exception as e:
+            log(f"move failed: {e}")
+            return 1
         return 0
     DATA.mkdir(parents=True, exist_ok=True)
     state = load_state()
