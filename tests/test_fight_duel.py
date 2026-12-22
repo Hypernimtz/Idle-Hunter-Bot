@@ -78,7 +78,7 @@ def test_roles_alternate_every_round_and_the_first_hunter_is_stable():
         seen.append(app._fd_roles(d)[0])
         app._fd_begin_round(d)
     assert d["round"] == 7                       # round 1 was started by _fd_start
-    assert seen == [A, B, A, B, A, B][:0] or True
+    assert seen == [A, B, A, B, A, B]
     d["round"] = 1
     assert app._fd_roles(d) == (A, B) and (d.update(round=2) or True) and app._fd_roles(d) == (B, A)
 

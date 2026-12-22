@@ -57,7 +57,7 @@ def test_every_quest_event_panel_explains_how_to_play_and_what_it_pays():
         txt = json.dumps(comps, ensure_ascii=False)
         assert "How to play" in txt or "Goal:" in txt, key
         assert f"{sp['token_cap']}" in txt and sp["token"][0] in txt, key
-        assert all(a.split("**")[0][:25] in txt or True for a in sp["actions"])
+        assert all(a.split("**")[0][:25] in txt for a in sp["actions"])
         assert _text_len(comps) <= 4000, (key, _text_len(comps))
         # second visit (no first-time intro) too
         assert _text_len(app.build_events_components(U)) <= 4000, key
@@ -110,7 +110,10 @@ def test_idle_events_screen_explains_what_today_means():
             txt = json.dumps(comps, ensure_ascii=False)
             assert "None is running right now" in txt and "Today's Daily Theme" in txt
             assert "changes every day" in txt and "/daily" in txt and "How to take part today" in txt
-            assert "This week" in txt and "← today" in txt and "Daily Theme" in txt
+            assert ED.DAILY_THEMES[i]["name"] in txt and "/season view" in txt
+            # the list of all seven themes was dropped on purpose (a4922af): only today's is named
+            assert "This week" not in txt
+            assert not [d["name"] for k, d in ED.DAILY_THEMES.items() if k != i and d["name"] in txt], i
             assert _text_len(comps) <= 4000
     finally:
         app.current_theme = real

@@ -37,6 +37,8 @@ Type=oneshot
 User=$USER
 EnvironmentFile=$ENV_FILE
 ExecStart=/usr/bin/python3 $REPO/tools/pi_backup.py
+Restart=on-failure
+RestartSec=30min
 EOF
 
 sudo tee /etc/systemd/system/idle-backup.timer >/dev/null <<EOF
@@ -44,7 +46,8 @@ sudo tee /etc/systemd/system/idle-backup.timer >/dev/null <<EOF
 Description=Daily Idle Hunter backup upload
 
 [Timer]
-OnCalendar=daily
+# Not midnight: that is when the lottery is drawn.
+OnCalendar=*-*-* 04:30:00 UTC
 Persistent=true
 
 [Install]
@@ -52,5 +55,7 @@ WantedBy=timers.target
 EOF
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now idle-backup.timer
+sudo systemctl enable idle-backup.timer
+sudo systemctl restart idle-backup.timer
 echo "Done. A new backup goes up every day."
+echo "token.env is NOT in it. Keep a copy of that file somewhere safe, such as a password manager."
