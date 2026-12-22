@@ -84,39 +84,85 @@ def test_mini_game_panels_have_how_to_play():
         assert _text_len(comps) <= 4000
 
 
-def test_every_daily_theme_has_take_part_instructions():
+def _each_theme(level=300, **user):
+    """Yield (index, theme) with no event running and that weekday's theme pinned."""
     real = app.current_theme
     try:
         for i in range(7):
             t3._reset()
             app.stop_active_event()
+            app.data[U].update({"level": level, **user})
             app.current_theme = lambda i=i: ED.DAILY_THEMES[i]
-            txt = json.dumps(app.build_theme_panel(U), ensure_ascii=False)
-            assert "How to take part" in txt, i
-            assert ED.DAILY_THEMES[i]["key"] in app._THEME_HOWTO
-            assert _text_len(app.build_theme_panel(U)) <= 4000, i
+            yield i, ED.DAILY_THEMES[i]
     finally:
         app.current_theme = real
 
 
-def test_idle_events_screen_explains_what_today_means():
-    real = app.current_theme
-    try:
-        for i in range(7):
-            t3._reset()
+def _buttons(x):
+    if isinstance(x, dict):
+        if x.get("type") == 2:
+            yield x
+        for v in x.values():
+            yield from _buttons(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from _buttons(v)
+
+
+def test_every_daily_theme_panel_says_how_to_take_part_and_has_its_button():
+    for i, t in _each_theme():
+        comps = app.build_theme_panel(U)
+        txt = json.dumps(comps, ensure_ascii=False)
+        assert t["key"] in app._THEME_HOWTO and t["name"] in txt
+        assert "How to take part" in txt or "It's automatic" in txt, i
+        assert "below" not in txt.split("This week")[0], i          # nothing points at a counter that isn't there
+        assert [b for b in _buttons(comps) if ":chron:" not in b.get("custom_id", ":chron:")
+                and "ev3:open" not in b["custom_id"]], i            # an action, not only navigation
+        assert _text_len(comps) <= 4000, i
+
+
+def test_events_opens_on_todays_theme_whatever_else_is_running():
+    for i, t in _each_theme():
+        for key in [None, *app.EVENTS]:
             app.stop_active_event()
-            app.current_theme = lambda i=i: ED.DAILY_THEMES[i]
-            comps = app.build_events_components(U)
-            txt = json.dumps(comps, ensure_ascii=False)
-            assert "None is running right now" in txt and "Today's Daily Theme" in txt
-            assert "changes every day" in txt and "/daily" in txt and "How to take part today" in txt
-            assert ED.DAILY_THEMES[i]["name"] in txt and "/season view" in txt
-            # the list of all seven themes was dropped on purpose (a4922af): only today's is named
-            assert "This week" not in txt
-            assert not [d["name"] for k, d in ED.DAILY_THEMES.items() if k != i and d["name"] in txt], i
-            assert _text_len(comps) <= 4000
-    finally:
-        app.current_theme = real
+            if key:
+                assert app.start_event(key, "admin"), key
+                app._player_event(U)
+            for visit in (1, 2):                                    # with and without the one-time story intro
+                comps = app.build_events_components(U)
+                first = comps[0]["components"][0]
+                txt = json.dumps(first, ensure_ascii=False)
+                assert "Today's Daily Theme" in txt and t["name"] in txt, (i, key)
+                assert first["accessory"]["custom_id"].endswith(U)
+                assert _text_len(comps) <= 4000, (i, key, _text_len(comps))
+                assert "Chronicle" not in txt and "Hollow Star" not in txt
+        app.stop_active_event()
+
+
+def test_the_idle_events_screen_is_short():
+    for i, t in _each_theme():
+        comps = app.build_events_components(U)
+        assert _text_len(comps) <= 600, (i, _text_len(comps))
+        assert "No big event right now" in json.dumps(comps, ensure_ascii=False)
+
+
+def test_the_theme_brief_fits_the_player():
+    seen = {}
+    for i, t in _each_theme(level=1, tribe=None):
+        text, btn = app._theme_brief(U)
+        seen[t["key"]] = (text, btn["custom_id"])
+    assert "level 10" in seen["explorer"][0] and seen["explorer"][1].startswith("hunt:again")   # nowhere to travel yet
+    assert "need a tribe" in seen["tribe"][0] and seen["tribe"][1].startswith("nav:tribe")
+    for i, t in _each_theme(level=50):
+        if t["key"] == "explorer":
+            assert app._theme_brief(U)[1]["custom_id"].startswith("nav:world")
+        if t["key"] == "wanted":
+            app._theme_day(U)["fri"] = {"n": 1, "done": True}
+            assert "made your guess" in app._theme_brief(U)[0]
+        if t["key"] == "recovery":
+            app._theme_day(U)["sun_heal"] = True
+            assert "Free heal used" in app._theme_brief(U)[0]
+        assert len(app.daily_theme_line()) < 160 and "/events" in app.daily_theme_line()
 
 
 def _all_tests():

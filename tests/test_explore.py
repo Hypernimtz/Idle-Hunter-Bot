@@ -1475,6 +1475,31 @@ def test_a_needs_ammo_notice_carries_equip_and_buy_buttons():
         assert d["equipped_ammo"] == "Wooden Arrow"                              # somebody else's button does nothing
 
 
+def test_the_ammo_notice_always_offers_a_free_way_out():
+    d = _armed("Longbow", 1)
+    d["owned_tools"], d["money"], d["ammo_inv"], d["equipped_ammo"] = ["Bare Hands", "Slingshot", "Longbow"], 0, {}, None
+    sent = []
+
+    async def fake(interaction, comps, ephemeral=False):
+        sent.append(json.dumps(comps, ensure_ascii=False))
+    real = app.send_v2_followup
+    app.send_v2_followup = fake
+    try:
+        run(app.send_ammo_help(object(), U, app.no_ammo_text(app.run_hunt(U))))
+    finally:
+        app.send_v2_followup = real
+    assert "Longbow" in sent[0] and "Use Slingshot" in sent[0] and f"qammo:swap:{U}" in sent[0]
+    with tr.Harness() as h:
+        run(app._dispatch_component(tr.FakeInteraction(U, f"qammo:swap:{U}")))
+        assert d["tool"] == "Slingshot" and any("no ammo needed" in m for m in h.ephemerals)
+        run(app._dispatch_component(tr.FakeInteraction(U, f"qammo:buy:{U}")))
+        assert any("doesn't need ammo" in m for m in h.ephemerals)
+        d["tool"], d["fight"] = "Longbow", {"kind": "animal", "animal": COMMON, "eid": "x", "mhp": 5, "mhp_max": 5}
+        run(app._dispatch_component(tr.FakeInteraction(U, f"qammo:swap:{U}")))
+        assert d["tool"] == "Longbow"                                               # not a free swap mid-fight
+    d["fight"] = None
+
+
 def test_quick_hunt_and_explore_mode_switch_from_the_panels_without_settings():
     d = _fresh(level=300)
     d["hunt_cd"] = 0
@@ -1503,6 +1528,10 @@ def test_the_panel_shows_one_next_goal():
     assert "region" in app.next_goal_line(U) or "Next upgrade" in app.next_goal_line(U)
     d["money"] = int(gd.TOOLS["Slingshot"]["price"] * 0.8)
     assert "Next upgrade: **Slingshot** — 80% saved" in app.next_goal_line(U)
+    d["money"] = gd.TOOLS["Slingshot"]["price"]
+    assert "You can afford **Slingshot**" in app.next_goal_line(U)
+    d["money"], d["explore_mode"] = 0, False
+    assert "caught in Explore" not in app.next_goal_line(U)                         # Explore's own counter stays in Explore
     d["quests"] = [{"id": "q", "completed": True, "claimed": False}]
     assert "Quest complete" in app.next_goal_line(U)
     assert app.next_goal_line(U).count("\n") == 0 and "Quest complete" in json.dumps(app.build_explore_components(U), ensure_ascii=False)
@@ -2435,10 +2464,10 @@ def test_a_sighting_shows_its_bounty_on_every_message_and_pays_it_once():
         app._active_sighting = None
 
 
-def test_a_new_day_brings_one_private_daily_theme_card_that_introduces_the_chronicle():
+def test_a_new_day_brings_one_private_daily_theme_card():
     d = _fresh(level=300)
     d.pop("theme_notice_day", None)
-    d.pop("chronicle_intro_seen", None)
+    d["level"], d["stats"]["lifetime_hunts"] = 1, 0
     sent = []
 
     async def fake(interaction, comps, ephemeral=False):
@@ -2453,16 +2482,20 @@ def test_a_new_day_brings_one_private_daily_theme_card_that_introduces_the_chron
     app.send_v2_followup = fake
     try:
         run(app.maybe_notify_daily_theme(It(), U))
+        assert not sent and "theme_notice_day" not in d                             # not in a newcomer's very first hunts
+        d["stats"]["lifetime_hunts"] = app.THEME_NOTICE_MIN_HUNTS
+        run(app.maybe_notify_daily_theme(It(), U))
         assert len(sent) == 1 and sent[0][1] is True
         blob = json.dumps(sent[0][0], ensure_ascii=False)
         t = app.current_theme()
-        assert "Daily Theme started" in blob and t["name"] in blob and f"ev3:theme:{U}" in blob
-        assert "Chronicle" in blob and "storybook" in blob and f"ev3:chron:open:{U}" in blob      # first card explains the Chronicle
+        assert "Today's Daily Theme" in blob and t["name"] in blob and "/events" in blob
+        assert "Chronicle" not in blob                                              # one thing at a time
+        assert sent[0][0][0]["components"][0] == app._theme_block(U)[0]             # exactly what tops /events
         run(app.maybe_notify_daily_theme(It(), U))
         assert len(sent) == 1                                                       # once a day
         d["theme_notice_day"] = "2000-01-01"
         run(app.maybe_notify_daily_theme(It(), U))
-        assert len(sent) == 2 and "storybook" not in json.dumps(sent[1][0], ensure_ascii=False)   # the intro is only once
+        assert len(sent) == 2
     finally:
         app.send_v2_followup = real
 
