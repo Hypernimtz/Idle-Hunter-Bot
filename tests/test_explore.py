@@ -2327,13 +2327,21 @@ def test_weather_follows_the_region_and_the_world_condition():
         real = app.active_world_condition
         app.active_world_condition = lambda b: {"key": "heavy_rain"} if b == "forest" else None
         try:
-            assert app.weather_key("forest") == "rain"
+            assert app.weather_key("forest") == "rain" and "over the Forest" in app.weather_line("forest")
             assert app.weather_key("halloween_land", home="forest") == "rain"               # a realm shares its home region's sky
         finally:
             app.active_world_condition = real
         assert set(app.EXPLORE_AMBIENT_WEATHER) >= set(gd.BIOME_TOOL_TIER)
         assert all(k in app.EXPLORE_WEATHER for t in app.EXPLORE_AMBIENT_WEATHER.values() for k, _ in t)
-        assert app.weather_line("forest") in ("",) or "over the Forest" in app.weather_line("forest")
+        # without a world condition the sky only matters in Explore, so the classic hunt panel leaves it out
+        app.active_world_condition = lambda b: None
+        try:
+            for k in app.EXPLORE_WEATHER:
+                app._ex_weather_force = k
+                assert app.weather_line("forest") == "", k
+        finally:
+            app._ex_weather_force = None
+            app.active_world_condition = real
     finally:
         app._ex_weather_force = "clear"
 

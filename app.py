@@ -9046,11 +9046,12 @@ def weather_key(biome: str, home: str | None = None) -> str:
 
 
 def weather_line(biome: str) -> str:
-    """A flavour line for the classic hunt panel ('' when the sky is clear)."""
-    k = weather_key(biome)
-    if k == "clear":
+    """The sky line for the classic hunt panel: only while a world condition causes it, because that works in both modes.
+    Ordinary weather changes nothing outside Explore, so showing it here would promise effects that aren't there."""
+    c = active_world_condition(biome)
+    if not c or c.get("key") not in _WORLD_CONDITION_SKY:
         return ""
-    w = EXPLORE_WEATHER[k]
+    w = EXPLORE_WEATHER[_WORLD_CONDITION_SKY[c["key"]]]
     return f"{w['emoji']} {w['name']} over the {BIOME_NAMES.get(biome, biome)}."
 
 
