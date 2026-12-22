@@ -30164,6 +30164,34 @@ async def status_shutdown() -> None:
                       f"Restarting (a deploy or a manual restart) or stopping.\n-# Was up for {_fmt_dur(time.time() - _boot_ts)}.",
                       0xE74C3C, key="shutdown", min_gap=5)
 
+BACKUP_STALE_H = 36               # the Raspberry Pi uploads a backup every day (tools/pi_backup.py)
+
+async def _backup_stale_notice(now: float) -> bool:
+    """tools/pi_backup.py notes each successful upload in <data folder>/last_upload. Say so when that is too long ago, at
+    most once a day (the note is a file, so restarts don't repeat it). No file = no Pi backup set up here: stay quiet."""
+    if now - _conn.get("backup_checked", 0) < 3600:
+        return False
+    _conn["backup_checked"] = now
+    folder = os.getenv("DEPLOY_DATA", "") or os.path.join(os.path.expanduser("~"), "idle-hunter-data")
+    noted = os.path.join(folder, "last_upload_warned")
+    try:
+        with open(os.path.join(folder, "last_upload"), encoding="utf-8") as f:
+            last = datetime.fromisoformat(f.read().strip()).timestamp()
+        if now - last <= BACKUP_STALE_H * 3600 or (os.path.exists(noted) and now - os.path.getmtime(noted) < 86400):
+            return False
+    except (OSError, ValueError):
+        return False
+    if not await status_post("⚠️ No fresh backup", f"The last backup upload that worked was **{_fmt_dur(now - last)}** ago "
+                             f"(<t:{int(last)}:f>). Check the backup job on the Pi.", 0xE67E22, key="backup", min_gap=0):
+        return False
+    try:
+        with open(noted, "w", encoding="utf-8") as f:
+            f.write(str(int(now)))
+        os.utime(noted, (now, now))
+    except OSError:
+        pass
+    return True
+
 async def status_watch_once(now: float | None = None) -> list[str]:
     """One watchdog pass. Returns the notices it sent (for tests)."""
     now = time.time() if now is None else now
@@ -30176,6 +30204,8 @@ async def status_watch_once(now: float | None = None) -> list[str]:
                           f"The bot has been cut off from Discord for **{_fmt_dur(now - down)}** and is retrying.\n"
                           + status_report(), 0xE74C3C, key="lost", min_gap=0)
         sent.append("lost")
+    if await _backup_stale_notice(now):
+        sent.append("backup")
     pub = _lb_publisher
     if not STATUS_NOTIFY_WEBSITE:
         return sent                       # website notices are switched off (see STATUS_NOTIFY_WEBSITE)
