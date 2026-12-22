@@ -252,6 +252,17 @@ def test_panel_shows_incremental_reward_and_warns_about_unclaimed_quests():
     assert "haven't claimed" not in str(app.build_prestige_components(U))
 
 
+def test_the_prestige_text_says_what_really_stays():
+    d = _veteran(fight=None, explore_record={"Rabbit": 4}, record={"Rabbit": {"count": 9, "total_earned": 9, "tools": {}, "best": 5}})
+    resets, kept = str(app.build_prestige_components(U)).split("-# Resets:")[1].split("-# Kept:")
+    before = app.guide_completion(U)["species_have"]
+    with _lottery({}):
+        _prestige()
+    assert before == 1 and app.guide_completion(U)["species_have"] == 1 and d["gems"] == 5000 and not d["record"]
+    assert "Field Guide" not in resets and "Field Guide" in kept and "Animal Records" in resets and "Gems" in kept
+    assert "capped" not in dict(app.TUTORIAL_GUIDE)["Prestige"]
+
+
 def test_daily_prestige_bonus_is_capped_but_the_stat_boost_is_not():
     assert app.PRESTIGE_DAILY_MAX == 10
     tt._reset()

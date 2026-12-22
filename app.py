@@ -15274,8 +15274,8 @@ TUTORIAL_GUIDE: list[tuple[str, str]] = [
         f"### {emoji('prestige')} Prestige is the endgame!\n"
         "Hit Level 1,000 and ◈ 1B? You can `/prestige` for a "
         "**permanent +20% to all boosts**.\n"
-        "-# Tribe, badges and titles are kept on prestige — level, gear, boosts and "
-        "materials reset, and gems are capped at 100."
+        "-# Tribe, badges, titles and all your gems are kept on prestige — level, gear, "
+        "boosts and materials reset."
     )),
 ]
 
@@ -16356,10 +16356,10 @@ def build_prestige_components(user_id: str) -> list:
         f"(currently {emoji('gem')} {gems:,}). "
         f"Please re-think about your decision before you click **Prestige**.\n"
         f"-# Resets: Level/XP, Money, Personal & Temporary Boosts, Tools, Ammo, Vehicle, "
-        f"Animal Inventory, Biome, Field Guide, Total Caught, Travel, Camp (Hunters/Upgrades/Haul/Location), Crates/Materials, "
+        f"Animal Inventory, Biome, Animal Records (catches & personal bests), Total Caught, Travel, Camp (Hunters/Upgrades/Haul/Location), Crates/Materials, "
         f"Items & Healing Items, Daily/Weekly Quests, HP & any live fight\n"
         f"-# Kept: Gems, Prestige Bonus, Badges, Achievements, Titles, Tribe, Special Badges, "
-        f"Lifetime Stats, Cosmetics, Hunt History"
+        f"Lifetime Stats, Cosmetics, Hunt History, Trophies, Field Guide (Explore species, regions & Mythicals)"
     )
     btns = []
     if lvl_ok and money_ok:
