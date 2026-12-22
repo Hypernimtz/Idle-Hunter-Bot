@@ -24,6 +24,7 @@ try:
 except OSError:
     pass
 
+import test_races as tr            # noqa: E402
 import test_tribe_treasury as tt   # noqa: E402
 import app                         # noqa: E402
 import game_data as gd             # noqa: E402
@@ -141,6 +142,63 @@ def test_listing_a_crate_and_taking_it_back_does_not_reprice_it():
     app._market.clear()
     d["crate_inv"] = {"Rare Crate": 2}                  # cancelled: they come back
     assert _open(2) == [gd.crate_value_scale(10)] * 2
+
+
+def _buy_crafted(qty):
+    async def go():
+        m = app.CrateBuyModal(U, "Rare Crate")
+        m.qty_input._value = str(qty)
+        await m.on_submit(tr.FakeInteraction(U, "x"))
+    with tr.Harness():
+        run(go())
+
+
+def test_old_shards_and_crystals_make_crates_of_the_level_they_were_earned_at():
+    per_crate = gd.CRYSTAL_SHARD_COST * gd.CRATE_CRYSTAL_COST
+    d = _old_crates(0, level=10)
+    d["crate_inv"], d["shards"] = {}, {"rare": per_crate}                       # shards earned at level 10 ...
+    d["crystals"] = {"rare": gd.CRATE_CRYSTAL_COST - 1, "uncommon": 5}          # ... and some crystals, and a craft running
+    assert app.queue_crystal_craft(U, "rare")["ok"]
+    _level_to(d, 11)
+    _level_to(d, 500)
+    for _ in range(gd.CRATE_CRYSTAL_COST - 1):
+        assert app.queue_crystal_craft(U, "rare")["ok"]
+    for e in d["craft_queue"]:
+        e["done_ts"] = 0
+    assert app.craft_tick(U) == gd.CRATE_CRYSTAL_COST and d["shards"]["rare"] == 0
+    d["crystals"]["rare"] += gd.CRATE_CRYSTAL_COST + 1                          # new crystals, earned at 500
+    _buy_crafted(2)
+    assert d["crate_lv"]["Rare Crate"] == {"10": 2}
+    _buy_crafted(1)
+    assert d["crystals"]["rare"] == 0 and d["crate_lv"]["Rare Crate"] == {"10": 2, "500": 1}
+    low, high = gd.crate_value_scale(10), gd.crate_value_scale(500)
+    assert _open(3) == [low, low, high]
+
+
+def test_one_old_crystal_makes_the_whole_crate_old_and_items_use_the_oldest():
+    d = _old_crates(0, level=10)
+    d["crate_inv"], d["crystals"] = {}, {"rare": 1, "legendary": 1}
+    _level_to(d, 11)
+    _level_to(d, 500)
+    d["crystals"]["rare"] += gd.CRATE_CRYSTAL_COST - 1
+    _buy_crafted(1)
+    assert d["crate_lv"]["Rare Crate"] == {"10": 1}
+    d["crystals"]["legendary"] += 1
+    with tr.Harness():
+        it = tr.FakeInteraction(U, f"craft:pick:{U}")
+        it.data["values"] = ["Lucky Hammer"]
+        run(app._dispatch_component(it))
+    app.stamp_crates(U)
+    assert d["items"].get("Lucky Hammer") == 1 and d["crystal_lv"]["legendary"] == {"500": 1}
+
+
+def test_materials_held_before_levels_were_kept_count_as_earned_now():
+    d = _old_crates(0, level=500)
+    d["crate_inv"], d["crystals"] = {}, {"rare": gd.CRATE_CRYSTAL_COST - 1}
+    d["craft_queue"] = [{"rarity": "rare", "done_ts": 0}]                       # queued by the old version
+    app.craft_tick(U)
+    _buy_crafted(1)
+    assert d["crate_lv"]["Rare Crate"] == {"500": 1}
 
 
 def test_a_sold_crate_keeps_the_sellers_level_and_never_exceeds_the_buyers():

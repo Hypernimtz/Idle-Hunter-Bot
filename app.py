@@ -1055,14 +1055,24 @@ def hunt_cooldown_s(user_id: str) -> float:
 # crates up pays nothing extra. d["crate_lv"] = {crate: {level: count}}. Only level-ups raise a level, so it is enough
 # to record everything not yet recorded just before one. A market listing holds the levels of its own crates
 # (listing["lv"] = {level: count}) and hands them to whoever ends up with the crates.
+# Shards and crystals carry their level the same way, or old ones could be turned into crates at the top level.
+_LEVEL_BAGS = {"crate": ("crate_inv", "crate_lv"), "shard": ("shards", "shard_lv"), "crystal": ("crystals", "crystal_lv")}
+
+
 def stamp_crates(user_id: str) -> None:
-    """Record the current level on every crate that has none yet."""
+    """Record the current level on every crate, shard and crystal that has none yet."""
+    for kind in _LEVEL_BAGS:
+        _stamp_bag(user_id, kind)
+
+
+def _stamp_bag(user_id: str, kind: str) -> None:
     d = data[user_id]
-    held = {name: int(n) for name, n in (d.get("crate_inv") or {}).items() if n > 0}
-    for lst in _market.values():
+    bag, lv_key = _LEVEL_BAGS[kind]
+    held = {name: int(n) for name, n in (d.get(bag) or {}).items() if n > 0}
+    for lst in _market.values() if kind == "crate" else ():
         if lst["seller"] == user_id and lst.get("kind") == "crate" and "lv" not in lst:   # listed before levels moved along
             held[lst["item"]] = held.get(lst["item"], 0) + int(lst["qty"])
-    known = d.get("crate_lv") or {}
+    known = d.get(lv_key) or {}
     level = str(d.get("level", 1))
     out = {}
     for name in set(held) | set(known):
@@ -1079,13 +1089,13 @@ def stamp_crates(user_id: str) -> None:
                 del batches[top]
         if batches:
             out[name] = batches
-    d["crate_lv"] = out
+    d[lv_key] = out
 
 
-def take_crate_levels(user_id: str, name: str, n: int) -> list[int]:
-    """Call BEFORE removing n crates. Returns the level each was earned at, lowest first."""
-    stamp_crates(user_id)
-    batches = data[user_id]["crate_lv"].get(name, {})
+def take_crate_levels(user_id: str, name: str, n: int, kind: str = "crate") -> list[int]:
+    """Call BEFORE removing n crates (shards, crystals). Returns the level each was earned at, lowest first."""
+    _stamp_bag(user_id, kind)
+    batches = data[user_id][_LEVEL_BAGS[kind][1]].get(name, {})
     out: list[int] = []
     for lv in sorted(batches, key=int):
         cut = min(batches[lv], n - len(out))
@@ -1098,10 +1108,10 @@ def take_crate_levels(user_id: str, name: str, n: int) -> list[int]:
     return out + [data[user_id].get("level", 1)] * (n - len(out))
 
 
-def put_crate_levels(user_id: str, name: str, levels: list[int]) -> None:
+def put_crate_levels(user_id: str, name: str, levels: list[int], kind: str = "crate") -> None:
     """Crates arriving with a level of their own keep it. Call BEFORE adding them to the bag."""
-    stamp_crates(user_id)
-    batches = data[user_id]["crate_lv"].setdefault(name, {})
+    _stamp_bag(user_id, kind)
+    batches = data[user_id][_LEVEL_BAGS[kind][1]].setdefault(name, {})
     for lv in levels:
         batches[str(lv)] = batches.get(str(lv), 0) + 1
 
@@ -7596,6 +7606,8 @@ def craft_tick(user_id: str) -> int:
     if not done:
         return 0
     for e in done:
+        if "lv" in e:                               # (crafts queued before levels were kept count as made now)
+            put_crate_levels(user_id, e["rarity"], [e["lv"]], "crystal")
         add_crystal(user_id, e["rarity"], 1)
     data[user_id]["craft_queue"] = [e for e in q if e.get("done_ts", 0) > now]
     mark_user_dirty(user_id)
@@ -7623,14 +7635,16 @@ def queue_crystal_craft(user_id: str, rarity: str) -> dict:
         return {"ok": False, "reason": "queue_full"}
     if shard_count(user_id, rarity) < CRYSTAL_SHARD_COST:
         return {"ok": False, "reason": "not_enough_shards"}
+    lv = take_crate_levels(user_id, rarity, CRYSTAL_SHARD_COST, "shard")[0]     # a crystal is as old as its oldest shard
     data[user_id]["shards"][rarity] -= CRYSTAL_SHARD_COST
     if ev_craft_instant():                       # buff event — the forge runs itself
+        put_crate_levels(user_id, rarity, [lv], "crystal")
         add_crystal(user_id, rarity, 1)
         mark_user_dirty(user_id)
         return {"ok": True, "rarity": rarity, "done_ts": time.time(), "queued": len(q), "instant": True}
     start = max([time.time()] + [e.get("done_ts", 0) for e in q])
     done_ts = start + crystal_craft_seconds(data[user_id].get("level", 1)) * theme_craft_mult(user_id, consume=True)   # Workshop Wednesday
-    q.append({"rarity": rarity, "done_ts": done_ts})
+    q.append({"rarity": rarity, "done_ts": done_ts, "lv": lv})
     mark_user_dirty(user_id)
     return {"ok": True, "rarity": rarity, "done_ts": done_ts, "queued": len(q)}
 
@@ -16256,6 +16270,7 @@ def apply_account_reset(user_id: str, prestige: bool = False) -> int:
         # crafted items (Iron Plating, Lucky Hammer, ...) right before a
         # reset and dodge the wipe entirely.
         "crate_inv": {}, "crate_lv": {}, "shards": {}, "crystals": {}, "craft_queue": [],
+        "shard_lv": {}, "crystal_lv": {},
         "items": {}, "item_buffs": {}, "scratch_pad": None,
         # Run-scoped state that used to survive the wipe: quests (their rewards are priced for the
         # old level — finishing one, resetting, then claiming would hand a level-1 hunter a huge XP
@@ -20916,6 +20931,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     mat_word = "shards" if rec["kind"] == "shard" else "crystals"
                     notice = f"{emoji('cross_mark')} Need {rec['cost']} {_rarity_label(rec['rarity'])} {mat_word}."
                 else:
+                    take_crate_levels(owner_id, rec["rarity"], rec["cost"], rec["kind"])     # the oldest go first
                     if rec["kind"] == "shard":
                         data[owner_id]["shards"][rec["rarity"]] -= rec["cost"]
                     else:
@@ -24115,6 +24131,8 @@ class CrateBuyModal(_V2Modal, title="Buy Crates"):
             if crystal_count(self.user_id, rarity) < need:   # re-check under lock
                 await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Not enough crystals.", 0xE74C3C)
                 return
+            lv = take_crate_levels(self.user_id, rarity, need, "crystal")          # lowest first
+            put_crate_levels(self.user_id, self.crate_name, lv[::crate["crystal_cost"]])   # each crate: its oldest crystal
             data[self.user_id].setdefault("crystals", {})[rarity] = (
                 crystal_count(self.user_id, rarity) - need)
             inv = data[self.user_id].setdefault("crate_inv", {})
@@ -31139,6 +31157,7 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
                 data[uid]["crate_lv"] = {}
                 data[uid]["shards"]      = {}
                 data[uid]["crystals"]    = {}
+                data[uid]["shard_lv"], data[uid]["crystal_lv"] = {}, {}
                 data[uid]["craft_queue"] = []
             touched += 1
         admin_audit(admin_id, "wipe_crates", f"players={touched}")
