@@ -3632,6 +3632,15 @@ def consume_ammo(user_id: str, ammo_name: str, count: int) -> bool:
         del inv[ammo_name]
     return True
 
+AMMO_SELL_PER_PRESTIGE = 0.15    # an ammo's Sell bonus grows this much (of itself) per prestige, so good ammo keeps
+                                 # its ~20% edge over the cheapest instead of drowning in the prestige bonus
+
+def ammo_sell_boost(user_id: str, ammo_name: str | None) -> int:
+    """The Sell % this ammo gives this player. The Nuke's stays as it is."""
+    a = AMMO.get(ammo_name or "", {})
+    grow = 1 if a.get("ammo_type") == "nuke_only" else 1 + AMMO_SELL_PER_PRESTIGE * data[user_id].get("prestige", 0)
+    return round(a.get("boost_sell", 0) * grow)
+
 def get_ammo_boosts(user_id: str) -> dict:
     ammo_name = get_equipped_ammo(user_id)
     if not ammo_name:
@@ -3639,7 +3648,7 @@ def get_ammo_boosts(user_id: str) -> dict:
     a = AMMO.get(ammo_name, {})
     return {
         "luck": a.get("boost_luck", 0),
-        "sell": a.get("boost_sell", 0),
+        "sell": ammo_sell_boost(user_id, ammo_name),
         "xp":   a.get("boost_xp",   0),
     }
 
@@ -14661,7 +14670,7 @@ def build_equip_components(user_id: str) -> list:
                 "",
                 f"{ammo_emoji(equipped_ammo)} **{equipped_ammo}** ×{ammo_count}",
                 f"{USER_EMOJIS['luck_boost']} +{a_info_eq.get('boost_luck',0)}% · "
-                f"{USER_EMOJIS['sell_boost']} +{a_info_eq.get('boost_sell',0)}% · "
+                f"{USER_EMOJIS['sell_boost']} +{ammo_sell_boost(user_id, equipped_ammo)}% · "
                 f"{USER_EMOJIS['xp_boost']} +{a_info_eq.get('boost_xp',0)}%",
             ]
         else:
@@ -14903,7 +14912,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
             _pr       = ev_price(a['price'], currency=a["currency"])
             ps        = (f"◈ {_shop_price_str(_pr)}/shot" if a["currency"] == "money"
                          else f"{emoji('gem')} {_shop_price_str(_pr)}/shot")
-            boosts_s  = f"+{a['boost_luck']}% Luck · +{a['boost_sell']}% Sell · +{a['boost_xp']}% XP"
+            boosts_s  = f"+{a['boost_luck']}% Luck · +{ammo_sell_boost(user_id, name)}% Sell · +{a['boost_xp']}% XP"
             content   = (
                 f"### {a['emoji']} {name}\n"
                 f"Owned: **{owned_qty}** · {ps}\n"
@@ -27139,7 +27148,8 @@ def _info_render_ammo(key: str):
         f"-# **Type:** {AMMO_TYPE_LABELS.get(at, at)}",
         f"-# **Price:** {_info_price(a['price'], a['currency'])} per round",
         f"-# **Luck boost:** +{a.get('boost_luck', 0)}%",
-        f"-# **Sell boost:** +{a.get('boost_sell', 0)}%",
+        f"-# **Sell boost:** +{a.get('boost_sell', 0)}%"
+        + ("" if at == "nuke_only" or not a.get("boost_sell") else f" (grows {AMMO_SELL_PER_PRESTIGE * 100:.0f}% of itself per prestige)"),
         f"-# **XP boost:** +{a.get('boost_xp', 0)}%",
         f"-# **Used by:** " + (", ".join(tools) if tools else "—"),
         f"-# **Max stack:** {AMMO_MAX_STACK:,}",

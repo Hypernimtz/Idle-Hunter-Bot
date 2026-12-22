@@ -214,6 +214,21 @@ def test_potions_and_ammo_do_not_raise_the_income_rewards_are_sized_with():
     assert app.hunt_income_per_min(U) == base
 
 
+def test_good_ammo_keeps_its_edge_at_high_prestige():
+    for p in (20, 50, 100):
+        tt._reset()
+        d = tt._mk_user(U, level=1000, prestige=p, tool="Cosmic RPG", owned_tools=["Cosmic RPG"])
+        sell = {}
+        for ammo in ("Star Slug", "Celestial Core"):
+            d["equipped_ammo"] = ammo
+            sell[ammo] = 100 + app.get_total_boosts(U)["sell"]
+        assert 1.17 <= sell["Celestial Core"] / sell["Star Slug"] <= 1.23, (p, sell)
+    d["prestige"] = 0
+    assert app.ammo_sell_boost(U, "Celestial Core") == gd.AMMO["Celestial Core"]["boost_sell"]
+    d["prestige"] = 50
+    assert app.ammo_sell_boost(U, "Nuke") == gd.AMMO["Nuke"]["boost_sell"]
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 
