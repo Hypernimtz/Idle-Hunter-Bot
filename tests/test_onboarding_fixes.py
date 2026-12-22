@@ -361,6 +361,30 @@ def test_the_track_never_waits_on_a_level_and_reordering_kept_every_reward():
     assert app.beginner_objective(U)["go"] == f"nav:idle:{U}"
 
 
+def test_the_first_trip_of_an_account_takes_two_minutes_and_only_that_one():
+    d = tt._mk_user(U, level=30, money=0)
+    d.update(biome="village", travel=None, guide_seen=["village"], prestige=0)
+    d.pop("first_trip_used", None)
+    full = app.travel_time_min("village", "forest")
+    assert full > 2
+    assert "~2 min" in _text(app._travel_confirm_components(U, "forest")) and "first trip" in _text(app._travel_confirm_components(U, "forest"))
+    opts = {o["value"]: o["description"] for o in app._biome_select_row(U)["components"][0]["options"]}
+    assert "~2 min away" in opts["forest"]
+    assert app.start_travel(U, "forest")["mins"] == 2
+    assert app.start_travel(U, "woods")["mins"] == 2                                  # changed their mind on the way
+    d["travel"]["arrive_ts"] = 1
+    assert app.travel_tick(U) == "woods"
+    back = app.travel_time_min("woods", "village")
+    assert app.trip_minutes(U, "village") == back and "first trip" not in _text(app._travel_confirm_components(U, "village"))
+    app.apply_account_reset(U, prestige=True)
+    assert not app.first_trip(U) and app.start_travel(U, "forest")["mins"] == full
+    for old in ({"prestige": 1}, {"guide_seen": ["village", "forest"]}):              # had theirs before this existed
+        d = tt._mk_user(U, level=30, money=0)
+        d.update({"biome": "village", "travel": None, "prestige": 0, "guide_seen": ["village"], **old})
+        d.pop("first_trip_used", None)
+        assert not app.first_trip(U), old
+
+
 def test_the_menu_shows_a_single_objective_and_the_full_list_is_behind_a_button():
     d = tt._mk_user(U, level=1, money=0)
     d["hunters_path"] = {"completed": False, "rewarded": []}

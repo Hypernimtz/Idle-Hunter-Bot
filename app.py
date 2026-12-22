@@ -7457,6 +7457,24 @@ def travel_time_min(from_biome: str, to_biome: str) -> int:
     mins = max(1, min(TRAVEL_MAX_MIN, round(abs(a - b) * (TRAVEL_MAX_MIN / 100.0))))
     return max(1, round(mins * theme_travel_mult()))      # Explorer's Monday: half the time
 
+FIRST_TRIP_MIN = 2
+
+
+def first_trip(user_id: str) -> bool:
+    """The very first trip of an account is a quick one. ``first_trip_used`` survives a prestige; players who
+    prestiged or hunted in a second region before this existed have had their first trip already."""
+    d = data[user_id]
+    if (d.get("travel") or {}).get("first") and is_traveling(user_id):
+        return True                                       # changing your mind on the way doesn't use it up
+    return not (d.get("first_trip_used") or d.get("prestige", 0) or len(d.get("guide_seen", [])) >= 2)
+
+
+def trip_minutes(user_id: str, dest: str) -> int:
+    """How long a trip from here to ``dest`` takes this player: what the screens show and start_travel uses."""
+    mins = travel_time_min(data[user_id]["biome"], dest)
+    return min(mins, FIRST_TRIP_MIN) if first_trip(user_id) else mins
+
+
 def is_traveling(user_id: str) -> bool:
     t = data[user_id].get("travel")
     return bool(t and time.time() < t.get("arrive_ts", 0))
@@ -7481,7 +7499,9 @@ def start_travel(user_id: str, dest: str) -> dict:
     the new travel dict. Re-routing mid-trip restarts the clock from the origin
     biome (the last place actually stood on)."""
     origin = data[user_id]["biome"]
-    mins   = travel_time_min(origin, dest)
+    mins   = trip_minutes(user_id, dest)
+    first  = first_trip(user_id)
+    data[user_id]["first_trip_used"] = True
     now    = time.time()
     prev   = data[user_id].get("travel")
     rerouting = bool(prev and now < prev.get("arrive_ts", 0))
@@ -7501,6 +7521,8 @@ def start_travel(user_id: str, dest: str) -> dict:
                 "arrive_ts": now, "mins": 0}
     tr = {"dest": dest, "origin": origin, "depart_ts": now,
           "arrive_ts": now + mins * 60, "mins": mins}
+    if first:
+        tr["first"] = True
     data[user_id]["travel"] = tr
     mark_user_dirty(user_id)
     return tr
@@ -14333,9 +14355,11 @@ def _travel_confirm_components(user_id: str, biome_key: str) -> list:
     select on /world, and the 'Travel Now' button on world-condition / global
     sighting announcements alike — so a stray click never commits a hunter to
     a multi-minute trip by accident."""
-    mins = travel_time_min(data[user_id]["biome"], biome_key)
+    mins = trip_minutes(user_id, biome_key)
     r = biome_region(biome_key)
     trip_line = "You're already here — hunt away." if mins <= 0 else f"~{mins} min · no hunting or camp collection until you land."
+    if mins > 0 and first_trip(user_id):
+        trip_line += "\n-# Your first trip is a quick one. Later trips take longer the farther you go."
     body = (
         f"### {emoji('plane')} Travel to {BIOME_EMOJIS.get(biome_key,'')} {BIOME_NAMES.get(biome_key, biome_key)}?\n"
         f"-# {r['region']}, {r['continent']}\n\n"
@@ -14367,7 +14391,7 @@ def _biome_select_row(user_id: str) -> dict:
         r          = biome_region(biome_key)
         locked     = user_level < lvl_req
         needs_tool = tool_tier < BIOME_TOOL_TIER.get(biome_key, 1)
-        mins       = travel_time_min(current_biome, biome_key)
+        mins       = trip_minutes(user_id, biome_key)
         # Option descriptions are plain text — no custom-emoji markup here.
         if locked:
             desc = f"Unlocks at Level {lvl_req}"
