@@ -707,47 +707,45 @@ async def economy_summary(currency: str = "money", top_n: int = 5,
     if _pool is None:
         return {"minted_all": 0, "burned_all": 0, "minted_24h": 0, "burned_24h": 0,
                 "top_earn": [], "top_spend": [], "top_earn_7d": [], "last_event_at": None}
-    where, params = "currency = ?", [currency]
+    where, params = "+currency = ?", [currency]
     if exclude_admin:
         where += " AND source NOT LIKE 'admin %'"
     users = [str(u) for u in exclude_users]
     if users:
         where += f" AND user_id NOT IN ({','.join('?' * len(users))})"
         params += users
-    async with _pool.execute(
-        f"""SELECT
-             COALESCE(SUM(CASE WHEN delta > 0 THEN delta ELSE 0 END), 0),
-             COALESCE(SUM(CASE WHEN delta < 0 THEN -delta ELSE 0 END), 0),
-             COALESCE(SUM(CASE WHEN delta > 0 AND created_at >= datetime('now', '-1 day')
-                          THEN delta ELSE 0 END), 0),
-             COALESCE(SUM(CASE WHEN delta < 0 AND created_at >= datetime('now', '-1 day')
-                          THEN -delta ELSE 0 END), 0),
+    # One pass, one row per source; the totals and top lists are added up from those rows. "+currency" keeps
+    # SQLite off the (currency, created_at) index: it matches nearly every row, so walking it means one random
+    # read per row, several times slower than reading the table front to back.
+    sql = f"""SELECT source,
+             SUM(CASE WHEN delta > 0 THEN delta ELSE 0 END),
+             SUM(CASE WHEN delta < 0 THEN -delta ELSE 0 END),
+             SUM(CASE WHEN delta > 0 AND created_at >= datetime('now', '-1 day') THEN delta ELSE 0 END),
+             SUM(CASE WHEN delta < 0 AND created_at >= datetime('now', '-1 day') THEN -delta ELSE 0 END),
+             SUM(CASE WHEN delta > 0 AND created_at >= datetime('now', '-7 days') THEN delta ELSE 0 END),
              MAX(created_at)
-           FROM economy_log WHERE {where}""",
-        params,
-    ) as cur:
-        minted_all, burned_all, minted_24h, burned_24h, last_event_at = await cur.fetchone()
-    async with _pool.execute(
-        f"""SELECT source, SUM(delta) FROM economy_log
-           WHERE {where} AND delta > 0 GROUP BY source ORDER BY 2 DESC LIMIT ?""",
-        params + [top_n],
-    ) as cur:
-        top_earn = await cur.fetchall()
-    async with _pool.execute(
-        f"""SELECT source, -SUM(delta) FROM economy_log
-           WHERE {where} AND delta < 0 GROUP BY source ORDER BY 2 DESC LIMIT ?""",
-        params + [top_n],
-    ) as cur:
-        top_spend = await cur.fetchall()
+           FROM economy_log WHERE {where} GROUP BY source"""
+    # On a SEPARATE read-only connection in a worker thread (as backup_database does): on the bot's only
+    # connection, every player save would queue behind this scan.
+    src_path = Path(_db_path).resolve().as_posix()
+
+    def _read() -> list:
+        conn = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True, timeout=30)
+        try:
+            return conn.execute(sql, params).fetchall()
+        finally:
+            conn.close()
+
+    rows = await asyncio.to_thread(_read)
+
+    def _top(col: int) -> list:
+        return sorted(((r[0], r[col]) for r in rows if r[col] > 0), key=lambda r: -r[1])[:top_n]
+
+    minted_all, burned_all, minted_24h, burned_24h = (sum(r[c] for r in rows) for c in (1, 2, 3, 4))
+    last_event_at = max((r[6] for r in rows if r[6]), default=None)
     # Last-7-days earn sources — all-time totals are dominated by history from
     # before a rebalance, so this is the view that shows whether a nerf worked.
-    async with _pool.execute(
-        f"""SELECT source, SUM(delta) FROM economy_log
-           WHERE {where} AND delta > 0 AND created_at >= datetime('now', '-7 days')
-           GROUP BY source ORDER BY 2 DESC LIMIT ?""",
-        params + [top_n],
-    ) as cur:
-        top_earn_7d = await cur.fetchall()
+    top_earn, top_spend, top_earn_7d = _top(1), _top(2), _top(5)
     return {
         "minted_all": minted_all, "burned_all": burned_all,
         "minted_24h": minted_24h, "burned_24h": burned_24h,

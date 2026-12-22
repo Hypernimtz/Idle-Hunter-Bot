@@ -382,6 +382,29 @@ def test_economy_dashboard_skips_testers_and_admin_sources():
     assert "admin grant" not in text and "coinflip" not in text and "Excludes tester" in text
 
 
+def test_economy_summary_never_holds_up_the_connection_that_saves_players():
+    _reset()
+    ins = ("INSERT INTO economy_log (user_id, source, delta, balance_after, currency, created_at) "
+           "VALUES (?, ?, ?, 0, ?, datetime('now', ?))")
+    rows = [("1", "hunt sale", 100, "money", "-1 hours"), ("1", "hunt sale", 50, "money", "-3 days"),
+            ("2", "old faucet", 900, "money", "-30 days"), ("2", "bet", -40, "money", "-2 hours"),
+            ("2", "bet", -60, "money", "-9 days"), ("1", "hunt sale", 7, "gems", "-1 hours")]
+    run(backend._pool.executemany(ins, rows))
+    run(backend._pool.commit())
+    real, used = backend._pool.execute, []
+    backend._pool.execute = lambda sql, *a: used.append(sql) or real(sql, *a)
+    try:
+        s = run(backend.economy_summary("money"))
+        none = run(backend.economy_summary("no such currency"))
+    finally:
+        backend._pool.execute = real
+    assert not used, "the scan must not run on the bot's own connection"
+    assert (s["minted_all"], s["burned_all"], s["minted_24h"], s["burned_24h"]) == (1050, 100, 100, 40), s
+    assert s["top_earn"] == [("old faucet", 900), ("hunt sale", 150)] and s["top_spend"] == [("bet", 100)]
+    assert s["top_earn_7d"] == [("hunt sale", 150)] and s["last_event_at"]
+    assert none["minted_all"] == 0 and none["top_earn"] == [] and none["last_event_at"] is None
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 
