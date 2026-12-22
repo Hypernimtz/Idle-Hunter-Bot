@@ -235,6 +235,16 @@ def _disk(uid):
     return None if row is None else (json.loads(row[0]), row[1])
 
 
+def _disk_now(uid):
+    """The money column as another program sees it (committed data only)."""
+    import sqlite3
+    con = sqlite3.connect(backend._db_path)
+    try:
+        return con.execute("SELECT money FROM users WHERE user_id = ?", (uid,)).fetchone()[0]
+    finally:
+        con.close()
+
+
 class _CountRows:
     """Counts the player rows really handed to SQLite; ``fail`` makes writes that include those accounts blow up."""
     def __init__(self):
@@ -457,6 +467,39 @@ def test_a_transaction_is_saved_even_if_another_players_click_took_its_mark():
         assert _disk(ids[0])[1] == 2
     finally:
         backend._save_users_fn = old
+
+
+def test_a_click_right_after_the_daily_rollover_saves_only_its_own_player():
+    ids = _fresh(60)
+    _autosave()
+    old, loaded = backend._save_users_fn, app._data_loaded_ok
+    backend._save_users_fn, app._data_loaded_ok = app._flush_dirty_users, True
+
+    async def go(c):
+        assert app._lb_rebase_daily("2099-01-01") == 60
+        async with app.user_transaction(ids[0]):
+            app.data[ids[0]]["money"] = 2
+        assert c.rows.count(ids[0]) >= 1 and len(c.rows) <= 11, c.rows      # itself + at most one background batch
+        assert _disk_now(ids[0]) == 2
+        await app._dirty_saver
+    try:
+        with _CountRows() as c:
+            run(go(c))
+            assert set(c.take()) == set(ids) and not app._dirty_users
+            _autosave()
+            assert c.take() == []
+            app._dirty_users.update(ids[:3])  # a few marks: saved with the click, as before
+            for u in ids[:3]:
+                app.data[u]["money"] = 9
+
+            async def click():
+                async with app.user_transaction(ids[5]):
+                    app.data[ids[5]]["money"] = 9
+            run(click())
+            assert c.take() == sorted([*ids[:3], ids[5]])
+        assert _disk(ids[59])[0]["lb_snap"]["daily"]["tag"] == "2099-01-01"
+    finally:
+        backend._save_users_fn, app._data_loaded_ok = old, loaded
 
 
 def _all_tests():

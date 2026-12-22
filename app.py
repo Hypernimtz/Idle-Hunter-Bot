@@ -18483,6 +18483,8 @@ def _lb_rebase_daily(tag: str) -> int:
         d.setdefault("lb_snap", {})["daily"] = _lb_make_snapshot(uid, "daily", tag)
         mark_user_dirty(uid)
         n += 1
+    if n:
+        save_dirty_soon()
     return n
 
 def get_server_user_ids(guild) -> list:
@@ -31214,14 +31216,40 @@ _add_staff_command(bot_group)
 # AUTOSAVE & TASKS
 # ─────────────────────────────────────────────
 
+_CLICK_SAVE_MAX = 20                       # most other players one click saves along with its own
+_dirty_saver: "asyncio.Task | None" = None
+
+def save_dirty_soon() -> None:
+    """Save every player marked dirty in the background, a few at a time."""
+    global _dirty_saver
+    if _data_loaded_ok and (_dirty_saver is None or _dirty_saver.done()):
+        _dirty_saver = asyncio.ensure_future(_save_dirty_slowly())
+
+async def _save_dirty_slowly() -> None:
+    failed = []
+    try:
+        while _dirty_users:
+            part = [_dirty_users.pop() for _ in range(min(10, len(_dirty_users)))]
+            failed += await backend.save_changed_users({uid: data[uid] for uid in part if uid in data})
+            await asyncio.sleep(0.02)
+    finally:
+        _dirty_users.update(failed)        # the autosave tries these again
+
 async def _flush_dirty_users(only=()):
     """Write the players in ``only`` (the ones the calling transaction touched) and everyone else marked dirty.
     If the batch fails, retry each row on its own so one unsavable account can't block the rest. Raises SaveFailed
     only when an account in ``only`` could not be written — the transaction manager then rolls the action back.
     ``only`` is written even when it isn't marked: another player's flush may have taken the mark mid-transaction."""
     mine = {str(u) for u in only or ()}
-    batch_ids = [uid for uid in mine | _dirty_users if uid in data]
-    _dirty_users.clear()
+    if mine and len(_dirty_users - mine) > _CLICK_SAVE_MAX:
+        # Something marked a crowd at once (a new day's leaderboard baselines): this click saves its own players
+        # and the crowd follows in the background instead of holding it up.
+        batch_ids = [uid for uid in mine if uid in data]
+        _dirty_users.difference_update(mine)
+        save_dirty_soon()
+    else:
+        batch_ids = [uid for uid in mine | _dirty_users if uid in data]
+        _dirty_users.clear()
     if not batch_ids:
         return
     batch = {uid: data[uid] for uid in batch_ids}
@@ -31763,6 +31791,7 @@ async def weekly_leaderboard_task():
         for uid, d in data.items():
             d.setdefault("lb_snap", {})["weekly"] = _lb_make_snapshot(uid, "weekly", tag)
             mark_user_dirty(uid)
+        save_dirty_soon()
         _last_weekly_lb_tag = tag
         await _announce(text, channel_id=COMPETITIVE_CHANNEL_ID, role_id=COMPETITIVE_ROLE_ID, color=0xF1C40F,
                          buttons=[{"type": 2, "style": 1, "label": "View Leaderboard",
