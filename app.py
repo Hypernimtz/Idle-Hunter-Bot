@@ -126,9 +126,9 @@ from game_data import (
     QUEST_TEMPLATES, QUEST_TIERS, QUESTS_PER_DAY, QUESTS_MAX,
     WEEKLY_QUEST_TEMPLATES, QUESTS_PER_WEEK, WEEKLY_QUESTS_MAX, DAILY_QUEST_MILESTONES,
     DAILY_QUEST_WEEKLY_TARGET, DAILY_QUEST_WEEKLY_GEMS,
-    generate_quest, roll_daily_quests, roll_weekly_quests, get_quest_tier,
+    generate_quest, daily_quest_money, biome_catch_value, roll_daily_quests, roll_weekly_quests, get_quest_tier,
     # Tribe progression
-    TRIBE_XP_HUNT, TRIBE_XP_HUNT_CAP_DAY, TRIBE_XP_DAILY, TRIBE_XP_TASK,
+    TRIBE_XP_HUNT, TRIBE_XP_HUNT_CAP_DAY, TRIBE_XP_HUNT_SLOW_EVERY, TRIBE_XP_HUNT_SLOW_CAP_DAY, TRIBE_XP_DAILY, TRIBE_XP_TASK,
     TRIBE_XP_TASK_CAP_DAY, TRIBE_XP_CONTRACT, TRIBE_LEVEL_CAP, tribe_xp_to_next,
     SHOP_ITEM_RENAMES, tribe_member_cap, TRIBE_UNLOCK_CONTRACTS, TRIBE_RECRUIT_PROBATION_H,
     TRIBE_REJOIN_COOLDOWN_H, TRIBE_CONTRACT_MIN_GROUP, TRIBE_LOG_MAX, TRIBE_CONTRACTS,
@@ -4438,12 +4438,15 @@ async def award_tribe_xp(uid: str, source: str, *, catches: int = 0, biome: str 
         _ensure_tribe_fields(td)
         cnt = _tribe_day_counters(uid)
 
-        amount = 0
+        amount = slow = 0
         if source == "hunt":
             room = max(0, TRIBE_XP_HUNT_CAP_DAY - cnt["hunts"])
             amount = min(TRIBE_XP_HUNT, room)
             if amount:
                 cnt["hunts"] += amount
+            elif cnt.get("slow", 0) < TRIBE_XP_HUNT_SLOW_CAP_DAY * TRIBE_XP_HUNT_SLOW_EVERY:
+                cnt["slow"] = cnt.get("slow", 0) + 1                       # past the cap: a slower trickle of XP (no chest points)
+                slow = int(cnt["slow"] % TRIBE_XP_HUNT_SLOW_EVERY == 0)
         elif source == "daily":
             if not cnt.get("daily"):
                 amount = TRIBE_XP_DAILY
@@ -4507,6 +4510,7 @@ async def award_tribe_xp(uid: str, source: str, *, catches: int = 0, biome: str 
                 _tribe_log(td, f"{emoji('check_mark')} Contract complete: **{ct['label']}** (+{TRIBE_XP_CONTRACT[i]} tribe XP"
                                + (f", +{_thu} Tribe Thursday" if _thu else "") + ")")
 
+        amount += slow
         if amount > 0:
             td["xp"] += amount
             td["contrib_lifetime"][uid] = td["contrib_lifetime"].get(uid, 0) + amount
@@ -17991,7 +17995,8 @@ def build_tribe_components(user_id: str, tribe_name: str,
                 for uid, v in rows)
         content = (
             f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Contributions\n"
-            f"-# Tribe XP each member has banked. Your own row is marked ▸.\n\n"
+            f"-# Tribe XP each member has banked. Your own row is marked ▸.\n"
+            f"-# Your first {TRIBE_XP_HUNT_CAP_DAY} hunts a day give 1 XP each, then 1 XP per {TRIBE_XP_HUNT_SLOW_EVERY} hunts (up to {TRIBE_XP_HUNT_SLOW_CAP_DAY} more).\n\n"
             f"**This week** ({td['week']['tag']})\n{_rows(wk)}\n\n"
             f"**Lifetime**\n{_rows(life)}"
         )

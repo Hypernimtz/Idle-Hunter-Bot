@@ -3874,7 +3874,9 @@ def shop_boost_price(item_name: str, bought: int) -> int:
 # Tribe XP is separate from player XP and only earned by post-join activity.
 # Never awarded for gambling / purchases / trades / deposits.
 TRIBE_XP_HUNT           = 1        # per successful hunt
-TRIBE_XP_HUNT_CAP_DAY   = 100      # per member per day
+TRIBE_XP_HUNT_CAP_DAY   = 100      # per member per day at the full rate
+TRIBE_XP_HUNT_SLOW_EVERY   = 10    # past that, 1 XP for every this many hunts ...
+TRIBE_XP_HUNT_SLOW_CAP_DAY = 50    # ... for up to this much more a day
 TRIBE_XP_DAILY          = 25       # claiming the daily reward — once/member/day
 TRIBE_XP_TASK           = 50       # claiming a /quests daily quest
 TRIBE_XP_TASK_CAP_DAY   = 2        # per member per day

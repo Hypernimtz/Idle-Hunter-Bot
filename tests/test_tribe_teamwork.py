@@ -359,6 +359,23 @@ def test_new_treasury_upgrades_are_purchasable():
         assert td["upgrades"][key] == 1
 
 
+def test_hunts_past_the_daily_cap_still_give_a_little_tribe_xp_up_to_a_second_cap():
+    _reset()
+    td, (a, *_) = _team("S")
+    start = td["contrib_lifetime"].get(a, 0)
+    async def _many(n):
+        for _ in range(n):
+            await app.award_tribe_xp(a, "hunt", catches=1)
+    run(_many(gd.TRIBE_XP_HUNT_CAP_DAY))
+    assert td["contrib_lifetime"][a] - start == gd.TRIBE_XP_HUNT_CAP_DAY
+    cp = td["week"]["cp"][a]
+    run(_many(gd.TRIBE_XP_HUNT_SLOW_EVERY))
+    assert td["contrib_lifetime"][a] - start == gd.TRIBE_XP_HUNT_CAP_DAY + 1
+    assert td["week"]["cp"][a] == cp                                      # the weekly chest still stops at the first cap
+    run(_many(gd.TRIBE_XP_HUNT_SLOW_EVERY * (gd.TRIBE_XP_HUNT_SLOW_CAP_DAY + 5)))
+    assert td["contrib_lifetime"][a] - start == gd.TRIBE_XP_HUNT_CAP_DAY + gd.TRIBE_XP_HUNT_SLOW_CAP_DAY
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 
