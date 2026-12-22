@@ -582,6 +582,70 @@ def _png_ok(blob: bytes, size=None):
     return im
 
 
+def test_faster_map_drawing_changes_no_pixel_and_stays_within_its_limits():
+    from PIL import Image, ImageChops
+    d = _fresh()
+    saved_art, saved_sprites, cap = dict(app._ex_art), dict(app._ex_sprites), app._EX_RESIZED_MAX
+    grad = Image.radial_gradient("L").resize((128, 128))
+    pic = lambda i: Image.merge("RGBA", (grad.point(lambda v: (v + i * 40) % 256), grad, grad.point(lambda v: 255 - v), grad))
+    app._ex_art.clear(); app._ex_sprites.clear(); app._ex_resized.clear(); app._ex_resized_px = 0
+    app._ex_art.update({k: pic(i) for i, k in enumerate(gd.EXPLORE_ART)})
+    app._ex_sprites.update({k: pic(i) for i, k in enumerate(app.ANIMAL_DATA)})
+    try:
+        d["biome"] = "village"
+        app._ex_new(U, "village")
+        snap = app._ex_snapshot(U)
+        first, second = app._ex_render(snap), app._ex_render(snap)
+        assert app._ex_resized and app._ex_resized_px == sum(w * h for _, w, h in app._ex_resized)
+        cached = app._ex_resize
+        app._ex_resize = lambda im, w, h: im.resize((w, h), Image.LANCZOS)
+        try:
+            plain = _png_ok(app._ex_render(snap)).convert("RGB")
+        finally:
+            app._ex_resize = cached
+        for blob in (first, second):
+            im = _png_ok(blob)
+            assert im.mode == "RGB", "full colour, no palette"
+            assert ImageChops.difference(im, plain).getbbox() is None
+        app._ex_resized.clear(); app._ex_resized_px = 0
+        app._EX_RESIZED_MAX = 20_000                          # a tiny limit still draws the same picture
+        assert app._ex_render(snap) == first and app._ex_resized_px <= 20_000
+        assert app._ex_resized_px == sum(w * h for _, w, h in app._ex_resized)
+    finally:
+        app._EX_RESIZED_MAX = cap
+        app._ex_resized.clear(); app._ex_resized_px = 0
+        app._ex_art.clear(); app._ex_art.update(saved_art)
+        app._ex_sprites.clear(); app._ex_sprites.update(saved_sprites)
+
+
+def test_at_most_two_maps_are_drawn_at_once():
+    import threading
+    import time as _time
+    _fresh()
+    lock, now, most = threading.Lock(), [0], [0]
+
+    def slow(snap):
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        _time.sleep(0.03)
+        with lock:
+            now[0] -= 1
+        return b"png"
+
+    async def nothing(*a, **k):
+        return None
+    old = app._ex_render, app._ex_fetch_art, app._ex_fetch_sprites
+    app._ex_render, app._ex_fetch_art, app._ex_fetch_sprites = slow, nothing, nothing
+
+    async def go():
+        return await asyncio.gather(*(app.explore_image(U) for _ in range(8)))
+    try:
+        assert run(go()) == [b"png"] * 8 and most[0] == 2
+    finally:
+        app._ex_render, app._ex_fetch_art, app._ex_fetch_sprites = old
+
+
 def test_the_map_is_drawn_for_every_biome_even_with_no_downloaded_art():
     saved_art, saved_sprites = dict(app._ex_art), dict(app._ex_sprites)
     app._ex_art.clear()

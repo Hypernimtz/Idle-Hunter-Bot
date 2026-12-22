@@ -8634,7 +8634,9 @@ _TRACK_BONUS_BLURB = {
 # animals and the hunter above it). If the art can't be fetched the renderer draws a plain stand-in instead.
 import io as _io
 import math as _math
+import threading as _threading
 import zlib as _zlib
+from collections import OrderedDict as _OrderedDict
 try:
     from PIL import Image as _PILImage, ImageDraw as _PILDraw, ImageFont as _PILFont
     _PIL_OK = True
@@ -10269,6 +10271,33 @@ def _ex_fit(im, size: int):
     return im.resize((size, size), _PILImage.LANCZOS)
 
 
+_ex_resized: _OrderedDict = _OrderedDict()     # (id, w, h) -> (source image, resized copy), oldest use first
+_ex_resized_lock = _threading.Lock()
+_EX_RESIZED_MAX = 8 * 1024 * 1024 // 4     # pixels kept: 8 MB, a few hundred sprites
+_ex_resized_px = 0
+
+
+def _ex_resize(im, w: int, h: int):
+    """im.resize(LANCZOS), remembered: the same trees and animals are drawn at the same size on every step.
+    The result is shared between renders, so never draw on it."""
+    global _ex_resized_px
+    key = (id(im), w, h)
+    with _ex_resized_lock:
+        hit = _ex_resized.get(key)
+        if hit is not None:                # the entry holds the source image, so its id can't have been reused
+            _ex_resized.move_to_end(key)
+            return hit[1]
+    out = im.resize((w, h), _PILImage.LANCZOS)
+    with _ex_resized_lock:
+        if key not in _ex_resized:
+            _ex_resized[key] = (im, out)
+            _ex_resized_px += w * h
+        while _ex_resized_px > _EX_RESIZED_MAX:
+            (_, ow, oh), _old = _ex_resized.popitem(last=False)
+            _ex_resized_px -= ow * oh
+    return out
+
+
 def _ex_put(canvas, im, x: int, y: int) -> None:
     """Lay an RGBA image on the (RGB) canvas, honouring its transparency."""
     canvas.paste(im, (x, y), im)
@@ -10277,7 +10306,7 @@ def _ex_put(canvas, im, x: int, y: int) -> None:
 def _ex_pasted(canvas, im, tx: int, ty: int, T: int, size: float, feet: float = .93) -> None:
     """Paste a sprite `size` tiles wide, centred on the tile with its feet on one shared baseline."""
     sz = max(8, int(T * size))
-    _ex_put(canvas, _ex_fit(im, sz), tx * T + (T - sz) // 2, ty * T + int(T * feet) - sz)
+    _ex_put(canvas, _ex_resize(im, sz, sz), tx * T + (T - sz) // 2, ty * T + int(T * feet) - sz)
 
 
 def _ex_put_prop(canvas, im, tx: int, ty: int, T: int, tiles: int = 1, scale: float = .94) -> None:
@@ -10285,7 +10314,7 @@ def _ex_put_prop(canvas, im, tx: int, ty: int, T: int, tiles: int = 1, scale: fl
     box = tiles * T
     f = min(box / im.width, box / im.height) * scale
     w, h = max(2, int(im.width * f)), max(2, int(im.height * f))
-    _ex_put(canvas, im.resize((w, h), _PILImage.LANCZOS), tx * T + (box - w) // 2, ty * T + box - h - int(box * .02))
+    _ex_put(canvas, _ex_resize(im, w, h), tx * T + (box - w) // 2, ty * T + box - h - int(box * .02))
 
 
 def _ex_proc_prop(kind: str, biome: str, r: random.Random, pal: dict, S: int):
@@ -10560,7 +10589,7 @@ def _ex_render(snap: dict) -> bytes:
                   fill=(255, 226, 110, 255))
         d.text((bx + 14, by), f"~{c['d']}", font=_ex_font(20), fill=(255, 255, 255, 255), anchor="mm")
     buf = _io.BytesIO()
-    canvas.save(buf, "PNG")
+    canvas.save(buf, "PNG", compress_level=2)       # the same pixels as the default (6) for 40% of the work; ~12% bigger
     return buf.getvalue()
 
 
@@ -10625,6 +10654,9 @@ async def _ex_fetch_sprites(names) -> None:
         await asyncio.gather(*(one(s, n, u) for n, u in todo))
 
 
+_draw_slots = asyncio.Semaphore(2)         # pictures drawn at once: leaves two of the Pi's four cores for everything else
+
+
 async def explore_image(user_id: str) -> bytes | None:
     if not _PIL_OK:
         return None
@@ -10632,7 +10664,8 @@ async def explore_image(user_id: str) -> bytes | None:
         snap = _ex_snapshot(user_id)
         await _ex_fetch_art(snap["biome"])
         await _ex_fetch_sprites({a["name"] for a in snap["animals"]})
-        return await asyncio.to_thread(_ex_render, snap)
+        async with _draw_slots:
+            return await asyncio.to_thread(_ex_render, snap)
     except Exception:
         logger.exception("explore map render failed")
         return None
@@ -10689,7 +10722,8 @@ async def explore_info_show(interaction, user_id: str) -> None:
     png = None
     if _PIL_OK:
         try:
-            png = await asyncio.to_thread(_ex_range_png, tool, _ex_biome(user_id))
+            async with _draw_slots:
+                png = await asyncio.to_thread(_ex_range_png, tool, _ex_biome(user_id))
         except Exception:
             logger.exception("explore range picture failed")
     comps = build_explore_info_components(user_id, image=png is not None)
@@ -25565,7 +25599,8 @@ async def season_show(interaction, user_id: str, page: int | None = None, *, new
             await season_fetch_banner()
             snap_ = _season_snapshot(user_id, page)
             await season_fetch_icons(snap_)
-            png = await asyncio.to_thread(_season_render, snap_)
+            async with _draw_slots:
+                png = await asyncio.to_thread(_season_render, snap_)
         except Exception:
             logger.exception("season picture failed")
     comps = build_season_view(user_id, page, image=png is not None)
