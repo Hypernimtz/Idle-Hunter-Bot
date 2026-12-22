@@ -1067,6 +1067,11 @@ def hunt_income_per_min(user_id: str) -> float:
     return (biome_catch_value(biome) * TOOLS.get(tool, {}).get("multi_catch", 1) * ACTIVE_HUNT_SELL_MULT
             * (1 + sell / 100) * (1 + 2 * rare_catch_chance(luck)) * 60 / (cd + HUNT_CLICK_SEC))
 
+def explore_vehicle_mult(user_id: str) -> float:
+    """A vehicle shortens only the Quick Hunt wait, so Explore's pay grows by what that is worth: about 2x Quick Hunt per
+    minute with every vehicle (x1 without one, x1.8 with a Hovercraft)."""
+    return (HUNT_COOLDOWN + HUNT_CLICK_SEC) / (min(HUNT_COOLDOWN, hunt_cooldown_s(user_id)) + HUNT_CLICK_SEC)
+
 # ── CRATE LEVELS ──  Crate money scales with level, and a crate is worth what it was worth when you GOT it, so saving
 # crates up pays nothing extra. d["crate_lv"] = {crate: {level: count}}. Only level-ups raise a level, so it is enough
 # to record everything not yet recorded just before one. Crates listed on the market are still yours until they sell,
@@ -7972,7 +7977,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
 
         if forced_animal:                                       # Explore: paid per tool point, shared out over what one shot hit
             _n = max(1, len(_forced))
-            _pm = (EXPLORE_REWARD_MULT * TOOLS.get(tool_name, {}).get("multi_catch", 1)
+            _pm = (EXPLORE_REWARD_MULT * explore_vehicle_mult(user_id) * TOOLS.get(tool_name, {}).get("multi_catch", 1)
                    * (1 + EXPLORE_MULTI_GAIN * (_n - 1)) / _n)
         else:
             _pm = 1
@@ -11491,7 +11496,7 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     explore_x = 0
     if from_explore:                                  # a hard-won Explore catch never pays less than an ordinary Explore catch
         _tool = data[user_id].get("tool", "Bare Hands")
-        explore_x = (EXPLORE_REWARD_MULT * TOOLS.get(_tool, {}).get("multi_catch", 1)
+        explore_x = (EXPLORE_REWARD_MULT * explore_vehicle_mult(user_id) * TOOLS.get(_tool, {}).get("multi_catch", 1)
                      / max(1, int(fight_.get("explore_hits", 1))))
         mult    = max(mult, explore_x * (1 + healthy_bonus) * bonus_mult)
         xp_mult = max(xp_mult, explore_x * (1 + healthy_bonus) * bonus_mult)

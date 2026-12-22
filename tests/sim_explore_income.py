@@ -1,9 +1,9 @@
 """Retuning tool for EXPLORE_REWARD_MULT (not a test, not run by CI): run it from the repo root with
-    python tests/sim_explore_income.py     (env: SECONDS, RUNS, LEVEL, TOOLS, T_ACT, T_CLASSIC)
+    python tests/sim_explore_income.py     (env: SECONDS, RUNS, LEVEL, TOOLS, VEHICLE, T_ACT)
 Compare what an Explore session earns per minute with what a Classic session earns, with the real Explore payout.
 
 Time model (seconds): every Explore button press costs T_ACT; a Fire also waits out the hunt cooldown.
-A Classic hunt costs T_CLASSIC (cooldown + a click). Value = what the hunts pay (the real Explore bonus is ON)."""
+A Classic hunt costs its cooldown + half a second, and never less than one button press. Value = what the hunts pay (the real Explore bonus is ON)."""
 import sys, os, asyncio, random, traceback, statistics
 sys.path.insert(0, 'tests'); sys.path.insert(0, '.')
 import test_explore as te
@@ -14,8 +14,9 @@ app.tick_verify = lambda uid: None          # the anti-autoclicker gate is not w
 te.run(te.td.tt._ensure_db())
 
 T_ACT = float(os.environ.get("T_ACT", "2.0"))
-T_CLASSIC = float(os.environ.get("T_CLASSIC", "3.5"))
-CD = 3.0
+VEHICLE = os.environ.get("VEHICLE", "None")
+CD = max(1.0, 3.0 - gd.VEHICLES.get(VEHICLE, {}).get("boost_cd", 0))
+T_CLASSIC = max(T_ACT, CD + 0.5)
 SECONDS = int(os.environ.get("SECONDS", "1800"))
 RUNS = int(os.environ.get("RUNS", "5"))
 LEVEL = int(os.environ.get("LEVEL", "300"))
@@ -23,7 +24,7 @@ LEVEL = int(os.environ.get("LEVEL", "300"))
 
 def setup(tool, biome="village"):
     d = te._fresh(tool=tool, owned_tools=[tool], level=LEVEL)
-    d["biome"] = biome
+    d["biome"], d["vehicle"] = biome, VEHICLE
     d["health"]["hp"] = d["health"]["max_hp"] = 100000
     if gd.tool_needs_ammo(tool):
         a = gd.get_ammo_for_tool(tool)[0]
