@@ -10934,13 +10934,27 @@ def next_upgrade_tool(user_id: str) -> str | None:
     return min((t for t, v in TOOLS.items() if best < v["tier"] < 100), key=lambda t: TOOLS[t]["tier"], default=None)
 
 
+def quest_claim_line(user_id: str) -> str:
+    """"Quest complete - claim your reward" while a finished quest is waiting, else ""."""
+    d = data[user_id]
+    n = sum(1 for key in ("quests", "weekly_quests") for q in d.get(key, []) if q.get("completed") and not q.get("claimed"))
+    return f"{emoji('check_mark')} **Quest complete** — claim your reward" + (f" ({n} ready)" if n > 1 else "") if n else ""
+
+
+def region_goal_line(user_id: str) -> str:
+    """How much of your region's collection you have caught in Explore, or "" once it is complete."""
+    biome = data[user_id].get("biome", "village")
+    have_n, total_n = _guide_region_progress(user_id, biome)
+    return f"📖 **{BIOME_NAMES.get(biome, biome)}** region: {have_n}/{total_n} animals caught in Explore" if have_n < total_n else ""
+
+
 def next_goal_line(user_id: str) -> str:
     """ONE thing to look forward to, shown next to the hunting controls (never a dashboard): a quest to claim, then an
     upgrade you are close to, then your region's collection, then the next upgrade whatever the progress."""
     d = data[user_id]
-    n = sum(1 for key in ("quests", "weekly_quests") for q in d.get(key, []) if q.get("completed") and not q.get("claimed"))
-    if n:
-        return f"{emoji('check_mark')} **Quest complete** — claim your reward" + (f" ({n} ready)" if n > 1 else "")
+    claim = quest_claim_line(user_id)
+    if claim:
+        return claim
     up = ""
     t = next_upgrade_tool(user_id)
     if t:
@@ -10954,11 +10968,7 @@ def next_goal_line(user_id: str) -> str:
         up = f"⬆️ Next upgrade: **{t}** — {pct}% saved"
         if pct >= 50:
             return up
-    biome = d.get("biome", "village")
-    have_n, total_n = _guide_region_progress(user_id, biome) if explore_enabled(user_id) or not up else (0, 0)
-    if total_n and have_n < total_n:
-        return f"📖 **{BIOME_NAMES.get(biome, biome)}** region: {have_n}/{total_n} animals caught in Explore"
-    return up
+    return (region_goal_line(user_id) if explore_enabled(user_id) or not up else "") or up
 
 
 def _ex_owned_ammo(user_id: str) -> list[str]:
@@ -11080,7 +11090,11 @@ def _ex_wallet_line(user_id: str, tool: str) -> str:
     return "  ·  ".join(parts)
 
 
+EXPLORE_NEARBY_SHOWN = 2      # animals and tracks listed under the map; the picture shows the rest
+
+
 def build_explore_components(user_id: str, image: bool = True) -> list:
+    """The map panel. Phone order: picture, arrows, Fire, then the text - nobody should scroll to take a step."""
     st = _ex_state(user_id)
     d = data[user_id]
     px, py = st["x"], st["y"]
@@ -11093,7 +11107,7 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
     tgt = _ex_target(st, tool)
     in_reach = _ex_targets(st, tool)
     nearby = []
-    for a in seen:
+    for a in sorted(seen, key=lambda a: (a is not tgt, a not in in_reach, _ex_dist(a["x"], a["y"], px, py))):
         dd = _ex_dist(a["x"], a["y"], px, py)
         beh = animal_combat_stats(a["name"], _ex_home(st))["behavior"]
         arrow = _EX_ARROWS[_ex_sector(a["x"] - px, a["y"] - py)]
@@ -11102,7 +11116,7 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
             mood = "resting"
         tag = "🎯 **target**" if a is tgt else ("in reach" if a in in_reach else "out of reach")
         gold = " ✨" if a.get("gold") else ""
-        nearby.append(f"{arrow}  {animal_emoji(a['name'])} **{a['name']}**{gold} · {dd} tile{'s' if dd != 1 else ''} away · {mood} · {tag}")
+        nearby.append(f"{arrow}  {animal_emoji(a['name'])} **{a['name']}**{gold} · {dd} tile{'s' if dd != 1 else ''} · {mood} · {tag}")
     for a in st["animals"]:
         if a["clue"] > 0 and a not in seen:
             dd = _ex_dist(a["x"], a["y"], px, py)
@@ -11112,46 +11126,38 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
             if a.get("gold"):
                 label = "✨ Golden footprints"
             nearby.append(f"{arrow}  **{label}** · roughly {max(2, 2 * round(dd / 2))} tiles away")
+    if len(nearby) > EXPLORE_NEARBY_SHOWN:
+        nearby[EXPLORE_NEARBY_SHOWN:] = [f"-# +{len(nearby) - EXPLORE_NEARBY_SHOWN} more around you"]
     msg = "\n".join(ln for ln in st.get("msg", "").split("\n") if ln.strip())
-    x0, y0, x1, y1 = _ex_bounds(st)
     steps_left = max(0, EXPLORE_MAX_STEPS - st.get("steps", 0))
-    role = tool_role_info(tool)
     ammo_why = _ex_ammo_problem(user_id)
     reload_ts = int(d.get("hunt_cd", 0)) if d.get("hunt_cd", 0) > time.time() else 0
-    shape = SHAPE_NAMES[tool_shape(tool)[0]]
-    foot = (f"{emoji('hp') or '❤️'} **{hp}/{mx}**  ·  🧭 **{steps_left}** steps left  ·  🗺 {x1 - x0 + 1}×{y1 - y0 + 1}"
-            f"  ·  🎯 {shape}, reach **{tool_range(tool)}**"
-            + (f"  ·  🍬 **{d.get('candy_day', {}).get('n', 0) if d.get('candy_day', {}).get('d') == today_utc() else 0}**/{HALLOWEEN_CANDY_DAILY_CAP} today" if realm else "")
-            + (f"  ·  {role['emoji']} {tool}" if FEATURE_GEAR_ROLES else ""))
-    gap = {"type": 14, "divider": False, "spacing": 2}
+    foot = (f"{emoji('hp') or '❤️'} **{hp}/{mx}**  ·  🧭 **{steps_left}** steps left"
+            + (f"  ·  🍬 **{d.get('candy_day', {}).get('n', 0) if d.get('candy_day', {}).get('d') == today_utc() else 0}**/{HALLOWEEN_CANDY_DAILY_CAP} today" if realm else ""))
     title = "🎃 Halloween Land" if realm else f"{BIOME_EMOJIS.get(st['biome'], '')} {BIOME_NAMES.get(st['biome'], st['biome'])}"
     blocks: list = [{"type": 10, "content": f"### Hunt — {title}"}]
     if image:
         blocks.append({"type": 12, "items": [{"media": {"url": "attachment://explore.png"}, "description": "The map around you"}]})
-    if msg:
-        blocks += [gap, {"type": 10, "content": msg}]
+    news = [msg] if msg else []
+    if ammo_why:
+        news.append(ammo_why)
+    elif reload_ts:
+        news.append(f"{emoji('cooldown')} Reloading — ready <t:{reload_ts}:R>.")
+    news += [f"-# {_sn}" for _sn in season_notes_pop(user_id)]
     if over:
-        blocks += [gap, {"type": 10, "content": _ex_summary(st)}]
-    if nearby:
-        blocks += [gap, {"type": 10, "content": "\n".join(nearby)}]
-    elif not over:
-        blocks += [{"type": 10, "content": "-# Nothing nearby — keep wandering."}]
-    status = []
+        news.append(_ex_summary(st))
+    around = list(nearby)
+    if not nearby and not over:
+        around.append("-# Nothing nearby — keep wandering.")
     sky = _ex_weather(st)
     if sky["key"] != "clear":
-        status.append(f"-# {sky['emoji']} **{sky['name']}**" + (f" — {sky['blurb']}" if sky["blurb"] else ""))
-    if ammo_why:
-        status.append(ammo_why)
-    elif reload_ts:
-        status.append(f"{emoji('cooldown')} Reloading — ready <t:{reload_ts}:R>.")
-    status += [f"-# {_sn}" for _sn in season_notes_pop(user_id)]
-    goal = next_goal_line(user_id)
-    if goal:
-        status.append(f"-# {goal}")
-    if status:
-        blocks += [{"type": 10, "content": "\n".join(status)}]
-    blocks += [{"type": 14, "divider": True, "spacing": 2},
-               {"type": 10, "content": f"{_ex_wallet_line(user_id, tool)}\n-# {foot}"}]
+        around.append(f"-# {sky['emoji']} **{sky['name']}**" + (f" — {sky['blurb']}" if sky["blurb"] else ""))
+    claim = quest_claim_line(user_id)
+    if claim:
+        around.append(f"-# {claim}")
+    text = ([{"type": 10, "content": "\n".join(news)}] if news else []) \
+        + ([{"type": 10, "content": "\n".join(around)}] if around else []) \
+        + [{"type": 10, "content": f"{_ex_wallet_line(user_id, tool)}\n-# {foot}"}]
 
     def _b(label, sub, style=2, emj=None, disabled=False):
         b = {"type": 2, "style": style, "label": label, "disabled": disabled, "custom_id": f"explore:{sub}:{user_id}"}
@@ -11164,13 +11170,14 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
     if hp < mx * 0.6 and _ex_heal_item(user_id) and not over:
         move_row.append(_b("Heal", "heal", 3, "adhesive_bandage"))
     confirm = bool(st.get("confirm_new")) and not st.get("confirm_realm") and not over
-    last_row = [_b("Really start new?" if confirm else "New Expedition", "new", 4 if confirm else (3 if over else 2))]
-    if ammo_why:
-        last_row.insert(0, _b("Buy Ammo", "ammo_buy", 3))
-        if _ex_owned_ammo(user_id):
-            last_row.insert(0, _b("Equip Ammo", "ammo_equip", 1))
-    last_row.append(_b("⚡ Quick Hunt", "quick"))
-    last_row.append({"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"})
+    last_row = {"type": 1, "components": [
+        _b("Really start new?" if confirm else "New Expedition", "new", 4 if confirm else (3 if over else 2)),
+        _b("⚡ Quick Hunt", "quick"),
+        {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]}
+    ammo_row = []
+    if ammo_why:                         # right under the Fire button they unlock
+        ammo_row = [{"type": 1, "components": ([_b("Equip Ammo", "ammo_equip", 1)] if _ex_owned_ammo(user_id) else [])
+                     + [_b("Buy Ammo", "ammo_buy", 3)]}]
     realm_row = []
     if halloween_open(user_id):
         sure = bool(st.get("confirm_new") and st.get("confirm_realm"))
@@ -11178,13 +11185,15 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
                                                    "realm", 4 if sure else (2 if realm else 1))]}]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         *blocks,
-        {"type": 14, "divider": False, "spacing": 1},
         {"type": 1, "components": move_row},
         {"type": 1, "components": [_b("Fire", "fire", 4, "target", disabled=tgt is None or over or bool(ammo_why)),
                                    _b("Target", "target", disabled=len(in_reach) < 2 or over),
                                    _b("Wait", "wait", disabled=over),
                                    _b("ℹ Info", "info")]},
-        {"type": 1, "components": last_row[:5]},
+        *ammo_row,
+        *([last_row] if over else []),   # a finished trip: starting again comes before the summary
+        *text,
+        *([] if over else [last_row]),
         *realm_row,
     ]}]
 
@@ -11239,6 +11248,14 @@ def build_explore_info_components(user_id: str, image: bool = True) -> list:
     by_shape: dict = {}
     for n in TOOLS:
         by_shape.setdefault(SHAPE_NAMES[tool_shape(n)[0]], []).append(n)
+    st = _ex_state(user_id)
+    x0, y0, x1, y1 = _ex_bounds(st)
+    role = tool_role_info(tool)
+    trip = "\n".join(ln for ln in (
+        f"{role['emoji']} **{tool}** — {role['label']}" if FEATURE_GEAR_ROLES else "",
+        f"🗺 This map is **{x1 - x0 + 1}×{y1 - y0 + 1}** tiles",
+        region_goal_line(user_id), next_goal_line(user_id)) if ln)
+    trip = "\n".join(dict.fromkeys(trip.split("\n")))          # the next goal is often the region itself
     others = "\n".join(f"-# **{k}:** " + (", ".join(v) if len(v) <= 8 else ", ".join(v[:8]) + " …") for k, v in by_shape.items())
     blocks: list = [{"type": 10, "content": f"### 🎯 {tool} — {SHAPE_NAMES[shape]}"}]
     if image:
@@ -11249,6 +11266,7 @@ def build_explore_info_components(user_id: str, image: bool = True) -> list:
         {"type": 10, "content": f"**{shape_blurb(tool)}**\n"
                                 f"Reach **{rng}** tile{'s' if rng != 1 else ''} · up to **{cap}** animal{'s' if cap != 1 else ''} per shot.\n"
                                 f"**Hit chance** (each animal rolls on its own distance): {odds} (never below 35%)."},
+        {"type": 10, "content": trip},
         {"type": 14, "divider": True, "spacing": 2},
         {"type": 10, "content": "**On the map**\n"
                                 "- 🟡 **Yellow circle** — your target. **Fire** aims your weapon at it by itself; tap **Target** to switch.\n"
