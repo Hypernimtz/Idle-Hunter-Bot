@@ -11711,7 +11711,7 @@ def animal_fight_turn(user_id: str, action: str) -> dict:
         log.append(f"The land wears at you (**-{th[1]} HP**).")
     f["log"] = log[-5:]
     if h["hp"] <= 0:
-        return _animal_fight_ko(user_id, name, biome)
+        return {**_animal_fight_ko(user_id, name, biome), "last": f["log"][-3:]}
     mark_user_dirty(user_id)
     return {"kind": "ongoing"}
 
@@ -11822,6 +11822,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
         body = (
             f"### `💀` Knocked Out\n"
             f"The **{name}** got the better of you. A ranger finds you and drags you back to camp.\n"
+            + "".join(f"-# {ln}\n" for ln in outcome.get("last", [])) +
             f"-# {emoji('hp') or '❤️'} Recovered to **{outcome['hp']}/{PLAYER_BASE_HP}** HP.{rescue}\n"
             f"-# Nothing lost — no cash, no items, no XP. Dangerous animals keep their distance for a few minutes while you recover."
         )
@@ -12580,7 +12581,7 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
             h["hp"] = 1
             log.append(f"`🐍` **Immortal Head Tooth** flickers — you survive at **1 HP**.")
         else:
-            return _myth_fight_lose(user_id, name, c)
+            return {**_myth_fight_lose(user_id, name, c), "last": log[-3:]}
 
     _fight_advance(b, action, _myth_style(name), opens, FIGHT_CORNERED_BLUR if b.get("cornered") else 0.0)
     b["log"] = log[-6:]
@@ -13961,6 +13962,7 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
         body = (
             f"### {ico} {name} — you're down.\n"
             f"It was faster, stronger, and hungrier. You went out swinging.\n"
+            + "".join(f"-# {ln}\n" for ln in outcome.get("last", [])) +
             f"-# You lost **◈ {outcome['loss']:,}**.\n"
             f"-# {emoji('hp') or '❤️'} Recovered to **{outcome.get('hp', KO_RECOVERY_HP)}/{_mx}** HP.{rescue}{phoenix}\n"
             f"-# Balance: **◈ {outcome['balance']:,}**"

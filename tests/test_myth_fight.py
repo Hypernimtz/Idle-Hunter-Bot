@@ -213,6 +213,14 @@ def test_still_hard_when_you_arrive_hurt_or_without_ammo():
     assert app._myth_monster_hp("celestial_peaks") > 2 * app._myth_monster_hp("village")
 
 
+def test_a_defeat_shows_the_blow_that_did_it():
+    d = _mk("ko1", hp=5, tell="heavy")
+    with _Dice([100]):
+        out = _turn("ko1", "attack")
+    assert out["kind"] == "death" and d["_boss"] is None
+    assert "Crushing blow" in json.dumps(app.build_myth_outcome_components("ko1", out), ensure_ascii=False)
+
+
 def _click(uid, cid):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import test_races as tr
