@@ -168,6 +168,26 @@ def test_badge_targets_are_reachable_and_empty_gamble_track_is_hidden():
     assert "Coming soon" not in pages and "Gamble" not in pages
 
 
+def test_catch_achievements_never_pay_for_a_whole_prestige():
+    money = {n: dict(r).get("money", 0) for n, r in gd.ACHIEVEMENTS["animals_caught"]}
+    assert all(m <= app.prestige_cost(0) * 0.36 for n, m in money.items() if n <= 35_000), money
+    assert money[50_000] <= app.prestige_cost(3) / 3 and money[100_000] <= app.prestige_cost(8) / 3
+    assert money[1_000_000] <= app.prestige_cost(50) / 2.9
+    for n in (35_000, 50_000, 75_000, 100_000, 300_000, 650_000, 1_000_000):
+        assert gd.ACHIEVEMENT_TITLES["animals_caught"][str(n)]                 # every big one has a title
+
+
+def test_a_catch_achievement_already_paid_is_neither_paid_again_nor_taken_back():
+    tt._reset()
+    d = tt._mk_user("7711", money=5)
+    d.setdefault("stats", {})["lifetime_caught"] = 60_000
+    tiers = [n for n, _ in gd.ACHIEVEMENTS["animals_caught"]]
+    d["achievements"]["animals_caught"] = {"claimed_up_to": tiers.index(50_000)}
+    d["achievements"]["daily_streak"] = {"claimed_up_to": 0}
+    tt.run(app.check_achievements_and_badges(tr.FakeInteraction("7711", "x"), "7711"))
+    assert d["money"] == 5 and "Hunting In My Sleep" in app.get_earned_titles("7711")
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 
