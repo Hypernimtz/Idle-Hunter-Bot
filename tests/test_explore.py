@@ -1582,7 +1582,7 @@ def test_the_asset_pack_is_wired_in():
     for biome, lists in gd.EXPLORE_BIOME_PROPS.items():
         for kind, ids in lists.items():
             for pid in ids:
-                assert pid in gd.EXPLORE_PROPS and gd.EXPLORE_PROPS[pid]["biome"] in (biome, "small_desert", "volcanic_highlands", "sunken_coast") or True
+                assert pid in gd.EXPLORE_PROPS and gd.EXPLORE_PROPS[pid]["biome"] in (biome, "small_desert", "volcanic_highlands", "sunken_coast")
                 assert pid in gd.EXPLORE_ART or pid == "landmark__tundra__frozen_pond", pid     # (that one has no emoji yet)
     assert set(gd.EXPLORE_KIND_ART.values()) <= set(gd.EXPLORE_PROPS) and gd.EXPLORE_BIG_ALWAYS <= set(gd.EXPLORE_PROPS)
     assert app._ex_art_wanted("tundra") and "ground__tundra__snow_ice_ground" in app._ex_art_wanted("tundra")
@@ -2269,7 +2269,8 @@ def test_weather_nudges_explore_but_never_pay():
     assert "Rain" in blob[0]
     with sky("clear"):
         assert "Rain" not in json.dumps(app.build_explore_components(U), ensure_ascii=False)
-    assert "pay" in app.EXPLORE_WEATHER["rain"]["blurb"] or True
+    allowed = {"emoji", "name", "blurb", "flee", "hit", "sight", "clue", "tire", "strike"}         # no effect here touches pay
+    assert all(set(w) <= allowed for w in app.EXPLORE_WEATHER.values())
 
 
 def test_weather_follows_the_region_and_the_world_condition():

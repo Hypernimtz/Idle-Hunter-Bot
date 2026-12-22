@@ -31,20 +31,20 @@ import discord                  # noqa: E402
 import discord.ext.commands as _c  # noqa: E402
 _c.Bot.run = lambda *a, **k: None
 
+import _isolate  # noqa: E402,F401  (own folder and DB, no network; must come before app)
 import app          # noqa: E402
 import backend      # noqa: E402
 import game_data    # noqa: E402
 
-_DB_READY = False
 _ids = itertools.count(9_000_000_000_000)
 
 
 async def _ensure_db():
-    global _DB_READY
-    if not _DB_READY:
+    # Ask the backend, not a flag of this module: several test modules share one process, and a second
+    # init_databases() drops the first connection unclosed, whose thread then keeps Python from exiting.
+    if backend._pool is None:
         await backend.init_databases()
         app.register_state_refs(app.data, app.tribe_data)
-        _DB_READY = True
 
 
 def run(coro):

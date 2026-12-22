@@ -18,6 +18,7 @@ os.environ.setdefault("SQLITE_PATH", os.path.join(tempfile.gettempdir(), "ih_sel
 import discord.ext.commands as _c  # noqa: E402
 _c.Bot.run = lambda *a, **k: None
 
+import _isolate  # noqa: E402,F401  (own folder and DB, no network; must come before app)
 import app  # noqa: E402
 
 

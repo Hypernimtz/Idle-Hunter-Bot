@@ -147,7 +147,7 @@ def test_a_lottery_with_fewer_than_ten_players_refunds_every_ticket():
     run(app.run_lottery_draw())
     assert all(app.data[u]["money"] == 2 * app.LOTTERY_TICKET_COST for u in ids)           # everyone got their tickets back
     assert ld["tickets"] == {} and ld["pool"] == 0 and "pending_refunds" not in ld and "pending_payout" not in ld
-    assert not ld.get("last_winner") or ld["last_winner"].get("ts", 0) == 0 or True
+    assert not ld.get("last_winner") or ld["last_winner"].get("ts", 0) == 0
     run(app._lottery_pay_refunds())                                                          # a repeat pays nothing more
     assert all(app.data[u]["money"] == 2 * app.LOTTERY_TICKET_COST for u in ids)
 

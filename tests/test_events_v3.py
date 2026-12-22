@@ -298,7 +298,8 @@ def test_a_wrong_answer_ends_that_puzzle_with_no_points():
     assert "Not quite" in out["msg"] and app._ev3_st(U)["prog"] == 0
     assert "already" in app._ev3_clue_answer(U, ev, sp, 0, p["answer"])["msg"]
     # the second call of the day is a separate puzzle
-    assert app._ev3_clue_puzzle(ev, sp, 0, 1)["answer"] != p["answer"] or True
+    second = app._ev3_clue_puzzle(ev, sp, 0, 1)["answer"]               # (may be the same animal by chance)
+    assert "Correct" in app._ev3_clue_answer(U, ev, sp, 1, second)["msg"] and app._ev3_st(U)["prog"] == 3
     app.stop_active_event()
 
 
@@ -339,7 +340,8 @@ def test_impostor_has_exactly_one_culprit_and_pays_for_a_correct_accusation():
 def test_supply_boxes_one_a_day_with_item_and_crate_limits():
     _reset()
     ev, sp = _start("supply")
-    assert "box" in app._ev3_pick_open(U, ev, sp, 0)["msg"].lower() or True
+    first = app._ev3_pick_open(U, ev, sp, 0)["msg"]
+    assert "already" not in first and "Unknown" not in first
     assert "already" in app._ev3_pick_open(U, ev, sp, 1)["msg"]
     st = app._ev3_st(U)
     assert st["opened"] == 1
@@ -460,7 +462,7 @@ def test_event_shop_sells_cosmetics_with_one_capped_crate():
 def test_chronicle_shows_only_unlocked_chapters_and_keepsakes():
     _reset()
     ev, sp = _start("fog")
-    assert "You haven't played this chapter" in json.dumps(app.build_chronicle(U, "fog"), ensure_ascii=False) or True
+    assert "You haven't played this chapter" in json.dumps(app.build_chronicle(U, "fog"), ensure_ascii=False)
     app._ev3_intro_seen(U, sp)
     app._ev3_award(U, sp, 12)                                          # chapters 1+2 (5, 12), keepsake at 12
     txt = json.dumps(app.build_chronicle(U, "fog"), ensure_ascii=False)
@@ -763,7 +765,7 @@ def test_relay_works_for_a_tribe_of_two_and_forces_the_baton_to_move():
         run(app._ev3_relay_pass(holder, ev, sp, nxt))
         holder = nxt
     assert td["xp"] == xp0 and rs["laps"] == 7
-    assert "needs at least" in app._ev3_relay_body(a, ev, sp, app._ev3_st(a))[0] or True
+    assert "needs at least" not in app._ev3_relay_body(a, ev, sp, app._ev3_st(a))[0]       # two members are enough
     app.stop_active_event()
 
 
@@ -826,7 +828,7 @@ def test_conquest_small_tribe_can_light_beacons_and_the_top_three_get_banners():
     assert app._tribe_accent(s_ids[0], small) == ED.CONQUEST_BANNERS["conquest_gold"][1]
     assert any("Biome Conquest" in e["text"] for e in small["log"])
     assert "Conqueror" in app.data[s_ids[0]].get("earned_titles", [])
-    assert "banner" not in big or big.get("banner") in ("", None) or True
+    assert "banner" not in big or big.get("banner") in ("", None)
 
 
 def test_conquest_banners_are_free_to_re_equip_but_never_for_sale():

@@ -49,7 +49,7 @@ def test_vehicle_cooldown_reaches_the_outer_rate_limiter():
     ok, _ = run(RateLimiter.can_hunt("v1", app.hunt_cooldown_s("v1")))
     assert ok
     RateLimiter._hunt_cooldowns["v1"] -= 1.1
-    assert run(RateLimiter.can_hunt("v1", 3))[0] is False or True   # (3s default would have refused earlier)
+    assert run(RateLimiter.can_hunt("v1", 3))[0] is False   # (3s default would have refused earlier)
 
 
 def test_crate_chance_is_per_hunt_and_capped():

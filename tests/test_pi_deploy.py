@@ -225,6 +225,7 @@ def _backup_world():
     repo, data, remote = (Path(tempfile.mkdtemp()) for _ in range(3))
     con = sqlite3.connect(repo / "idle_hunter.db")
     con.execute("create table users(x)")
+    con.execute("insert into users values (1)")
     con.commit()
     con.close()
     (repo / "lottery.json").write_text("{}")
@@ -244,7 +245,9 @@ def test_git_backup_uploads_the_data_but_never_the_token():
     pb.run("me/backups", remote)
     pb.run("me/backups", remote)                     # replaces its own commit, doesn't add one
     day = next((data / "daily").glob("*.db")).name
-    assert _files(remote) == [f"backups/{day}", "lottery.json"]
+    files = day.replace("idle_hunter-", "files-").replace(".db", "")
+    assert _files(remote) == [f"backups/{files}/lottery.json", f"backups/{day}", "lottery.json"]
+    assert (data / "last_upload").is_file() and not list(data.glob("upload-*"))
     assert pb.git("--git-dir", remote, "rev-list", "--count", "main").stdout.strip() == "1"
 
 
@@ -255,6 +258,41 @@ def test_git_backup_keeps_fourteen_days():
         (data / "daily" / f"idle_hunter-202001{d:02d}.db").write_bytes(b"old")
     pb.snapshot()
     assert len(list((data / "daily").glob("*.db"))) == pb.KEEP_DAYS
+
+
+def test_the_first_backup_from_a_new_pi_keeps_the_older_copies():
+    repo, data, remote = _backup_world()
+    (data / "daily" / "files-20200105").mkdir(parents=True)
+    (data / "daily" / "files-20200105" / "lottery.json").write_text("{}")
+    for d in range(1, 6):
+        (data / "daily" / f"idle_hunter-202001{d:02d}.db").write_bytes(b"old")
+    pb.run("me/backups", remote)
+    pb.DATA = Path(tempfile.mkdtemp())               # a new card: nothing in the daily folder
+    pb.run("me/backups", remote)
+    names = _files(remote)
+    assert sum(n.endswith(".db") for n in names) == 6 and "backups/files-20200105/lottery.json" in names
+    for d in range(6, 26):                           # old copies still get trimmed, with their files
+        (pb.DATA / "daily" / f"idle_hunter-202001{d:02d}.db").write_bytes(b"old")
+    pb.run("me/backups", remote)
+    names = _files(remote)
+    assert sum(n.endswith(".db") for n in names) == pb.KEEP_DAYS
+    assert "backups/files-20200105/lottery.json" not in names
+
+
+def test_git_backup_refuses_a_database_without_players():
+    repo, data, remote = _backup_world()
+    pb.run("me/backups", remote)
+    before = pb.git("--git-dir", remote, "rev-parse", "main").stdout
+    con = sqlite3.connect(repo / "idle_hunter.db")
+    con.execute("delete from users")
+    con.commit()
+    con.close()
+    try:
+        pb.run("me/backups", remote)
+        raise AssertionError("expected an error")
+    except RuntimeError:
+        pass
+    assert pb.git("--git-dir", remote, "rev-parse", "main").stdout == before
 
 
 def test_git_backup_refuses_the_wrong_repository():
