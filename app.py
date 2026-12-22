@@ -1851,7 +1851,7 @@ def _ev3_buy(uid: str, spec: dict, idx: int) -> str:
     if idx in st["bought"]:
         return f"{emoji('cross_mark')} You already bought that."
     if _ev3_balance(st) < it["cost"]:
-        return f"{emoji('cross_mark')} Not enough {spec['token'][1]}s."
+        return f"{emoji('cross_mark')} Not enough {_token_name(spec)}."
     if it.get("crate"):
         if st["crates"] >= spec.get("crates", 0):
             return f"{emoji('cross_mark')} This event's crate limit is reached."
@@ -2142,7 +2142,7 @@ def _ev3_clue_answer(uid: str, ev: dict, spec: dict, slot: int, value: str) -> d
         cs["pts"] = pts
         lines = _ev3_award(uid, spec, pts)
         name = BIOME_NAMES.get(puz["answer"], puz["answer"])
-        return {"msg": f"{emoji('check_mark')} **Correct — {name}!** You needed **{cs['n']}** clue(s): **+{pts} {spec['token'][1]}{'s' if pts != 1 else ''}**.", "lines": lines}
+        return {"msg": f"{emoji('check_mark')} **Correct — {name}!** You needed **{cs['n']}** clue(s): **+{pts} {_token_name(spec, pts)}**.", "lines": lines}
     name = BIOME_NAMES.get(puz["answer"], puz["answer"])
     return {"msg": f"{emoji('cross_mark')} Not quite — it was **{name}**. Try tomorrow's.", "lines": []}
 
@@ -2233,7 +2233,7 @@ def _ev3_pick_open(uid: str, ev: dict, spec: dict, slot: int) -> dict:
             tokens = 8
     if tokens:
         got = min(tokens, spec["token_cap"] - st["prog"])
-        bits.append(f"**{got} {spec['token'][1]}{'s' if got != 1 else ''}**" if got > 0 else "(you've hit this event's token budget)")
+        bits.append(f"**{got} {_token_name(spec, got)}**" if got > 0 else "(you've hit this event's token budget)")
         lines += _ev3_award(uid, spec, tokens)
     days = _ev3_days_total(spec)
     if st["opened"] >= days and "box_all" not in st["claimed"]:
@@ -2511,6 +2511,12 @@ def _ev3_reward_label(r: dict) -> str:
     return " + ".join(bits) or "a reward"
 
 
+def _token_name(spec: dict, n: int = 2) -> str:
+    """'3 clues', '1 clue', '3 firewood'."""
+    noun = spec["token"][1]
+    return noun if n == 1 or noun == "firewood" else noun + "s"
+
+
 def _ev3_howto(spec: dict, *, compact: bool = False) -> str:
     """What to do, how it finishes and what it pays — shown on the event panel so nobody has to guess."""
     tok = spec["token"][0]
@@ -2533,7 +2539,7 @@ def _ev3_howto(spec: dict, *, compact: bool = False) -> str:
     if limits:
         lines.append("-# Daily limit: " + ", ".join(limits) + ".")
     if spec.get("shop"):
-        lines.append(f"-# Spend {spec['token'][1]}s in the **Shop** (button below) on cosmetics. Nothing here changes your income.")
+        lines.append(f"-# Spend {_token_name(spec)} in the **Shop** (button below) on cosmetics. Nothing here changes your income.")
     return "\n".join(lines)
 
 
@@ -2789,14 +2795,14 @@ def _build_ev3_panel(uid: str, ev: dict, spec: dict, *, reserve: int = 0) -> lis
 def _build_ev3_shop(uid: str, spec: dict, note: str = "") -> list:
     st = _ev3_st(uid)
     rows = [{"type": 10, "content": f"### {spec['emoji']} {spec['name']} — Shop\n"
-                                    f"-# You have **{_ev3_balance(st)}** {spec['token'][1]}s. Cosmetics only"
+                                    f"-# You have **{_ev3_balance(st)}** {_token_name(spec)}. Cosmetics only"
                                     f"{' (plus one capped crate)' if spec.get('crates') else ''} — tokens can't be traded or converted.\n"
                                     + (f"\n{note}" if note else "")},
             {"type": 14, "divider": True, "spacing": 1}]
     for i, it in enumerate(spec.get("shop", [])):
         bought = i in st["bought"]
         can = _ev3_balance(st) >= it["cost"] and not bought
-        rows.append({"type": 9, "components": [{"type": 10, "content": f"**{it['label']}** — {it['cost']} {spec['token'][1]}s"
+        rows.append({"type": 9, "components": [{"type": 10, "content": f"**{it['label']}** — {it['cost']} {_token_name(spec)}"
                                                                        + (" · ✅ owned" if bought else "")}],
                      "accessory": {"type": 2, "style": 1 if can else 2, "label": "Buy",
                                    "custom_id": f"ev3:buy:{i}:{uid}", "disabled": not can}})
@@ -2932,7 +2938,7 @@ async def _handle_ev3(interaction: discord.Interaction, parts: list, values: lis
                             else f"{emoji('cross_mark')} **You had to turn back.**")
                     st = _ev3_st(owner_id)
                     st["lastres"] = (f"{head} {out['text']}\n{mA}: **{out['a']}** · {mB}: **{out['b']}** → "
-                                     f"**+{out['pts']} {spec['token'][1]}{'s' if out['pts'] != 1 else ''}**"
+                                     f"**+{out['pts']} {_token_name(spec, out['pts'])}**"
                                      + (" ✨ *flawless*" if out["flawless"] else "")
                                      + (f"\n-# Your run: " + " → ".join(out["journey"]) if out.get("journey") else ""))
                 res["lines"] = out.get("lines", [])
@@ -27562,7 +27568,7 @@ def _info_render_event(key: str):
         if r.get("keepsake"):
             e, label, _ = ED.KEEPSAKES[r["keepsake"]]
             bits.append(f"keepsake {e} {label}")
-        rewards.append(f"-# At **{at}** {sp['token'][1]}s: " + " + ".join(bits))
+        rewards.append(f"-# At **{at}** {_token_name(sp)}: " + " + ".join(bits))
     crate_txt = f", plus at most {sp['crates']} crate" if sp.get("crates") else ", and no crates"
     body = (f"{sp['blurb']}\n\n**How it plays:** {_MECH_BLURB.get(sp['mech'], '')}\n"
             + "\n".join(f"- {a}" for a in sp["actions"])

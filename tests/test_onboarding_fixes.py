@@ -432,23 +432,16 @@ def test_help_opens_on_start_here_and_every_command_is_still_reachable():
         txt = _text(app.build_help_start_components(U, i))
         for c in cmds:
             assert c in everything, c                                                # no typo, no command that's gone
-            assert f"`/{c}`" in txt and len(txt) < 1200
+            assert f"`/{c}`" in txt
+        assert sum(len(b.get("content", "")) for b in app.build_help_start_components(U, i)[0]["components"]) < 900
     pages = "".join(_text(app.build_help_components(U, p)) for p in range(20))
     assert all(f"`/{n}`" in pages for n in everything)
     first = _text(app.build_help_components(U, 0))
     assert "`/bot" not in first and "`/inspect" not in first                         # staff commands come last
-    seen, real = [], app.smart_update_v2
-
-    async def fake(interaction, comps, *a, **k):
-        seen.append(_text(comps))
-    app.smart_update_v2 = fake
-    try:
+    with tr.Harness() as h:
         for cid, vals in ((f"help:cat:{U}", ["3"]), (f"help:all:{U}", []), (f"help:next:{U}", []), (f"help:start:{U}", [])):
-            it = tr.FakeInteraction(U, cid)
-            it.data["values"] = vals
-            run(app._dispatch_component(it))
-    finally:
-        app.smart_update_v2 = real
+            run(app._dispatch_component(tr.FakeInteraction(U, cid, vals)))
+        seen = [_text(p) for p in h.panels]
     assert "Tribe & friends" in seen[0] and "Page 1/" in seen[1] and "Page 2/" in seen[2] and "Start here" in seen[3]
 
 
