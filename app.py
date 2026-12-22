@@ -10867,7 +10867,9 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
         {"type": 1, "components": [_b("Fire", "fire", 4, "target", disabled=tgt is None or over or bool(ammo_why)),
                                    _b("Target", "target", disabled=len(in_reach) < 2 or over),
                                    _b("Wait", "wait", disabled=over),
-                                   _b("ℹ Info", "info")]},
+                                   _b("ℹ Info", "info"),
+                                   _b(f"Sell All ({len(d.get('inv', []))})", "sell", 3, "money_bag",
+                                      disabled=not d.get("inv"))]},
         {"type": 1, "components": last_row[:5]},
         *realm_row,
     ]}]
@@ -20969,6 +20971,15 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 out = {"kind": "ammo" if ok_ else "none"}
             elif sub == "new":
                 out = explore_new(owner_id)
+            elif sub == "sell":                                # sell the bag without leaving the map
+                sold = sell_all_inv(owner_id)
+                n = sold.get("count", 0)
+                _ex_state(owner_id)["msg"] = (
+                    f"{emoji('money_bag')} Sold **{n:,}** animal{'s' if n != 1 else ''} for **{ui_money(sold['total'])}**."
+                    if n else "Your bag is empty — nothing to sell.")
+                if n:
+                    analytics(owner_id, "sell", count=n, total=sold["total"])
+                out = {"kind": "sold" if n else "none"}
             elif sub in _EX_DIRS or sub == "wait":
                 out = explore_move(owner_id, sub)
             else:

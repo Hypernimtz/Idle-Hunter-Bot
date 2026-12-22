@@ -313,5 +313,10 @@
     "key": "2026-12-05-theme-claims-private",
     "title": "Daily Theme rewards reply privately",
     "message": "When you claim a **Daily Theme** reward (Friday's call, Saturday's claim or Sunday's free heal), the result now comes as a private message only you can see."
+  },
+  {
+    "key": "2026-12-21-explore-sell-all",
+    "title": "Sell All on the Explore map",
+    "message": "Explore Mode now has a **Sell All** button, so you can sell your bag without leaving the map."
   }
 ]

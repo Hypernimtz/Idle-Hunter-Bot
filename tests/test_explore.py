@@ -2787,6 +2787,32 @@ def test_explore_catches_count_for_season_tasks_and_the_daily_card_mentions_the_
 
 
 
+def test_sell_all_sells_the_bag_from_the_map_and_stays_on_it():
+    d = _fresh()
+    d["inv"], d["money"] = [COMMON, COMMON], 0
+
+    async def no_image(uid):
+        return None
+    real = app.explore_image
+    app.explore_image = no_image
+    try:
+        with terrain(), still_world():
+            st = app._ex_state(U)
+            panel = json.dumps(app.build_explore_components(U, image=False), ensure_ascii=False)
+            assert f"explore:sell:{U}" in panel and "Sell All (2)" in panel
+            with tr.Harness() as h:
+                run(app._dispatch_component(tr.FakeInteraction(U, f"explore:sell:{U}")))
+                assert d["inv"] == [] and d["money"] > 0 and st["steps"] == 0
+                shown = json.dumps(h.panels[-1], ensure_ascii=False)
+                assert "Sold **2** animals" in shown and "Sell All (0)" in shown
+                money, panels = d["money"], len(h.panels)
+                run(app._dispatch_component(tr.FakeInteraction(U, f"explore:sell:{U}")))        # an old, enabled button
+                assert d["money"] == money and len(h.panels) == panels
+                assert any("nothing to sell" in m for m in h.ephemerals)
+    finally:
+        app.explore_image = real
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 
