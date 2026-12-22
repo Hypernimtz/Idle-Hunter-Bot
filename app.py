@@ -126,7 +126,7 @@ from game_data import (
     QUEST_TEMPLATES, QUEST_TIERS, QUESTS_PER_DAY, QUESTS_MAX,
     WEEKLY_QUEST_TEMPLATES, QUESTS_PER_WEEK, WEEKLY_QUESTS_MAX, DAILY_QUEST_MILESTONES,
     DAILY_QUEST_WEEKLY_TARGET, DAILY_QUEST_WEEKLY_GEMS,
-    TOOL_MONEY_PRICE, TOOL_MONEY_PRESTIGE, generate_quest, daily_quest_money, biome_catch_value, roll_daily_quests, roll_weekly_quests, get_quest_tier,
+    LODGE_MIN_LEVEL, LODGE_STAGES, lodge_price, lodge_name, TOOL_MONEY_PRICE, TOOL_MONEY_PRESTIGE, generate_quest, daily_quest_money, biome_catch_value, roll_daily_quests, roll_weekly_quests, get_quest_tier,
     # Tribe progression
     TRIBE_XP_HUNT, TRIBE_XP_HUNT_CAP_DAY, TRIBE_XP_HUNT_SLOW_EVERY, TRIBE_XP_HUNT_SLOW_CAP_DAY, TRIBE_XP_DAILY, TRIBE_XP_TASK,
     TRIBE_XP_TASK_CAP_DAY, TRIBE_XP_CONTRACT, TRIBE_LEVEL_CAP, tribe_xp_to_next,
@@ -6385,6 +6385,8 @@ def idle_camp_extras(user_id: str) -> str:
     if wb:
         bits.append("👋 Welcome back: " + " · ".join(wb) + ".")
     met = idle.get("visitors_met", 0)
+    if lodge_line(user_id):
+        bits.append(lodge_line(user_id))
     deco = [n for need, n in IDLE_DECORATIONS if met >= need]
     if deco:
         bits.append("Camp: " + ", ".join(deco))
@@ -6415,6 +6417,37 @@ def idle_visitor_collect(user_id: str) -> str:
     new = [n for need, n in IDLE_DECORATIONS if idle["visitors_met"] == need]
     mark_user_dirty(user_id)
     return f"🧳 **{v['name']}** {v['gift']} — you receive {gift}." + (f"\n-# New camp decoration: {new[0]}" if new else "")
+
+
+def lodge_line(user_id: str) -> str:
+    """"🏡 Log Cabin · Lodge Lv 6", or "" before the first level."""
+    lv = int(data.get(user_id, {}).get("lodge", 0) or 0)
+    return f"{lodge_name(lv)} · Lodge Lv **{lv:,}**" if lv > 0 else ""
+
+
+def _lodge_button(user_id: str) -> list:
+    d = data[user_id]
+    if not (d.get("lodge") or d.get("prestige", 0) or d.get("level", 1) >= LODGE_MIN_LEVEL):
+        return []
+    return [{"type": 2, "style": 2, "label": "Lodge", "emoji": {"name": "🏡"}, "custom_id": f"idle:lodge:{user_id}"}]
+
+
+def build_lodge_components(user_id: str) -> list:
+    d, lv = data[user_id], int(data[user_id].get("lodge", 0) or 0)
+    price = lodge_price(lv)
+    nxt   = next(((need, n) for need, n in LODGE_STAGES if need > lv), None)
+    body  = (f"### 🏡 Camp Lodge\n{lodge_line(user_id) or 'Nothing built yet.'}\n"
+             f"-# Shown on your camp and your profile, and kept when you prestige. It is only for show: it gives no bonuses.\n"
+             + (f"-# Next look: **{nxt[1]}** at Lv {nxt[0]}\n" if nxt else "")
+             + f"-# Balance: **◈ {d['money']:,}**")
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": body},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [
+            {"type": 2, "style": 1, "label": f"Build Lv {lv + 1:,} (◈ {_short_num(price)})", "disabled": d["money"] < price,
+             "custom_id": f"idle:lodge_buy:{lv}:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Back to Camp", "custom_id": f"idle:camp:{user_id}"}]},
+    ]}]
 
 
 def idle_camp_biome(user_id: str) -> str:
@@ -13303,6 +13336,8 @@ def build_profile_components(user_id: str, display_name: str,
     _ks_line       = keepsake_line(user_id)
     if _ks_line:
         gem_disp  += f"{_ks_line}\n"            # event keepsakes (profile decorations)
+    if lodge_line(user_id):
+        gem_disp  += f"{lodge_line(user_id)}\n"
     _ex_line       = explore_keepsake_line(user_id)
     if _ex_line:
         gem_disp  += f"{_ex_line}\n"            # region decorations, map souvenirs, stamps and candy (each line labelled)
@@ -15844,7 +15879,7 @@ def build_idle_components(user_id: str) -> list:
                  "custom_id": f"idle:collect:{user_id}"}]})
         rows.append({"type": 1, "components": [
             {"type": 2, "style": 1, "label": f"👤 Hire Hunter (◈ {_short_num(first_cost)})",
-             "custom_id": f"idle:hire:{user_id}"}]})
+             "custom_id": f"idle:hire:{user_id}"}, *_lodge_button(user_id)]})
         rows.append(_idle_biome_select(user_id))
         rows.append(_back_row(user_id))
         return [{"type": 17, "accent_color": accent, "spoiler": False, "components": [
@@ -15892,6 +15927,7 @@ def build_idle_components(user_id: str) -> list:
     if idle.get("visitor"):
         btns.append({"type": 2, "style": 3, "label": "Welcome Visitor", "emoji": {"name": "🧳"},
                      "custom_id": f"idle:visitor:{user_id}"})
+    btns += _lodge_button(user_id)
     return [{"type": 17, "accent_color": accent, "spoiler": False, "components": [
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
@@ -22087,6 +22123,21 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             async with user_transaction(owner_id):
                 idle_tick(owner_id)
             await smart_update_v2(interaction, build_idle_components(owner_id))
+            return
+
+        if sub in ("lodge", "lodge_buy"):
+            ok = True
+            if sub == "lodge_buy":
+                async with user_transaction(owner_id):
+                    lv = int(data[owner_id].get("lodge", 0) or 0)
+                    if str(lv) == parts[2]:                       # a second click on the same button buys nothing
+                        ok = spend_money(owner_id, lodge_price(lv), "camp lodge")
+                        if ok:
+                            data[owner_id]["lodge"] = lv + 1
+            if not ok:
+                await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You need **◈ {lodge_price(lv):,}** for that.", 0xE74C3C)
+                return
+            await smart_update_v2(interaction, build_lodge_components(owner_id))
             return
 
         if sub == "visitor":

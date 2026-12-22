@@ -3716,6 +3716,24 @@ ACTIVE_HUNT_XP_MULT   = 1.5
 LEVEL_UP_CASH_X       = 8      # catches' worth of ◈ per level gained
 
 
+# The camp lodge: something endless to spend ◈ on. Purely for show (camp screen + profile); it survives a prestige.
+LODGE_BASE_PRICE   = 50_000_000
+LODGE_PRICE_GROWTH = 1.2
+LODGE_MIN_LEVEL    = 500      # hidden until then (or until your first prestige), so new players don't see it
+LODGE_STAGES = [(1, "🛖 Lean-to"), (5, "🏡 Log Cabin"), (10, "🏠 Hunting Lodge"), (15, "🏘️ Stone Lodge"), (20, "🏛️ Grand Hall"),
+                (30, "🏯 Mountain Keep"), (40, "🏰 Hunter's Castle"), (50, "👑 Royal Lodge")]
+
+
+def lodge_price(level: int) -> int:
+    """◈ to raise a lodge from `level` to the next one."""
+    p = LODGE_BASE_PRICE * LODGE_PRICE_GROWTH ** level
+    return int(round(p, 2 - len(str(int(p)))))
+
+
+def lodge_name(level: int) -> str:
+    return next((n for need, n in reversed(LODGE_STAGES) if level >= need), "")
+
+
 def level_up_cash(level_before: int, level_after: int) -> int:
     """◈ paid for going from ``level_before`` to ``level_after``."""
     return sum(LEVEL_UP_CASH_X * crate_value_scale(lvl) for lvl in range(level_before + 1, level_after + 1))
