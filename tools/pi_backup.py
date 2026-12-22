@@ -2,7 +2,8 @@
 """Uploads copies of the live data from the Pi to a PRIVATE GitHub repository, once a day.
 
 The repository holds a single commit that is replaced each time, so it doesn't grow; inside it are the
-last 14 daily database snapshots and the other data files. token.env is never uploaded.
+last 14 daily database snapshots, each with the .json files from the same moment (files-<day>), plus the
+newest data files. token.env is never uploaded: keep your own copy of it.
 
 Needs BACKUP_REPO=owner/name in the environment (see pi_backup_setup.sh). Standard library only.
 """
@@ -39,11 +40,23 @@ def is_public(name: str) -> bool:
     return git("ls-remote", f"https://github.com/{name}.git", check=False).returncode == 0
 
 
+def trim(folder: Path) -> None:
+    """Keep the newest KEEP_DAYS databases, and the files that belong to them."""
+    dbs = sorted(folder.glob("idle_hunter-*.db"))
+    for old in dbs[:-KEEP_DAYS]:
+        old.unlink()
+    kept = {p.stem.split("-")[1] for p in dbs[-KEEP_DAYS:]}
+    for old in folder.glob("files-*"):
+        if old.name.split("-")[1] not in kept:
+            shutil.rmtree(old)
+
+
 def snapshot() -> None:
     """One consistent copy of the database per day, safe while the bot is writing to it."""
     folder = DATA / "daily"
     folder.mkdir(parents=True, exist_ok=True)
-    dest = folder / f"idle_hunter-{datetime.now(timezone.utc):%Y%m%d}.db"
+    day = f"{datetime.now(timezone.utc):%Y%m%d}"
+    dest = folder / f"idle_hunter-{day}.db"
     part = dest.with_name(dest.name + ".part")
     part.unlink(missing_ok=True)
     src = sqlite3.connect(f"file:{(REPO / 'idle_hunter.db').as_posix()}?mode=ro", uri=True, timeout=30)
@@ -51,22 +64,31 @@ def snapshot() -> None:
         dst = sqlite3.connect(part)
         try:
             src.backup(dst)
-            sound = dst.execute("PRAGMA quick_check").fetchone()[0] == "ok"
-            tables = dst.execute("SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
+            good = (dst.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+                    and dst.execute("SELECT count(*) FROM users").fetchone()[0] > 0)
+        except sqlite3.DatabaseError:
+            good = False
         finally:
             dst.close()
     finally:
         src.close()
-    if not sound or not tables:          # never replace good copies with a broken or empty one
+    if not good:                         # never replace good copies with a broken or empty one
         part.unlink(missing_ok=True)
-        raise RuntimeError("the database is damaged or empty; the last upload was left as it is")
+        raise RuntimeError("the database is damaged or has no players; the last upload was left as it is")
     part.replace(dest)
-    for old in sorted(folder.glob("idle_hunter-*.db"))[:-KEEP_DAYS]:
-        old.unlink()
+    beside = folder / f"files-{day}"     # a duel or lottery only adds up with the database of the same moment
+    beside.mkdir(exist_ok=True)
+    for name in FILES:
+        if name.endswith(".json") and (REPO / name).is_file():
+            shutil.copy2(REPO / name, beside / name)
+    trim(folder)
 
 
 def upload(url: str) -> None:
-    with tempfile.TemporaryDirectory() as tmp:
+    for left in DATA.glob("upload-*"):   # from a run that was cut off
+        shutil.rmtree(left, ignore_errors=True)
+    # On the card, not in /tmp: that can be in memory, and this needs many times the database's size.
+    with tempfile.TemporaryDirectory(dir=DATA, prefix="upload-", ignore_cleanup_errors=True) as tmp:
         git("init", "--quiet", cwd=tmp)
         git("symbolic-ref", "HEAD", "refs/heads/main", cwd=tmp)
         # Replacing the commit would wipe whatever is there, so only ever replace our own.
@@ -74,9 +96,11 @@ def upload(url: str) -> None:
             git("fetch", "--quiet", "--depth=1", url, "main", cwd=tmp)
             if git("log", "-1", "--format=%s", "FETCH_HEAD", cwd=tmp).stdout.strip() != MESSAGE:
                 raise RuntimeError("that repository has other things in it; use a new, empty one")
-        (Path(tmp) / "backups").mkdir()
-        for path in sorted((DATA / "daily").glob("idle_hunter-*.db")):
-            shutil.copy2(path, Path(tmp) / "backups" / path.name)
+            # Start from the copies already there, so a new Pi with an empty folder can't wipe them.
+            git("checkout", "--quiet", "FETCH_HEAD", "--", "backups", cwd=tmp)
+        shutil.copytree(DATA / "daily", Path(tmp) / "backups", dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("*.part"))
+        trim(Path(tmp) / "backups")
         for name in FILES:
             if (REPO / name).is_file():
                 shutil.copy2(REPO / name, Path(tmp) / name)
@@ -92,6 +116,7 @@ def run(name: str, url: str = "") -> None:
         raise RuntimeError(f"{name} is public — players' data must go to a private repository")
     snapshot()
     upload(url or f"git@github.com:{name}.git")
+    (DATA / "last_upload").write_text(datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
 
 def main() -> int:
