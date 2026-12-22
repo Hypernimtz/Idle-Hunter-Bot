@@ -1482,6 +1482,23 @@ def test_the_panel_shows_one_next_goal():
     assert app.next_goal_line(U).count("\n") == 0 and "Quest complete" in json.dumps(app.build_explore_components(U), ensure_ascii=False)
 
 
+def test_both_goal_lines_suggest_the_same_real_upgrade():
+    """A skipped tier is not an upgrade, an old weapon in your hands doesn't change the goal, and nobody is sent after the Nuke."""
+    skipped = ["Bare Hands", "Slingshot", "Crossbow"]
+    for held in ("Crossbow", "Slingshot"):
+        d = _fresh(tool=held, owned_tools=list(skipped))
+        d["quests"], d["weekly_quests"] = [], []
+        d["money"] = int(gd.TOOLS["Musket"]["price"] * 0.8)
+        assert "Buy **Musket**" in app.three_goals_lines(U)[0], app.three_goals_lines(U)[0]
+        assert "Next upgrade: **Musket**" in app.next_goal_line(U)
+    d = _fresh(tool="Cosmic RPG", owned_tools=[t for t in gd.TOOLS if t != "Nuke Launcher"], gems=20_000)
+    d["quests"], d["weekly_quests"] = [], []
+    assert "Nuke" not in "".join(app.three_goals_lines(U)) + app.next_goal_line(U)
+    assert not any("Buy" in ln for ln in app.three_goals_lines(U))
+    d = _fresh(tool="Bare Hands", owned_tools=["Bare Hands"])
+    assert "Buy **Slingshot**" in app.three_goals_lines(U)[0]
+
+
 def test_claim_all_pays_every_finished_quest_at_once():
     d = _fresh(money=0)
     mk = lambda i, done: {"id": f"q{i}", "completed": done, "claimed": False, "xp_reward": 10, "money_reward": 5,

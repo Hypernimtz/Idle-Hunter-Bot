@@ -10714,6 +10714,13 @@ def _ex_summary(st: dict, header: bool = True) -> str:
 EXPLORE_QUICK_AMMO = 50      # the "Buy Ammo" button buys at most this many of the cheapest compatible ammo
 
 
+def next_upgrade_tool(user_id: str) -> str | None:
+    """The next tool worth saving for: the lowest tier above the best one you own (a tier you skipped is not an upgrade).
+    The Nuke Launcher (tier 100) is a trophy, never a goal. None once you own the best."""
+    best = best_tool_tier(user_id)
+    return min((t for t, v in TOOLS.items() if best < v["tier"] < 100), key=lambda t: TOOLS[t]["tier"], default=None)
+
+
 def next_goal_line(user_id: str) -> str:
     """ONE thing to look forward to, shown next to the hunting controls (never a dashboard): a quest to claim, then an
     upgrade you are close to, then your region's collection, then the next upgrade whatever the progress."""
@@ -10721,13 +10728,9 @@ def next_goal_line(user_id: str) -> str:
     n = sum(1 for key in ("quests", "weekly_quests") for q in d.get(key, []) if q.get("completed") and not q.get("claimed"))
     if n:
         return f"{emoji('check_mark')} **Quest complete** — claim your reward" + (f" ({n} ready)" if n > 1 else "")
-    owned = set(d.get("owned_tools", []))
-    cur_tier = TOOLS.get(d.get("tool", "Bare Hands"), {}).get("tier", 1)
-    ahead = sorted((t for t, v in TOOLS.items() if t not in owned and v["tier"] > cur_tier and v["tier"] < 100),
-                   key=lambda t: TOOLS[t]["tier"])
     up = ""
-    if ahead:
-        t = ahead[0]
+    t = next_upgrade_tool(user_id)
+    if t:
         v = TOOLS[t]
         have = d.get("gems", 0) if v["currency"] == "gems" else d.get("money", 0)
         pct = int(min(99, have * 100 / max(1, v["price"])))
@@ -11763,9 +11766,7 @@ def three_goals_lines(user_id: str) -> list[str]:
     d = data[user_id]
     lines = []
 
-    owned = set(d.get("owned_tools", []))
-    next_tool = next((n for n, t in get_all_tools_sorted()
-                       if n not in owned and t.get("price", 0) > 0), None)
+    next_tool = next_upgrade_tool(user_id)
     if next_tool:
         t = TOOLS[next_tool]
         cur_sym = "◈" if t["currency"] == "money" else emoji("gem")
