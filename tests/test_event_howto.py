@@ -110,7 +110,10 @@ def test_idle_events_screen_explains_what_today_means():
             txt = json.dumps(comps, ensure_ascii=False)
             assert "None is running right now" in txt and "Today's Daily Theme" in txt
             assert "changes every day" in txt and "/daily" in txt and "How to take part today" in txt
-            assert "This week" in txt and "← today" in txt and "Daily Theme" in txt
+            assert ED.DAILY_THEMES[i]["name"] in txt and "/season view" in txt
+            # the list of all seven themes was dropped on purpose (a4922af): only today's is named
+            assert "This week" not in txt
+            assert not [d["name"] for k, d in ED.DAILY_THEMES.items() if k != i and d["name"] in txt], i
             assert _text_len(comps) <= 4000
     finally:
         app.current_theme = real
