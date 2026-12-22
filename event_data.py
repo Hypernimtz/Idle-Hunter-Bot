@@ -622,7 +622,7 @@ RAMPAGE = {
     "boss_dmg": (7, 14), "summon_at": (0.75, 0.50, 0.25), "summon_per_wave": 4,
     "min_engagements_reward": 3, "reward_crate": "Uncommon Crate",
     "first_kill_title": "Colossus Breaker", "badge": "event_rampage",
-    "keepsake": "husk_horn", "keepsake_at": 25,
+    "keepsake": "husk_horn",                          # for the third win, see app._sat_claim
 }
 
 # ════════════════════════════════════════════════════════════════
