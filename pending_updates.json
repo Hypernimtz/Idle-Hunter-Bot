@@ -328,5 +328,15 @@
     "key": "2026-12-22-crate-levels",
     "title": "Crates are worth what they were when you got them",
     "message": "Crate money still grows with your level, but each crate now remembers the level you **earned** it at, so saving them up no longer pays extra. Crates you already hold count at your current level. A crate bought on the market keeps the seller's level, and never pays more than your own."
+  },
+  {
+    "key": "2026-12-22-lottery-save-fix",
+    "title": "Safer lottery draws",
+    "message": "Fixed a rare problem that could interrupt a lottery draw or bring back old tickets after a restart."
+  },
+  {
+    "key": "2026-12-22-clearer-start",
+    "title": "Clearer screens, fewer words",
+    "message": "• **/events** now opens with **today's theme**: what it is, what you get, and one button to join in. The daily message says the same thing, much shorter.\n• **Crates** have an **Open Crate** button wherever you find them: after a hunt, in your inventory and in Craft.\n• The game tells you when a level-up opens a **new region**.\n• The shop says which tools **need ammo** before you buy. Out of ammo and money? One tap switches you to a tool that needs none.\n• **Beginner Track** buttons take you straight to the next step."
   }
 ]

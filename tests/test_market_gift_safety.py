@@ -105,9 +105,76 @@ def test_a_real_sale_moves_the_crate_level_with_the_crate():
         ok, lid = await app.market_create_listing(S, "rare", 2, 100)
         assert ok and (await app.market_buy(B, lid, 1))[0]
         assert app.take_crate_levels(B, "Rare Crate", 1) == [10]
-        app.stamp_crates(S)                                     # one still listed, one in the bag
-        assert sum(s["crate_lv"]["Rare Crate"].values()) == 2
+        app.stamp_crates(S)                                     # one in the bag; the listing keeps its own
+        assert s["crate_lv"]["Rare Crate"] == {"10": 1} and app._market[lid]["lv"] == {"10": 1}
+        assert (await backend.market_load())[lid]["lv"] == {"10": 1}
     run(body())
+
+
+def test_a_crate_listing_shows_and_keeps_the_levels_it_was_made_with():
+    s, b = _setup()
+    s["crate_inv"], s["crate_lv"], s["level"] = {"Rare Crate": 3}, {"Rare Crate": {"10": 1, "40": 1}}, 90
+
+    async def body():
+        await tr._ensure_db()
+        ok, lid = await app.market_create_listing(S, "rare", 2, 100)
+        assert ok and app._market[lid]["lv"] == {"10": 1, "40": 1} and s["crate_lv"] == {"Rare Crate": {"90": 1}}
+        s["crate_inv"]["Rare Crate"] += 5                       # what the seller earns or opens later changes nothing
+        assert app.take_crate_levels(S, "Rare Crate", 1) == [90]
+        s["crate_inv"]["Rare Crate"] -= 1
+        for panel in (app.build_market_components(B), app.build_market_buy_components(B, lid), app.build_market_mine_components(S)):
+            assert "arned at level 10–40" in str(panel), panel
+        assert (await app.market_buy(B, lid, 1))[0] and b["crate_lv"]["Rare Crate"] == {"10": 1}
+        assert "Earned at level 40" in str(app.build_market_buy_components(B, lid))
+        ok, _ = await app.market_return(lid, requester=S)
+        assert ok and s["crate_lv"]["Rare Crate"]["40"] == 1 and s["crate_inv"]["Rare Crate"] == 6
+    run(body())
+
+
+def test_the_highest_price_is_ten_times_what_an_item_is_worth():
+    s, b = _setup()
+    trophy = "Matted Fur Tuft"
+    s.update(level=10, crate_inv={"Common Crate": 2}, items={"Signal Flare": 2}, myth_items={trophy: 2})
+    b["money"] = 10**12
+
+    async def body():
+        await tr._ensure_db()
+        for name, worth in (("Common Crate", gd.crate_average_money("Common Crate", 10)),
+                            (trophy, gd.MYTHIC_CREATURES["Bigfoot"]["value"]), ("Signal Flare", 3 * gd.crate_value_scale(10))):
+            kind = app._market_canon(name)[1]
+            ok, msg = await app.market_create_listing(S, name, 1, 49_000_000_000)          # the alt trick
+            assert not ok and f"{10 * worth:,}" in msg and not app._market, msg
+            assert app._market_inv(S, kind)[name] == 2                                     # nothing was taken
+            ok, lid = await app.market_create_listing(S, name, 1, 10 * worth)
+            assert ok and (await app.market_buy(B, lid, 1))[0], name
+        # a listing from before the limit: hidden, not buyable, and it can still be taken back
+        app._market["old"] = {"id": "old", "seller": S, "kind": "trophy", "item": trophy, "qty": 1, "price": 10**10,
+                              "created_ts": time.time(), "expires_ts": time.time() + 999}
+        ok, msg = await app.market_buy(B, "old", 1)
+        assert not ok and "highest price" in msg and not app._market_live()
+        assert "highest price" in str(app.build_market_mine_components(S))
+        assert "can't be bought" in str(app.build_market_buy_components(B, "old"))
+        have = s["myth_items"][trophy]
+        assert (await app.market_return("old", requester=S))[0] and s["myth_items"][trophy] == have + 1
+    run(body())
+
+
+def test_a_refused_price_leaves_the_crate_levels_alone():
+    s, b = _setup()
+    s["crate_inv"], s["crate_lv"], s["level"] = {"Rare Crate": 2}, {"Rare Crate": {"10": 1, "90": 1}}, 90
+    run(tr._ensure_db())
+    ok, msg = run(app.market_create_listing(S, "rare", 2, 10**9))
+    assert not ok and "earned at level 10–90" in msg and s["crate_lv"] == {"Rare Crate": {"10": 1, "90": 1}}
+
+
+def test_a_listing_from_before_levels_were_kept_gets_them_from_the_seller():
+    s, b = _setup()
+    s["crate_inv"], s["crate_lv"], s["level"] = {"Rare Crate": 1}, {"Rare Crate": {"10": 2, "90": 1}}, 90
+    app._market["old"] = {"id": "old", "seller": S, "kind": "crate", "item": "Rare Crate", "qty": 2, "price": 5,
+                          "created_ts": time.time(), "expires_ts": time.time() + 999}
+    assert app.listing_level_text(app._market["old"]) == "earned at level 10"
+    app.stamp_crates(S)
+    assert app._market["old"]["lv"] == {"10": 2} and s["crate_lv"] == {"Rare Crate": {"90": 1}}
 
 
 def _gift(sender, receiver, fmt, amount):

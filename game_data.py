@@ -2599,7 +2599,7 @@ TRIBE_EXPEDITIONS = {
             "cliffs":  {"label": "The Cliff Path", "emoji": EMOJI["person_climbing"],
                         "desc": "Exposed and slow, but you see everything coming.",
                         "goal_mult": 1.15, "xp": 1100, "crate": "Rare Crate",
-                        "badge": "recruiter"},
+                        "title": "Cliffwalker"},
         },
     },
     "great_migration": {
@@ -3173,7 +3173,7 @@ def trophy_duration_hours(trophy: str) -> int:
 MARKET_TAX            = 0.05             # of every sale, burned (removed from the economy)
 MARKET_MAX_LISTINGS   = 10               # active listings per seller
 MARKET_LISTING_HOURS  = 72               # unsold listings return to the seller after this
-MARKET_MAX_PRICE      = 100_000_000_000  # per item
+MARKET_PRICE_CAP_X    = 10               # highest price each = this × the item's fair value (app.market_price_cap)
 MARKET_MIN_LEVEL      = 10               # to sell — keeps fresh alt accounts from funnelling loot
 MARKET_MIN_AGE_DAYS   = 3
 
@@ -3737,6 +3737,13 @@ def lodge_name(level: int) -> str:
 def level_up_cash(level_before: int, level_after: int) -> int:
     """◈ paid for going from ``level_before`` to ``level_after``."""
     return sum(LEVEL_UP_CASH_X * crate_value_scale(lvl) for lvl in range(level_before + 1, level_after + 1))
+
+
+def crate_average_money(crate_name: str, level: int) -> int:
+    """Average ◈ one of these crates pays when it was earned at ``level``."""
+    pool = CRATE_REWARDS.get(crate_name, [])
+    money = sum(w * (d["min_x"] + d["max_x"]) / 2 for w, kind, d in pool if kind == "money" and "min_x" in d)
+    return int(money / max(1, sum(w for w, *_ in pool)) * crate_value_scale(level))
 
 
 def open_crate(crate_name: str, value_scale: int = 1) -> dict:
@@ -5879,51 +5886,50 @@ ONBOARDING_TOOL         = "Slingshot"           # the 500-coin first upgrade
 HUNTERS_PATH_STEPS = [
     {"key": "buy_tool",         "label": "Buy your first real tool",
      "emoji": "equipment", "panel": "shop_tools",
-     "hint": "Open the Shop → Tools tab and buy the Slingshot — it equips automatically.",
+     "hint": "Buy the **Slingshot** — it equips itself.",
      "reward": {"gems": 10}},
     {"key": "hunt_with_tool",   "label": "Hunt with your new tool",
-     "emoji": "bow", "panel": "menu",
-     "hint": "Press **Hunt** now that you're properly equipped. You'll also get a Smoke Bomb "
-             "and a Bandage — try `/use` on them anytime.",
+     "emoji": "bow", "panel": "hunt",
+     "hint": "Press **Hunt** and see what it catches.",
      "reward": {"money": 250, "item": "Smoke Bomb", "heal_item": "Bandage"}},
     {"key": "claim_daily",      "label": "Claim your daily reward",
      "emoji": "gift", "panel": "daily",
-     "hint": "Open `/daily` and claim it — free money and XP, once a day.",
+     "hint": "Free money or gems, once a day.",
      "reward": {"gems": 5}},
     {"key": "complete_quest",   "label": "Complete a quest",
      "emoji": "quests", "panel": "quests",
-     "hint": "Open `/quests` and claim one you've already finished.",
+     "hint": "Finish any one of your quests, then press **Claim**.",
      "reward": {"money": 750}},
     {"key": "discover_5",       "label": "Discover 5 species",
-     "emoji": "book", "panel": "guide",
-     "hint": "Keep hunting — check `/guide` to see how many you've found.",
+     "emoji": "book", "panel": "hunt",
+     "hint": "Keep hunting — every new animal counts.",
      "reward": {"crate": "Common Crate"}},
     {"key": "open_crate",       "label": "Open your first crate",
-     "emoji": "crate_sample", "panel": "craft",
-     "hint": "Open `/craft` and use a crate you've picked up from hunting.",
+     "emoji": "crate_sample", "panel": "hunt",
+     "hint": "Keep hunting — animals sometimes drop a crate.",
      "reward": {"gems": 10}},
     {"key": "travel",           "label": "Travel to a new region",
      "emoji": "world_map", "panel": "world",
-     "hint": "Open `/world` and travel somewhere new.",
+     "hint": "Pick a new region on the map. The trip takes a few minutes.",
      "reward": {"money": 1000}},
     {"key": "catch_new_region", "label": "Catch something new there",
-     "emoji": "animal_fallback", "panel": "menu",
+     "emoji": "animal_fallback", "panel": "hunt",
      "hint": "Hunt in your new region — its animals aren't found in the Village.",
      "reward": {"crate": "Uncommon Crate"}},
     {"key": "start_camp",       "label": "Station a Hunting Camp",
      "emoji": "idle_camp", "panel": "idle",
-     "hint": "Open `/idle` and station a hunter — they catch while you're away.",
+     "hint": "Station a hunter — they catch animals while you're away.",
      "reward": {"gems": 10}},
     {"key": "check_camp",       "label": "Check in on your camp",
      "emoji": "stats", "panel": "idle",
-     "hint": "Open `/idle` again and collect what your camp caught.",
+     "hint": "Come back in a while and collect what your camp caught.",
      "reward": {"money": 1000}},
     {"key": "first_rare",       "label": "Land a Rare or Epic catch",
-     "emoji": "sparkles", "panel": "menu",
+     "emoji": "sparkles", "panel": "hunt",
      "hint": "Keep hunting — a rarer catch pays out a lot more.",
      "reward": {"gems": 15}},
     {"key": "myth_lead",        "label": "Find your first Mythical lead",
-     "emoji": "skull", "panel": "menu",
+     "emoji": "skull", "panel": "hunt",
      "hint": "Keep hunting — cryptid sightings start showing up from here.",
      "reward": {"gems": 20}},
 ]

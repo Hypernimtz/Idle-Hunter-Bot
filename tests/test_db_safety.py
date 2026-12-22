@@ -123,6 +123,32 @@ def test_lottery_winner_is_paid_once_even_if_the_payout_is_retried():
     assert app.data[U]["money"] == 5_000 and app.data[U]["stats"]["lottery_wins"] == 1
 
 
+def test_direct_and_background_file_saves_take_turns_and_the_newest_wins():
+    path = os.path.join(tempfile.mkdtemp(), "lottery_test.json")
+    real, slow = app.os.fsync, []
+
+    def drag(fd):                                       # the first write (the background one) is caught half way
+        if not slow:
+            slow.append(1)
+            app.time.sleep(0.2)
+        real(fd)
+
+    async def body():
+        app._write_json_bg(path, {"n": 1})
+        await asyncio.sleep(0.05)
+        app._write_text(path, '{"n": 2}')               # same temp file: used to fail with PermissionError on Windows
+        assert open(path).read() == '{"n": 2}'          # on disk before the caller goes on
+        app._write_json_bg(path, {"n": 3})              # content taken now...
+        app._write_text(path, '{"n": 4}')               # ...but a newer direct save lands first
+        await asyncio.sleep(0.4)
+        assert open(path).read() == '{"n": 4}'
+    app.os.fsync = drag
+    try:
+        run(body())
+    finally:
+        app.os.fsync = real
+
+
 def test_a_lottery_payout_that_fails_stays_pending_for_the_next_tick():
     tt._reset()
     tt._mk_user(U, money=0)

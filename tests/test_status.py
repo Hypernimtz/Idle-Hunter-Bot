@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 for _s in (sys.stdout, sys.stderr):
@@ -187,6 +188,32 @@ def test_website_notices_are_off_by_default_and_never_send():
     finally:
         app.STATUS_NOTIFY_WEBSITE = True
     assert os.getenv("STATUS_NOTIFY_WEBSITE") is None and app.STATUS_NOTIFY_WEBSITE in (True, False)
+
+
+def test_an_old_backup_upload_is_reported_at_most_once_a_day():
+    _reset()
+    old, folder = os.environ.get("DEPLOY_DATA"), tempfile.mkdtemp()
+    os.environ["DEPLOY_DATA"] = folder
+    now = time.time()
+
+    def look(at):
+        app._conn["backup_checked"] = 0                                              # (a restart forgets it too)
+        return run(app.status_watch_once(at))
+    try:
+        assert look(now) == []                                                       # no backup job here: silent
+        with open(os.path.join(folder, "last_upload"), "w") as f:
+            f.write(datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds"))
+        assert look(now + 35 * 3600) == [] and not SENT
+        assert look(now + 37 * 3600) == ["backup"] and "No fresh backup" in _text()
+        assert look(now + 38 * 3600) == [] and len(SENT) == 1
+        assert look(now + 62 * 3600) == ["backup"] and len(SENT) == 2                # still broken a day later
+        with open(os.path.join(folder, "last_upload"), "w") as f:
+            f.write("not a date")
+        assert look(now + 100 * 3600) == []
+    finally:
+        os.environ.pop("DEPLOY_DATA")
+        if old is not None:
+            os.environ["DEPLOY_DATA"] = old
 
 
 def test_shutdown_notice_and_the_off_switch():

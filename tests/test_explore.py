@@ -1390,6 +1390,32 @@ def test_new_expedition_asks_before_throwing_away_an_unfinished_one():
         assert app.explore_new(U)["kind"] == "new"
 
 
+def test_an_unfinished_expedition_cant_be_restarted_over_and_over():
+    d = _fresh()
+    with terrain(), still_world(), halloween_event():
+        assert app.explore_new(U)["kind"] == "new"                               # the map you open first can be changed
+        seed = app._ex_state(U)["seed"]
+        for press in (app.explore_new, app.explore_realm):                       # ... then not again right away, either way
+            assert press(U)["kind"] == "cooldown" and app._ex_state(U)["seed"] == seed
+        assert "45s" in app._ex_state(U)["msg"] or "44s" in app._ex_state(U)["msg"]
+        with tr.Harness() as h:
+            run(app._dispatch_component(tr.FakeInteraction(U, f"explore:new:{U}")))
+        assert any("a new expedition can start in" in m for m in h.ephemerals), h.ephemerals
+        # nearly dead and out of ammo: walking, waiting, buying ammo and Quick Hunt are all still there
+        d["tool"], d["ammo_inv"], d["equipped_ammo"] = "Longbow", {}, None
+        d["owned_tools"] = ["Bare Hands", "Longbow"]
+        d["health"]["hp"] = 1
+        assert app.explore_move(U, "wait")["kind"] == "moved"
+        blob = json.dumps(app.build_explore_components(U))
+        for sub in ("ammo_buy", "quick", "wait"):
+            assert f"explore:{sub}:{U}" in blob, sub
+        st = app._ex_state(U)
+        st["t0"] = time.time() - 46
+        assert app.explore_new(U)["kind"] == "confirm" and app.explore_new(U)["kind"] == "new"
+        app._ex_state(U)["steps"] = app.EXPLORE_MAX_STEPS                         # a finished one never waits
+        assert app.explore_new(U)["kind"] == "new"
+
+
 def test_heal_and_ammo_shortcuts_show_up_only_when_needed():
     d = _armed("Longbow", 5, healing_inv={"Bandage": 2})
     with terrain(), still_world():
@@ -1449,6 +1475,31 @@ def test_a_needs_ammo_notice_carries_equip_and_buy_buttons():
         assert d["equipped_ammo"] == "Wooden Arrow"                              # somebody else's button does nothing
 
 
+def test_the_ammo_notice_always_offers_a_free_way_out():
+    d = _armed("Longbow", 1)
+    d["owned_tools"], d["money"], d["ammo_inv"], d["equipped_ammo"] = ["Bare Hands", "Slingshot", "Longbow"], 0, {}, None
+    sent = []
+
+    async def fake(interaction, comps, ephemeral=False):
+        sent.append(json.dumps(comps, ensure_ascii=False))
+    real = app.send_v2_followup
+    app.send_v2_followup = fake
+    try:
+        run(app.send_ammo_help(object(), U, app.no_ammo_text(app.run_hunt(U))))
+    finally:
+        app.send_v2_followup = real
+    assert "Longbow" in sent[0] and "Use Slingshot" in sent[0] and f"qammo:swap:{U}" in sent[0]
+    with tr.Harness() as h:
+        run(app._dispatch_component(tr.FakeInteraction(U, f"qammo:swap:{U}")))
+        assert d["tool"] == "Slingshot" and any("no ammo needed" in m for m in h.ephemerals)
+        run(app._dispatch_component(tr.FakeInteraction(U, f"qammo:buy:{U}")))
+        assert any("doesn't need ammo" in m for m in h.ephemerals)
+        d["tool"], d["fight"] = "Longbow", {"kind": "animal", "animal": COMMON, "eid": "x", "mhp": 5, "mhp_max": 5}
+        run(app._dispatch_component(tr.FakeInteraction(U, f"qammo:swap:{U}")))
+        assert d["tool"] == "Longbow"                                               # not a free swap mid-fight
+    d["fight"] = None
+
+
 def test_quick_hunt_and_explore_mode_switch_from_the_panels_without_settings():
     d = _fresh(level=300)
     d["hunt_cd"] = 0
@@ -1477,9 +1528,30 @@ def test_the_panel_shows_one_next_goal():
     assert "region" in app.next_goal_line(U) or "Next upgrade" in app.next_goal_line(U)
     d["money"] = int(gd.TOOLS["Slingshot"]["price"] * 0.8)
     assert "Next upgrade: **Slingshot** — 80% saved" in app.next_goal_line(U)
+    d["money"] = gd.TOOLS["Slingshot"]["price"]
+    assert "You can afford **Slingshot**" in app.next_goal_line(U)
+    d["money"], d["explore_mode"] = 0, False
+    assert "caught in Explore" not in app.next_goal_line(U)                         # Explore's own counter stays in Explore
     d["quests"] = [{"id": "q", "completed": True, "claimed": False}]
     assert "Quest complete" in app.next_goal_line(U)
     assert app.next_goal_line(U).count("\n") == 0 and "Quest complete" in json.dumps(app.build_explore_components(U), ensure_ascii=False)
+
+
+def test_both_goal_lines_suggest_the_same_real_upgrade():
+    """A skipped tier is not an upgrade, an old weapon in your hands doesn't change the goal, and nobody is sent after the Nuke."""
+    skipped = ["Bare Hands", "Slingshot", "Crossbow"]
+    for held in ("Crossbow", "Slingshot"):
+        d = _fresh(tool=held, owned_tools=list(skipped))
+        d["quests"], d["weekly_quests"] = [], []
+        d["money"] = int(gd.TOOLS["Musket"]["price"] * 0.8)
+        assert "Buy **Musket**" in app.three_goals_lines(U)[0], app.three_goals_lines(U)[0]
+        assert "Next upgrade: **Musket**" in app.next_goal_line(U)
+    d = _fresh(tool="Cosmic RPG", owned_tools=[t for t in gd.TOOLS if t != "Nuke Launcher"], gems=20_000)
+    d["quests"], d["weekly_quests"] = [], []
+    assert "Nuke" not in "".join(app.three_goals_lines(U)) + app.next_goal_line(U)
+    assert not any("Buy" in ln for ln in app.three_goals_lines(U))
+    d = _fresh(tool="Bare Hands", owned_tools=["Bare Hands"])
+    assert "Buy **Slingshot**" in app.three_goals_lines(U)[0]
 
 
 def test_claim_all_pays_every_finished_quest_at_once():
@@ -1906,8 +1978,10 @@ def test_you_enter_halloween_land_keep_your_home_animals_and_are_sent_home_when_
         assert "Halloween Land" in json.dumps(app.build_explore_components(U), ensure_ascii=False)
         assert "Leave Halloween Land" in json.dumps(app.build_explore_components(U), ensure_ascii=False)
         st["steps"] = 6
+        st["t0"] = 0
         assert app.explore_realm(U)["kind"] == "confirm"                          # leaving mid-expedition asks first
         assert app.explore_realm(U)["kind"] == "new" and app._ex_state(U)["biome"] == "forest" and d["explore_realm"] == ""
+        app._ex_state(U)["t0"] = 0
         app.explore_realm(U)
         assert app._ex_state(U)["biome"] == H
     st = app._ex_state(U)                                                         # the event ended
@@ -2289,13 +2363,21 @@ def test_weather_follows_the_region_and_the_world_condition():
         real = app.active_world_condition
         app.active_world_condition = lambda b: {"key": "heavy_rain"} if b == "forest" else None
         try:
-            assert app.weather_key("forest") == "rain"
+            assert app.weather_key("forest") == "rain" and "over the Forest" in app.weather_line("forest")
             assert app.weather_key("halloween_land", home="forest") == "rain"               # a realm shares its home region's sky
         finally:
             app.active_world_condition = real
         assert set(app.EXPLORE_AMBIENT_WEATHER) >= set(gd.BIOME_TOOL_TIER)
         assert all(k in app.EXPLORE_WEATHER for t in app.EXPLORE_AMBIENT_WEATHER.values() for k, _ in t)
-        assert app.weather_line("forest") in ("",) or "over the Forest" in app.weather_line("forest")
+        # without a world condition the sky only matters in Explore, so the classic hunt panel leaves it out
+        app.active_world_condition = lambda b: None
+        try:
+            for k in app.EXPLORE_WEATHER:
+                app._ex_weather_force = k
+                assert app.weather_line("forest") == "", k
+        finally:
+            app._ex_weather_force = None
+            app.active_world_condition = real
     finally:
         app._ex_weather_force = "clear"
 
@@ -2389,10 +2471,10 @@ def test_a_sighting_shows_its_bounty_on_every_message_and_pays_it_once():
         app._active_sighting = None
 
 
-def test_a_new_day_brings_one_private_daily_theme_card_that_introduces_the_chronicle():
+def test_a_new_day_brings_one_private_daily_theme_card():
     d = _fresh(level=300)
     d.pop("theme_notice_day", None)
-    d.pop("chronicle_intro_seen", None)
+    d["level"], d["stats"]["lifetime_hunts"] = 1, 0
     sent = []
 
     async def fake(interaction, comps, ephemeral=False):
@@ -2407,16 +2489,20 @@ def test_a_new_day_brings_one_private_daily_theme_card_that_introduces_the_chron
     app.send_v2_followup = fake
     try:
         run(app.maybe_notify_daily_theme(It(), U))
+        assert not sent and "theme_notice_day" not in d                             # not in a newcomer's very first hunts
+        d["stats"]["lifetime_hunts"] = app.THEME_NOTICE_MIN_HUNTS
+        run(app.maybe_notify_daily_theme(It(), U))
         assert len(sent) == 1 and sent[0][1] is True
         blob = json.dumps(sent[0][0], ensure_ascii=False)
         t = app.current_theme()
-        assert "Daily Theme started" in blob and t["name"] in blob and f"ev3:theme:{U}" in blob
-        assert "Chronicle" in blob and "storybook" in blob and f"ev3:chron:open:{U}" in blob      # first card explains the Chronicle
+        assert "Today's Daily Theme" in blob and t["name"] in blob and "/events" in blob
+        assert "Chronicle" not in blob                                              # one thing at a time
+        assert sent[0][0][0]["components"][0] == app._theme_block(U)[0]             # exactly what tops /events
         run(app.maybe_notify_daily_theme(It(), U))
         assert len(sent) == 1                                                       # once a day
         d["theme_notice_day"] = "2000-01-01"
         run(app.maybe_notify_daily_theme(It(), U))
-        assert len(sent) == 2 and "storybook" not in json.dumps(sent[1][0], ensure_ascii=False)   # the intro is only once
+        assert len(sent) == 2
     finally:
         app.send_v2_followup = real
 
@@ -2592,6 +2678,41 @@ def test_claiming_pays_every_unlocked_level_once():
     with season_live(False):
         st["claimed"] = []
         assert app.season_claim(U) == []                                         # (after the grace period it is closed)
+
+
+def test_season_rewards_pay_by_the_level_they_were_reached_at():
+    d = _sx(money=0)
+    d["level"] = 10
+    d["crate_inv"], d["crate_lv"] = {}, {}
+    task = lambda n: {"id": "t", "desc": "x", "stat": "s", "target": 1, "progress": 1, "xp": n, "done": True, "claimed": False}
+
+    def level_to(n):
+        d["level"], d["xp"] = n - 1, app.xp_for_level(n - 1)
+        app.apply_level_ups(U)
+        d["money"] = 0
+    with season_live():
+        st = app.season_state(U)
+        st["xp"] = 250 * 3                                                       # reached before levels were recorded
+        level_to(11)                                                            # ... counts as the level held now (10)
+        app._season_award(U, st, task(250 * 2))                                 # season levels 4 and 5, at level 11
+        assert st["lv"] == {"1": 10, "2": 10, "3": 10, "4": 11, "5": 11}
+        level_to(900)
+        app._season_award(U, st, task(250 * 5))                                 # season levels 6-10, at level 900
+        rewards = {r["level"]: r["parts"] for r in gd.SEASON_REWARDS[:10]}
+        cash = sum(int(gd.crate_value_scale(10 if n < 4 else 11 if n < 6 else 900) * p[1])
+                   for n, ps in rewards.items() for p in ps if p[0] == "cash")
+        first = next(r for r in gd.SEASON_REWARDS if r["parts"][0][0] == "cash" and r["level"] < 4)
+        assert f"{int(gd.crate_value_scale(10) * first['parts'][0][1]):,}" in app.season_reward_text(first, U)   # shown = paid
+        app.season_claim(U)
+        crates = sum(p[2] for ps in rewards.values() for p in ps if p[0] == "crate")
+        assert d["money"] == cash and sum(n for lv in d["crate_lv"].values() for n in lv.values()) == crates
+        early = sum(p[2] for n, ps in rewards.items() for p in ps if p[0] == "crate" and n < 6)
+        assert sum(n for lv in d["crate_lv"].values() for k, n in lv.items() if int(k) < 900) == early
+        # after a prestige nothing pays more than a reward reached today would
+        st["xp"] += 250
+        app._season_stamp(U)
+        d["level"] = 1
+        assert app.season_pay_level(U, 11) == 1
 
 
 def test_the_pass_is_drawn_page_by_page_with_or_without_a_background():
@@ -2976,6 +3097,118 @@ def test_a_quick_hunt_fight_win_pays_as_before_counts_for_quests_and_rolls_no_ma
     assert not out["explore"] and not out["shard_drops"] and not out["crate_drops"] and q["progress"] == 1
     assert not d.get("explore_record")
     assert "Back to the map" not in json.dumps(app.build_animal_fight_outcome_components(U, out), ensure_ascii=False)
+
+
+def test_a_fight_win_saves_a_plain_value_as_the_personal_best():
+    animal = gd.BIOME_ANIMALS["village"][0]
+    base = gd.ANIMAL_DATA[animal]["value"]
+    for explore in (False, True):
+        d = _fresh(level=1000, tool="Longbow", owned_tools=["Bare Hands", "Longbow"])
+        d["record"], d["boosts"]["sell"] = {}, 100
+        d["fight"] = {"kind": "animal", "animal": animal, "biome": "village", "eid": "e3", "mhp": 1, "mhp_max": 1, "turn": 1,
+                      "guard": False, "log": [], "explore": explore, "explore_hits": 1}
+        out = app._animal_fight_win(U, animal, "village")
+        e = d["record"][animal]
+        plain = int(base * (1 + app.get_total_boosts(U)["sell"] / 100))
+        assert e["best"] == plain < out["sell_value"], (explore, e, plain)
+        assert e["total_earned"] == out["sell_value"]                              # what it earned you is still the real payout
+
+
+def test_only_impossible_personal_bests_are_lowered_and_only_once():
+    animal, other, third = gd.BIOME_ANIMALS["village"][:3]
+    v = lambda a: gd.ANIMAL_DATA[a]["value"]
+    d = _fresh(tool="Longbow", owned_tools=["Bare Hands", "Longbow"], joined_date="2026-12-01")
+    d["boosts"]["sell"] = 50
+    legit = int(v(other) * 3 * (1 + (50 + gd.MAX_TRIBE_BOOST + gd.MAX_TEMP_BOOST) / 100))   # a Perfect Catch at every limit
+    d["record"] = {animal: {"count": 4, "total_earned": 9, "tools": {"Longbow": 4}, "best": v(animal) * 200},
+                   other: {"count": 4, "total_earned": 9, "tools": {"Longbow": 4}, "best": legit},
+                   third: {"count": 1, "total_earned": 9, "tools": {}, "best": 5}}
+    d.pop("_best_checked", None)
+    app.init_user(U)
+    r = d["record"]
+    assert r[animal]["best"] == int(v(animal) * (1 + app.get_total_boosts(U)["sell"] / 100)) and r[animal]["count"] == 4
+    assert r[other]["best"] == legit and r[third]["best"] == 5
+    r[animal]["best"] = v(animal) * 200
+    app.init_user(U)
+    assert r[animal]["best"] == v(animal) * 200                                    # checked once, never again
+    d["owned_tools"].append("Nuke Launcher")                                       # its shells sell for +1000%: 28x can be real
+    r[animal]["best"] = v(animal) * 28
+    assert app._repair_record_bests(U) == 0
+
+
+def _fire_and_read(d, side):
+    """Press Fire on the map with one sure catch whose side effects are `side`; returns the card that was shown."""
+    st = app._ex_state(U)
+    st["animals"], shown = [], []
+    _calm(st, dx=1)
+    real = app.explore_show, app._ex_hit_chance, app.track_activity, app.animal_encounter_chance
+    app._ex_hit_chance = lambda *a, **k: 1.0
+    app.animal_encounter_chance = lambda *a, **k: 0.0
+
+    async def show(interaction, uid, **k):
+        shown.append(app.build_explore_components(uid))
+
+    async def activity(uid, source, *, result=None, **k):
+        result.update(side)
+    app.explore_show, app.track_activity = show, activity
+    try:
+        with terrain(), tr.Harness():
+            run(app._dispatch_component(tr.FakeInteraction(U, f"explore:fire:{U}")))
+    finally:
+        app.explore_show, app._ex_hit_chance, app.track_activity, app.animal_encounter_chance = real
+    assert d["record"], "the shot should have landed"
+    return shown[-1]
+
+
+def test_the_map_card_shows_event_finds_the_party_and_beginner_steps():
+    d = _fresh()
+    d["record"] = {}
+    d["hunters_path"] = {"completed": False, "rewarded": []}
+    steps = gd.HUNTERS_PATH_STEPS
+    side = {"event_lines": ["☄️ **You find a Star Fragment** half-buried in a fresh crater!",
+                            "📖 **New chapter — First Light**\n-# The long text"], "party_line": "**Pair** (2 tribemates hunting here)",
+            "hunters_path_result": {"newly_done": [(steps[4], "Common Crate")], "all_done": False}}
+    card = _fire_and_read(d, side)
+    blob = json.dumps(card, ensure_ascii=False)
+    assert "The long text" not in blob                                              # the title is enough on the map
+    quick = {"biome": "village", "biome_name": "Village", "tool": "Bare Hands", "catches": [], "xp": 0, "xp_needed": 10, **side}
+    assert "First Light** The long text" in json.dumps(app.build_hunt_components(U, quick), ensure_ascii=False)
+    for want in ("You caught", "You find a Star Fragment", "First Light", "2 tribemates hunting here", steps[4]["label"], "Common Crate"):
+        assert want in blob, want
+    many = {"event_lines": [f"find {i}" for i in range(9)], "party_line": "", "hunters_path_result": {"newly_done": [], "all_done": True}}
+    d["hunt_cd"], d["record"] = 0, {}
+    card = _fire_and_read(d, many)
+    blob = json.dumps(card, ensure_ascii=False)
+    assert "find 2" in blob and "find 3" not in blob and "6 more" in blob and "Beginner Track complete" in blob
+
+    def texts(cs):
+        return sum(len(c.get("content", "")) + texts(c.get("components", [])) for c in cs)
+
+    def count(cs):
+        return sum(1 + count(c.get("components", [])) for c in cs)
+    assert texts(card) < 4000 and count(card) <= 40
+
+
+def test_a_quick_hunt_that_becomes_a_fight_still_tells_you_what_it_found():
+    d = _fresh()
+    d["explore_mode"] = False
+    real = app.run_hunt, app.track_activity
+
+    def hunt(uid, **k):
+        app.start_animal_encounter(uid, "Coyote", "village")
+        d["fight"] = d["fight"] or {"kind": "animal", "animal": COMMON, "biome": "village", "eid": "e", "mhp": 9, "mhp_max": 9,
+                                    "turn": 1, "guard": False, "log": []}
+        return {"ok": True, "biome": "village", "catches": [], "hunters_path_result": None}
+
+    async def activity(uid, source, *, result=None, **k):
+        result["event_lines"] = ["☄️ **You find a Star Fragment**"]
+    app.run_hunt, app.track_activity = hunt, activity
+    try:
+        with tr.Harness() as h:
+            run(app._dispatch_component(tr.FakeInteraction(U, f"hunt:again:{U}")))
+            assert any("Star Fragment" in m for m in h.ephemerals), h.ephemerals
+    finally:
+        app.run_hunt, app.track_activity = real
 
 
 def test_an_explore_catch_rolls_materials_several_times_and_names_every_drop():

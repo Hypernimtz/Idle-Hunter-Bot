@@ -1026,7 +1026,7 @@ def test_market_rules():
     run(body())
 
 
-def test_reset_wipes_listed_crates_but_not_trophies():
+def test_reset_wipes_listed_crates_and_hands_trophies_back():
     _market_reset()
     s, t = "2241", _a_trophy()
     _seller(s, crate_inv={"Mythic Crate": 1}, myth_items={t: 1})
@@ -1038,8 +1038,8 @@ def test_reset_wipes_listed_crates_but_not_trophies():
         async with app.user_transaction(s):
             app.apply_account_reset(s, prestige=True)
         await asyncio.sleep(0)
-        kinds = sorted(l["kind"] for l in app._market.values())
-        assert kinds == ["trophy"], kinds
+        assert not app._market, app._market              # a listing that outlived the reset could be sold afterwards
+        assert app.data[s]["myth_items"][t] == 1 and not app.data[s]["crate_inv"]
     run(body())
 
 
