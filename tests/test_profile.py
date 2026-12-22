@@ -293,6 +293,131 @@ def test_written_commands_become_clickable_mentions():
         app.COMMAND_ID.update(saved)
 
 
+def _fits(comps):
+    """Discord refuses a message over 4,000 characters of text or 40 components."""
+    everything = list(_walk(comps))
+    chars = sum(len(c.get("content", "")) for c in everything)
+    n = len(everything) + sum(1 for c in everything if c.get("accessory"))
+    assert chars <= 4000 and n <= 40, (chars, n)
+    for c in everything:
+        assert len(c.get("options", [])) <= 25
+    return json.dumps(comps, ensure_ascii=False)
+
+
+def _full_record():
+    return {a: {"count": 1000 + i, "total_earned": 10**9, "tools": {"Slingshot": 1}, "best": 10**6}
+            for i, a in enumerate(app.ANIMAL_DATA)}
+
+
+def test_all_trophies_fits_and_every_trophy_is_on_a_page():
+    d = _fresh()
+    every = list(app.TROPHY_EFFECTS)
+    for have in ([], every[-3:], every):
+        d["myth_items"] = {t: 1 for t in have}
+        pages = [_fits(app.build_trophy_all_components("1", p)) for p in range(-(-len(every) // app._TROPHIES_PER_PAGE))]
+        assert all(sum(f"**{t}**" in p for p in pages) == 1 for t in every)
+        assert all(f"**{t}**" in pages[0] for t in have[:3])                       # what you own comes first
+    with tr.Harness() as h:
+        run(app._dispatch_component(tr.FakeInteraction("1", "collection:trophies_all:1:1")))
+        run(app._dispatch_component(tr.FakeInteraction("1", "collection:trophies_all:1")))        # a button from before the update
+        assert "2/5" in json.dumps(h.panels[0]) and "1/5" in json.dumps(h.panels[1])
+
+
+def test_a_full_collector_can_use_every_trophy():
+    d = _fresh()
+    d["myth_items"] = {t: 2 for t in app.TROPHY_EFFECTS}
+    comps = app.build_trophy_cabinet_components("1")
+    _fits(comps)
+    menus = [c for c in _walk(comps) if c.get("custom_id", "").startswith("collection:use_sel")]
+    assert {o["value"] for m in menus for o in m["options"]} == set(app.TROPHY_EFFECTS)
+    assert len({m["custom_id"] for m in menus}) == len(menus) == 2
+    last = menus[1]["options"][-1]["value"]
+    it = tr.FakeInteraction("1", menus[1]["custom_id"])
+    it.data["values"] = [last]
+    with tr.Harness():
+        run(app._dispatch_component(it))
+    assert last in d["trophy_active"] and d["myth_items"][last] == 1
+
+
+def test_statistics_fits_with_every_species_caught():
+    d = _fresh()
+    d["record"] = _full_record()
+    blob = _fits(app.build_statistics_components("1", "H" * 32))
+    top = max(d["record"], key=lambda a: d["record"][a]["count"])
+    assert top in blob and f"**{len(d['record']) - 5}** more species" in blob and "/record" in blob
+
+
+def test_a_full_gift_mailbox_is_paged_and_only_shown_gifts_are_marked_read():
+    d = _fresh()
+    d["gift_mails"] = [{"sender_name": "S" * 32, "amt_str": "◈ 1,000,000,000,000", "message": f"gift{i} " + "m" * 190, "ts": i, "read": False}
+                       for i in range(20)]
+    blob = _fits(app.build_mail_components("1", "gifts"))
+    assert "Delete All" in blob and "gift4 " in blob and "gift5 " not in blob
+    assert [g["read"] for g in d["gift_mails"]] == [True] * 5 + [False] * 15
+    with tr.Harness() as h:
+        run(app._dispatch_component(tr.FakeInteraction("1", "mail:gifts_page:3:1")))
+        assert "gift19 " in _fits(h.panels[-1]) and d["gift_mails"][19]["read"] and not d["gift_mails"][7]["read"]
+        run(app._dispatch_component(tr.FakeInteraction("1", "mail:gift_toggle:19:1")))
+        assert "gift19 " in _fits(h.panels[-1]) and not d["gift_mails"][19]["read"]            # stays on the same page
+
+
+def test_a_camp_haul_with_every_species_fits_and_counts_them_all():
+    _fresh()
+    per = {a: {"count": 3, "value": 123_456_789, "rare": 1, "xp": 1} for a in app.ANIMAL_DATA}
+    res = {"count": 3 * len(per), "per_animal": per, "level_ups": 2, "total_xp": 10**9, "total_val": 10**12}
+    blob = _fits(app.build_idle_haul_result_components("1", res))
+    assert f"**{len(per) - app._HAUL_SPECIES_SHOWN}** more species" in blob
+
+
+def test_the_longest_update_message_fits():
+    _fresh()
+    saved = list(app.UPDATE)
+    app.UPDATE[:] = [{"title": "T" * 240, "message": "word " * 780, "moderator": "1", "date": 1_700_000_000, "version": "26.12.22.1"},
+                     {"title": "Short", "message": "Hello\n* one", "moderator": "1", "date": 1, "version": "1"}]
+    try:
+        assert "word…" in _fits(app.build_update_components("1", "view", 0))
+        assert "Hello\\n* one\\n" in _fits(app.build_update_components("1", "view", 1))         # a normal one is untouched
+        _fits(app.build_update_components("1"))
+    finally:
+        app.UPDATE[:] = saved
+
+
+def test_dropdown_text_is_plain_and_ends_on_a_word():
+    d = _fresh(owned_tools=[t for t in app.TOOLS])
+    d["gift_mails"] = [{"sender_name": "x", "amt_str": "1", "message": "", "ts": 1, "read": False}]
+    d["gift_mail_notice_seen"] = ""
+    opts = [o for c in _walk(app.build_menu_components("1", "H")) for o in c.get("options", [])]
+    assert not any("<" in o["label"] for o in opts) and any(o["label"] == "Mail 🔴" for o in opts)
+    roles = {app.tool_role_info(t)["blurb"] for t in app.TOOLS}
+    for row in (app._gear_select_row("1", "track", "x"), app.build_equip_components("1")[0]):
+        for o in (o for c in _walk([row]) for o in c.get("options", []) if o["value"] in app.TOOLS):
+            text, full = o["description"], app.tool_role_info(o["value"])["blurb"]
+            assert len(text) <= 100
+            if text != full:
+                body = text.rstrip("…")
+                assert text.endswith("…") and full.startswith(body) and not full[len(body)].isalnum(), text
+    assert any(len(r) > 100 for r in roles)                                         # there is something to shorten
+
+
+def test_a_screen_discord_refuses_still_gets_an_answer():
+    _fresh()
+    real = app._dispatch_component, app.report_error_to_owner
+
+    async def refuse(interaction):
+        e = app.discord.HTTPException(SimpleNamespace(status=400, reason="Bad Request"), {"code": 50035, "message": "Invalid Form Body"})
+        raise e
+
+    async def report(*a, **k):
+        return None
+    app._dispatch_component, app.report_error_to_owner = refuse, report
+    try:
+        with tr.Harness() as h:
+            run(app.on_interaction(tr.FakeInteraction("1", "x:1")))
+            assert len(h.ephemerals) == 1 and "reported" in h.ephemerals[0]
+    finally:
+        app._dispatch_component, app.report_error_to_owner = real
+
+
 def test_showcmd_cards_for_a_command_and_a_group():
     paths = app.command_paths()
     assert "inventory" in paths and "tribe create" in paths

@@ -8504,6 +8504,15 @@ def _gear_summary(user_id: str) -> str:
     return f"{role['emoji']} **{tool}** · {role['label']} — {role['blurb']}"
 
 
+def _clip(text: str, limit: int) -> str:
+    """`text` cut to `limit` characters at the end of a word, with an ellipsis when something was cut."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit - 1]
+    at = max(cut.rfind(" "), cut.rfind("\n"))
+    return (cut[:at] if at > limit // 2 else cut).rstrip(" \n,.;:—-") + "…"
+
+
 def _gear_select_row(user_id: str, ctx: str, ref: str) -> dict | None:
     """A select menu to swap tool without leaving the panel. ctx = track | afight | myth, ref = the
     tracking id / encounter id it belongs to (a stale menu is rejected)."""
@@ -8518,7 +8527,7 @@ def _gear_select_row(user_id: str, ctx: str, ref: str) -> dict | None:
     for n in owned[:25]:
         r = tool_role_info(n)
         opts.append({"label": f"{n} · {r['label']}"[:100], "emoji": emoji_partial(tool_emoji(n)), "value": n,
-                     "description": r["blurb"][:100], "default": n == equipped})
+                     "description": _clip(r["blurb"], 100), "default": n == equipped})
     return {"type": 1, "components": [{"type": 3, "custom_id": f"hunt:gear:{ctx}:{ref}:{user_id}",
             "placeholder": "Swap gear...", "min_values": 1, "max_values": 1, "flows": {}, "options": opts}]}
 
@@ -13076,7 +13085,7 @@ def build_menu_components(user_id: str, display_name: str) -> list:
     biome     = d.get("biome", "village")
     tool_name = d.get("tool", "Bare Hands")
     level     = d["level"]
-    mail_indicator = f" {emoji('mail')}" if has_unread_mail(user_id) else ""
+    mail_indicator = " 🔴" if has_unread_mail(user_id) else ""          # option labels can't draw custom emoji
 
     where_line = (travel_status_line(user_id) if is_traveling(user_id)
                   else f"{BIOME_NAMES[biome]} · {tool_name} · {hp_status_line(user_id)}")
@@ -13404,8 +13413,10 @@ def build_statistics_components(user_id: str, display_name: str, viewer_id: str 
     s            = d.get("stats", {})
 
     animal_lines = []
-    for animal, entry in sorted(record.items(), key=lambda x: x[1]["count"], reverse=True):
+    for animal, entry in sorted(record.items(), key=lambda x: x[1]["count"], reverse=True)[:5]:
         animal_lines.append(f"-# {animal_emoji(animal)} **{entry['count']}×** {animal}")
+    if len(record) > 5:
+        animal_lines.append(f"-# …and **{len(record) - 5}** more species — see them all in </record:{COMMAND_ID.get('record', '0')}>")
     animal_block = "\n".join(animal_lines) if animal_lines else "-# No animals caught yet."
 
     content = (
@@ -13425,7 +13436,7 @@ def build_statistics_components(user_id: str, display_name: str, viewer_id: str 
         f"RL: **{s.get('rl_wins',0):,}** · RPS: **{s.get('rps_wins',0):,}** · "
         f"Slots: **{s.get('slots_wins',0):,}**\n"
         f"{emoji('lottery_ticket')} Lottery wins: **{s.get('lottery_wins',0):,}**\n\n"
-        f"**Animals Caught:**\n{animal_block}"
+        f"**Most Caught:**\n{animal_block}"
     )
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": content},
@@ -14624,9 +14635,12 @@ def build_trophy_cabinet_components(user_id: str, note: str = "") -> list:
             if em:
                 opt["emoji"] = em
             options.append(opt)
-        comps.append({"type": 1, "components": [{"type": 3,
-            "custom_id": f"collection:use_sel:{user_id}", "placeholder": "Use a trophy…",
-            "min_values": 1, "max_values": 1, "options": options[:25]}]})
+        for i in range(0, len(options), 25):          # a menu holds 25: a full collector gets a second one
+            part = options[i:i + 25]
+            span = f" ({part[0]['value'][0]}–{part[-1]['value'][0]})" if len(options) > 25 else ""
+            comps.append({"type": 1, "components": [{"type": 3,
+                "custom_id": f"collection:use_sel:{i}:{user_id}" if i else f"collection:use_sel:{user_id}",
+                "placeholder": f"Use a trophy{span}…", "min_values": 1, "max_values": 1, "options": part}]})
     comps.append({"type": 1, "components": [
         {"type": 2, "style": 2, "label": "View All", "custom_id": f"collection:trophies_all:{user_id}"},
         {"type": 2, "style": 1, "label": "Market", "custom_id": f"market:browse:trophy:{user_id}"},
@@ -14634,17 +14648,32 @@ def build_trophy_cabinet_components(user_id: str, note: str = "") -> list:
     ]})
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
-def build_trophy_all_components(user_id: str) -> list:
+_TROPHIES_PER_PAGE = 8
+
+def build_trophy_all_components(user_id: str, page: int = 0) -> list:
     owned = data[user_id].get("myth_items", {}) or {}
+    names = sorted(TROPHY_EFFECTS, key=lambda t: t not in owned)          # collected ones first, otherwise the usual order
+    pages = (len(names) + _TROPHIES_PER_PAGE - 1) // _TROPHIES_PER_PAGE
+    page  = max(0, min(page, pages - 1))
     lines = [f"## {emoji('trophy')} ALL TROPHIES", f"-# {len(owned)} / {len(TROPHY_EFFECTS)} collected", ""]
-    for trophy, eff in TROPHY_EFFECTS.items():
-        tick = emoji('check_mark') if trophy in owned else emoji('black_question_mark_ornament')
-        ico = trophy_emoji(trophy) if trophy in owned else emoji('black_question_mark_ornament')
-        lines.append(f"{tick} {ico} **{trophy}** — {eff['creature']}")
-        lines.append(f"-# {eff['desc']}")
+    for trophy in names[page * _TROPHIES_PER_PAGE:(page + 1) * _TROPHIES_PER_PAGE]:
+        eff = TROPHY_EFFECTS[trophy]
+        if trophy in owned:
+            lines.append(f"{emoji('check_mark')} {trophy_emoji(trophy)} **{trophy}** — {eff['creature']}")
+            lines.append(f"-# {eff['desc']}")
+        else:
+            lines.append(f"{emoji('black_question_mark_ornament')} **{trophy}** — {eff['creature']}")
     comps = [
         {"type": 10, "content": "\n".join(lines)},
         {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "◀ Prev", "disabled": page == 0,
+             "custom_id": f"collection:trophies_all:{page - 1}:{user_id}"},
+            {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "disabled": True,
+             "custom_id": f"collection:noop:{user_id}"},
+            {"type": 2, "style": 2, "label": "Next ▶", "disabled": page >= pages - 1,
+             "custom_id": f"collection:trophies_all:{page + 1}:{user_id}"},
+        ]},
         {"type": 1, "components": [
             {"type": 2, "style": 2, "label": "◀ Trophy Cabinet", "custom_id": f"collection:trophies:{user_id}"},
         ]},
@@ -14709,7 +14738,7 @@ def build_equip_components(user_id: str) -> list:
     equip_opts = [
         {"label": f"{n} (T{TOOLS[n]['tier']})" + (f" · {tool_role_info(n)['label']}" if FEATURE_GEAR_ROLES else ""),
          "emoji": emoji_partial(tool_emoji(n)), "value": n,
-         "description": (tool_role_info(n)["blurb"] if FEATURE_GEAR_ROLES else TOOLS[n]["description"])[:100],
+         "description": _clip(tool_role_info(n)["blurb"] if FEATURE_GEAR_ROLES else TOOLS[n]["description"], 100),
          "default": n == equipped}
         for n in owned
     ]
@@ -15398,13 +15427,13 @@ def build_update_components(user_id: str, mode: str = "all", page: int = 0) -> l
         update_id = max(0, min(update_id, len(UPDATE) - 1))
         u = UPDATE[update_id]
         date_str = f"<t:{int(u.get('date', 0))}:F>" if u.get('date') else "Unknown"
-        content = (
-            f"### {u['title']}\n"
-            f"{u['message']}\n\n"
+        foot = (
             f"-# By: `{get_username(u['moderator'])}`\n"
             f"-# {date_str}\n"
             f"-# Version {u.get('version', '?')} · ID: {update_id + 1}"
         )
+        head = f"### {_clip(u['title'], 240)}\n"
+        content = head + _clip(u["message"], 3950 - len(head) - len(foot)) + "\n\n" + foot      # Discord takes 4,000 in all
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
             {"type": 10, "content": content},
             {"type": 14, "divider": True, "spacing": 1},
@@ -15911,6 +15940,8 @@ def build_idle_components(user_id: str) -> list:
         _back_row(user_id),
     ]}]
 
+_HAUL_SPECIES_SHOWN = 15      # a camp that moved around can bring back animals from several regions at once
+
 def build_idle_haul_result_components(user_id: str, result: dict) -> list:
     d      = data[user_id]
     camp_b = idle_camp_biome(user_id)
@@ -15930,9 +15961,13 @@ def build_idle_haul_result_components(user_id: str, result: dict) -> list:
         ]}]
 
     lines = []
-    for animal, e in sorted(result["per_animal"].items(), key=lambda kv: -kv[1]["value"]):
+    ranked = sorted(result["per_animal"].items(), key=lambda kv: -kv[1]["value"])
+    for animal, e in ranked[:_HAUL_SPECIES_SHOWN]:
         rare_tag = f" · {e['rare']}{emoji('sparkles')}" if e["rare"] else ""
         lines.append(f"-# {animal_emoji(animal)} **{animal}** ×{e['count']}{rare_tag} · ◈ {e['value']:,}")
+    rest = [e for _, e in ranked[_HAUL_SPECIES_SHOWN:]]
+    if rest:
+        lines.append(f"-# …and **{len(rest)}** more species (×{sum(e['count'] for e in rest):,}) · ◈ {sum(e['value'] for e in rest):,}")
 
     lvl_line = ""
     if result["level_ups"] == 1:
@@ -17583,7 +17618,9 @@ def build_help_components(user_id: str, page: int = 0) -> list:
 # MAIL PANEL
 # ─────────────────────────────────────────────
 
-def build_mail_components(user_id: str, tab: str = "tribe", mark_read: bool = True) -> list:
+_GIFTS_PER_PAGE = 5      # the inbox keeps 20 gifts and a message holds 40 components
+
+def build_mail_components(user_id: str, tab: str = "tribe", mark_read: bool = True, page: int = 0) -> list:
     d = data[user_id]
     tribe_unread = bool(d.get("tribe_inv") and not d.get("tribe_inv_read", False))
     gifts_unread = any(not g.get("read", False) for g in d.get("gift_mails", []))
@@ -17650,7 +17687,10 @@ def build_mail_components(user_id: str, tab: str = "tribe", mark_read: bool = Tr
                 back_btn,
             ]}]
         mail_sections = []
-        for i, g in enumerate(gifts):
+        pages = (len(gifts) + _GIFTS_PER_PAGE - 1) // _GIFTS_PER_PAGE
+        page  = max(0, min(page, pages - 1))
+        first = page * _GIFTS_PER_PAGE
+        for i, g in enumerate(gifts[first:first + _GIFTS_PER_PAGE], first):
             read       = g.get("read", False)
             sender     = g.get("sender_name", "Unknown")
             amt_str    = g.get("amt_str", "")
@@ -17660,7 +17700,7 @@ def build_mail_components(user_id: str, tab: str = "tribe", mark_read: bool = Tr
             content    = (
                 f"**Gift from {sender}{unread_dot}**\n"
                 f"-# {amt_str} · <t:{ts}:R>\n"
-                f"-# _{msg}_"
+                f"-# _{_clip(msg, 500)}_"
             )
             mail_sections.append({
                 "type": 9,
@@ -17669,20 +17709,29 @@ def build_mail_components(user_id: str, tab: str = "tribe", mark_read: bool = Tr
                     "label": "Mark Unread" if read else "Mark Read",
                     "custom_id": f"mail:gift_toggle:{i}:{user_id}"},
             })
-            if mark_read:
+            if mark_read and not read:
                 g["read"] = True
+                mark_user_dirty(user_id)
+        pager = [{"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "◀ Prev", "disabled": page == 0,
+             "custom_id": f"mail:gifts_page:{page - 1}:{user_id}"},
+            {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "disabled": True,
+             "custom_id": f"mail:noop:{user_id}"},
+            {"type": 2, "style": 2, "label": "Next ▶", "disabled": page >= pages - 1,
+             "custom_id": f"mail:gifts_page:{page + 1}:{user_id}"},
+        ]}] if pages > 1 else []
         delete_btn = {"type": 1, "components": [
             {"type": 2, "style": 4, "label": "Delete All", "emoji": emoji_partial("trash"),
              "custom_id": f"mail:gifts:clear:{user_id}"},
         ]}
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content": f"### {emoji('gift')} Gift Mail"},
+            {"type": 10, "content": f"### {emoji('gift')} Gift Mail" + (f" ({len(gifts)})" if pages > 1 else "")},
             {"type": 14, "divider": True, "spacing": 1},
             tab_dd,
             {"type": 14, "divider": True, "spacing": 1},
             *mail_sections,
             {"type": 14, "divider": True, "spacing": 1},
-            delete_btn, back_btn,
+            *pager, delete_btn, back_btn,
         ]}]
 
     else:  # dev
@@ -20113,6 +20162,11 @@ async def on_interaction(interaction: discord.Interaction):
         logger.warning("interaction response failed (custom_id=%s, instance=%s): %s", cid, INSTANCE_ID, e)
         if getattr(e, "code", None) == 50035:   # invalid payload = our bug, not a duplicate instance
             await report_error_to_owner(f"component {cid}", e, interaction)
+            try:                                # the click must not look dead
+                await send_ephemeral_v2(interaction, f"{emoji('warning')} Discord wouldn't show that screen, so it couldn't "
+                                                     f"open. The problem has been reported.", 0xE74C3C)
+            except Exception:
+                pass
     except Exception:
         cid = ((getattr(interaction, "data", {}) or {}).get("custom_id", "")) or "?"
         if _is_transient_net_error(sys.exc_info()[1]):
@@ -21630,7 +21684,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         elif sub == "trophies":
             await smart_update_v2(interaction, build_trophy_cabinet_components(owner_id))
         elif sub == "trophies_all":
-            await smart_update_v2(interaction, build_trophy_all_components(owner_id))
+            await smart_update_v2(interaction, build_trophy_all_components(
+                owner_id, int(parts[2]) if len(parts) > 3 and parts[2].isdigit() else 0))
         elif sub == "use_sel":
             trophy = values[0] if values else ""
             async with user_transaction(owner_id):
@@ -22350,7 +22405,12 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 gifts[idx]["read"] = not gifts[idx].get("read", True)
                 mark_user_dirty(owner_id)
             # mark_read=False: re-drawing the panel must not undo the toggle
-            await smart_update_v2(interaction, build_mail_components(owner_id, "gifts", mark_read=False))
+            await smart_update_v2(interaction, build_mail_components(owner_id, "gifts", mark_read=False, page=idx // _GIFTS_PER_PAGE))
+            return
+
+        if parts[1] == "gifts_page":
+            await smart_update_v2(interaction, build_mail_components(
+                owner_id, "gifts", page=int(parts[2]) if parts[2].isdigit() else 0))
             return
 
         if parts[1] == "tab":
