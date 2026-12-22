@@ -1053,14 +1053,14 @@ def hunt_cooldown_s(user_id: str) -> float:
 
 # ── CRATE LEVELS ──  Crate money scales with level, and a crate is worth what it was worth when you GOT it, so saving
 # crates up pays nothing extra. d["crate_lv"] = {crate: {level: count}}. Only level-ups raise a level, so it is enough
-# to record everything not yet recorded just before one. Crates listed on the market are still yours until they sell,
-# and a sale carries their level to the buyer.
+# to record everything not yet recorded just before one. A market listing holds the levels of its own crates
+# (listing["lv"] = {level: count}) and hands them to whoever ends up with the crates.
 def stamp_crates(user_id: str) -> None:
     """Record the current level on every crate that has none yet."""
     d = data[user_id]
     held = {name: int(n) for name, n in (d.get("crate_inv") or {}).items() if n > 0}
     for lst in _market.values():
-        if lst["seller"] == user_id and lst.get("kind") == "crate":
+        if lst["seller"] == user_id and lst.get("kind") == "crate" and "lv" not in lst:   # listed before levels moved along
             held[lst["item"]] = held.get(lst["item"], 0) + int(lst["qty"])
     known = d.get("crate_lv") or {}
     level = str(d.get("level", 1))
@@ -1104,6 +1104,23 @@ def put_crate_levels(user_id: str, name: str, levels: list[int]) -> None:
     batches = data[user_id]["crate_lv"].setdefault(name, {})
     for lv in levels:
         batches[str(lv)] = batches.get(str(lv), 0) + 1
+
+
+def listing_levels(lst: dict) -> list[int]:
+    """The level each crate in a market listing was earned at, lowest first."""
+    if "lv" not in lst:                         # listed before listings kept their levels: move them out of the seller's
+        levels = take_crate_levels(lst["seller"], lst["item"], int(lst["qty"]))
+        mark_user_dirty(lst["seller"])
+        lst["lv"] = {str(lv): n for lv, n in Counter(levels).items()}
+    return [int(lv) for lv in sorted(lst["lv"], key=int) for _ in range(lst["lv"][lv])]
+
+
+def listing_level_text(lst: dict) -> str:
+    """'earned at level 10' / 'earned at level 10–500' for a crate listing, '' for anything else."""
+    if lst["kind"] != "crate" or lst["seller"] not in data:
+        return ""
+    lv = listing_levels(lst)
+    return f"earned at level {lv[0]:,}" + (f"–{lv[-1]:,}" if lv[-1] != lv[0] else "") if lv else ""
 
 
 def apply_level_ups(user_id: str) -> int:
@@ -26442,6 +26459,7 @@ async def market_create_listing(user_id: str, item: str, qty: int, price: int) -
         have = int(inv.get(name, 0))
         if have < qty:
             return False, f"You only have **{have}× {name}**."
+        levels = take_crate_levels(user_id, name, qty) if kind == "crate" else []     # these exact crates are for sale
         inv[name] = have - qty
         if kind == "crate" and inv[name] <= 0:
             del inv[name]                  # trophies keep their key: it marks them "collected"
@@ -26449,6 +26467,7 @@ async def market_create_listing(user_id: str, item: str, qty: int, price: int) -
         listing = {"id": secrets.token_hex(5), "seller": user_id, "kind": kind, "item": name,
                    "qty": int(qty), "price": int(price), "created_ts": now,
                    "expires_ts": now + MARKET_LISTING_HOURS * 3600,
+                   **({"lv": {str(lv): n for lv, n in Counter(levels).items()}} if kind == "crate" else {}),
                    "pending": True}      # not buyable / cancellable / shown until it is saved (below)
         _market[listing["id"]] = listing
     # Written only after the seller's inventory change is flushed: a crash in
@@ -26499,10 +26518,12 @@ async def market_buy(buyer_id: str, listing_id: str, qty: int | None) -> tuple[b
         if data[buyer_id]["money"] < total:
             return False, f"You need **◈ {total:,}** for {n}× {lst['item']}."
         left = lst["qty"] - n
+        levels = listing_levels(lst) if lst["kind"] == "crate" else []       # lowest first
+        rest = {"qty": left, **({"lv": {str(lv): c for lv, c in Counter(levels[n:]).items()}} if levels else {})}
         # The listing row (shrunk or deleted) is written in the SAME SQLite transaction as both players' records, so a
         # crash or a failed save can't pay the players without removing the stock, nor remove the stock unpaid.
         if left > 0:
-            writes.append(backend.market_upsert_sql({**lst, "qty": left}))
+            writes.append(backend.market_upsert_sql({**lst, **rest}))
         else:
             writes.append(backend.market_delete_sql(listing_id))
         if not spend_money(buyer_id, total, "market buy", f"{n}× {lst['item']} from {seller}"):
@@ -26510,11 +26531,11 @@ async def market_buy(buyer_id: str, listing_id: str, qty: int | None) -> tuple[b
         tax = max(1, int(total * MARKET_TAX)) if total > 1 else 0     # small sales still burn at least 1
         add_money(seller, total - tax, "market sale", f"{n}× {lst['item']} to {buyer_id}")
         if lst["kind"] == "crate":           # the crates keep the level the seller earned them at
-            put_crate_levels(buyer_id, lst["item"], take_crate_levels(seller, lst["item"], n))
+            put_crate_levels(buyer_id, lst["item"], levels[:n])
         inv = _market_inv(buyer_id, lst["kind"])
         inv[lst["item"]] = int(inv.get(lst["item"], 0)) + n
         if left > 0:
-            lst["qty"] = left
+            lst.update(rest)
         else:
             _market.pop(listing_id, None)
         for uid, key in ((buyer_id, "market_bought"), (seller, "market_sold")):
@@ -26557,6 +26578,8 @@ async def market_return(listing_id: str, *, requester: str | None = None) -> tup
         if lst["kind"] == "item":
             add_item(seller, lst["item"], lst["qty"])   # over-cap copies become gold, never lost
         else:
+            if lst["kind"] == "crate":
+                put_crate_levels(seller, lst["item"], listing_levels(lst))
             inv = _market_inv(seller, lst["kind"])
             inv[lst["item"]] = int(inv.get(lst["item"], 0)) + lst["qty"]
     return True, f"{emoji('check_mark')} **{lst['qty']}× {lst['item']}** returned to your inventory."
@@ -26610,6 +26633,8 @@ def build_market_components(user_id: str, note: str = "") -> list:
     for l in rows[page * _MARKET_PAGE:(page + 1) * _MARKET_PAGE]:
         extra = (f" · {trophy_duration_hours(l['item'])}h: {TROPHY_EFFECTS[l['item']]['desc']}"
                  if l["kind"] == "trophy" else "")
+        if l["kind"] == "crate":
+            extra = f" · {listing_level_text(l)}"
         text = (f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']} — **◈ {l['price']:,}** each\n"
                 f"-# by `{get_username(l['seller'])}` · ends <t:{int(l['expires_ts'])}:R>{extra}")
         mine = l["seller"] == user_id
@@ -26643,7 +26668,9 @@ def build_market_buy_components(user_id: str, listing_id: str) -> list:
     elif l["kind"] == "item":
         body += f"-# {ITEMS[l['item']]['description']}\n-# You own {item_count(user_id, l['item'])}/{ITEM_STACK_CAP}.\n"
     else:
-        body += f"-# {CRATE_TIERS[l['item']]['description']}\n-# You own {data[user_id].get('crate_inv', {}).get(l['item'], 0)}.\n"
+        body += (f"-# {CRATE_TIERS[l['item']]['description']}\n"
+                 f"**{listing_level_text(l).capitalize()}** — its money pays out at that level, not yours.\n"
+                 f"-# You own {data[user_id].get('crate_inv', {}).get(l['item'], 0)}.\n")
     body += f"-# Your balance: **◈ {data[user_id]['money']:,}**"
     at_cap = l["kind"] == "item" and item_count(user_id, l["item"]) >= ITEM_STACK_CAP
     btns = [{"type": 2, "style": 3, "label": f"Buy 1 · ◈ {_short_num(l['price'])}",
@@ -26672,7 +26699,8 @@ def build_market_mine_components(user_id: str, note: str = "") -> list:
     for l in mine:
         comps.append({"type": 9, "components": [{"type": 10, "content":
             f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']} — ◈ {l['price']:,} each\n"
-            f"-# returns <t:{int(l['expires_ts'])}:R> if unsold"}],
+            f"-# returns <t:{int(l['expires_ts'])}:R> if unsold"
+            + (f" · {listing_level_text(l)}" if l["kind"] == "crate" else "")}],
             "accessory": {"type": 2, "style": 4, "label": "Cancel",
                           "custom_id": f"market:cancel:{l['id']}:{user_id}"}})
     comps.append({"type": 1, "components": [
@@ -32742,6 +32770,9 @@ async def on_ready():
 
     try:
         _market.update(await backend.market_load())
+        for _l in [l for l in _market.values() if l["kind"] == "crate" and "lv" not in l and l["seller"] in data]:
+            listing_levels(_l)                             # (once: listings from before they kept their crates' levels)
+            await backend.market_save({k: v for k, v in _l.items() if k != "pending"})
         _giveaways.update(await backend.giveaways_load())
         print(f"✅ Market loaded ({len(_market)} listings)")
     except Exception as e:
