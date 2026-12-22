@@ -7,6 +7,7 @@ states the incremental reward.
 Runs without pytest:  python tests/test_prestige_reset.py
 """
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -104,6 +105,141 @@ def test_prestige_is_blocked_during_a_fight():
     with tr.Harness() as h:
         run(app._dispatch_component_inner(it))
     assert d["prestige"] == 1 and d["level"] == 1
+
+
+@contextlib.contextmanager
+def _lottery(tickets):
+    """A pinned lottery that never touches lottery.json."""
+    ld, saved, real = app.lottery_data, dict(app.lottery_data), app._write_text
+    ld.clear()
+    ld.update({"tickets": dict(tickets), "pool": sum(tickets.values()) * app.LOTTERY_TICKET_COST, "next_ts": 0, "last_winner": None})
+    app._write_text = lambda *a, **k: None
+    try:
+        yield ld
+    finally:
+        app._write_text = real
+        ld.clear()
+        ld.update(saved)
+
+
+def _prestige(uid=U):
+    with tr.Harness() as h:
+        run(app._dispatch_component_inner(tr.FakeInteraction(uid, f"prestige:confirm:{uid}")))
+    return h
+
+
+def test_lottery_tickets_and_their_share_of_the_pool_go_with_the_reset():
+    d = _veteran(fight=None)
+    tt._mk_user("7602", level=50, money=0)
+    with _lottery({U: 5_000_000, "7602": 3}) as ld:
+        assert "lottery tickets" in json.dumps(app.build_prestige_components(U))         # the panel warns first
+        _prestige()
+        assert d["level"] == 1 and ld["tickets"] == {"7602": 3} and ld["pool"] == 3 * app.LOTTERY_TICKET_COST
+        # a refund or a prize still on its way is old money too
+        ld["pending_refunds"] = {"id": "r", "amounts": {U: 10**9, "7602": 50}}
+        ld["pending_payout"] = {"id": "p", "winner": U, "amount": 10**9}
+        app.apply_account_reset(U)
+        run(app._lottery_pay_pending())
+        assert d["money"] == 0 and app.data["7602"]["money"] == 50
+
+
+def test_a_prize_that_waits_behind_the_reset_is_not_paid_into_the_new_run():
+    d = _veteran(fight=None)
+    with _lottery({}) as ld:
+        ld["pending_payout"] = {"id": "p2", "winner": U, "amount": 10**9}
+
+        async def race():
+            async with app.user_transaction(U):
+                t = asyncio.ensure_future(app._lottery_pay_pending())
+                await asyncio.sleep(0.02)
+                app.apply_account_reset(U, prestige=True)
+            await t
+        run(race())
+    assert d["money"] == 0 and d["level"] == 1
+
+
+def test_listings_are_cancelled_by_a_reset_and_trophies_come_back():
+    run(tr._ensure_db())
+    trophy = next(iter(app.TROPHY_EFFECTS))
+    d = _veteran(fight=None, crate_inv={"Rare Crate": 5}, myth_items={trophy: 2}, joined_date="2020-01-01")
+    app._market.clear()
+    with _lottery({}):
+        ok1, a = run(app.market_create_listing(U, "Rare Crate", 5, 10))
+        ok2, b = run(app.market_create_listing(U, trophy, 2, 10))
+        assert ok1 and ok2 and d["myth_items"][trophy] == 0
+        _prestige()
+    assert d["level"] == 1 and not app._market and not {a, b} & set(run(app.backend.market_load()))
+    assert d["myth_items"][trophy] == 2 and d["crate_inv"] == {}
+
+
+def test_a_listing_saved_while_the_reset_runs_does_not_come_back():
+    run(tr._ensure_db())
+    d = _veteran(fight=None, crate_inv={"Mythic Crate": 5}, joined_date="2020-01-01")
+    app._market.clear()
+    real = app.backend.market_save
+
+    async def slow(listing):
+        async with app.user_transaction(U):
+            await app.market_purge_for_reset(U)
+            app.apply_account_reset(U, prestige=True)
+        await real(listing)
+    app.backend.market_save = slow
+    try:
+        with _lottery({}):
+            ok, msg = run(app.market_create_listing(U, "Mythic Crate", 5, 10))
+    finally:
+        app.backend.market_save = real
+    assert not ok and "reset" in msg and not app._market
+    assert not any(row["seller"] == U for row in run(app.backend.market_load()).values()) and d["crate_inv"] == {}
+
+
+def test_prestige_and_admin_reset_wait_for_a_running_duel():
+    d = _veteran(fight=None)
+    tt._mk_user("7602", level=1000, money=10**9)
+    app._duels.clear()
+    duel = app._fd_new(U, "7602", 1000, 0)
+    try:
+        assert not app._fd_staked(U)                                       # an unanswered challenge can't block you
+        duel["status"], duel["escrowed"] = "active", True
+        with _lottery({}):
+            h = _prestige()
+            assert "Trail Standoff" in " ".join(h.ephemerals) and d["level"] == 1000
+            for op in ("reset_account", "delete_account"):
+                _sec, note = run(app._admin_apply(op, {"target": U}, "1"))
+                assert "Trail Standoff" in note and app.data[U]["level"] == 1000
+            duel["status"], duel["escrowed"] = "done", False
+            _prestige()
+        assert d["level"] == 1
+    finally:
+        app._duels.clear()
+
+
+def test_scratch_pad_and_blackjack_hand_end_with_the_run():
+    d = _veteran(fight=None)
+    app.start_scratch_pad(U)
+    app._bj_state[U] = {"hid": "h", "bet": 10**7, "deck": ["2♠"] * 9, "player": ["K♠", "Q♠"], "dealer": ["5♠", "6♠"], "done": False}
+    with _lottery({}):
+        _prestige()
+        with tr.Harness():
+            run(app._dispatch_component(tr.FakeInteraction(U, f"gamble:bj:stand:h:{U}")))
+    assert d["level"] == 1 and d["scratch_pad"] is None and U not in app._bj_state and d["money"] == 0
+
+
+def test_a_maximum_blackjack_bet_can_be_played_to_the_end():
+    d = _veteran(fight=None)
+    d["money"] = 1_000_000_000
+    bet = d["_bj_bet"] = app.gamble_max_bet(U)
+    d["money"] -= bet
+    assert app.gamble_max_bet(U) < bet                                     # the stake itself lowers the 2%-of-wallet cap
+    app._bj_state[U] = {"hid": "h", "bet": bet, "deck": ["2♠"] * 9, "player": ["K♠", "5♠"], "dealer": ["K♥", "8♠"], "done": False}
+    d["last_gamble"] = 0
+    with tr.Harness() as h:
+        run(app._dispatch_component(tr.FakeInteraction(U, f"gamble:bj:stand:h:{U}")))
+        assert app._bj_state[U]["done"] and not h.ephemerals, h.ephemerals
+        d["last_gamble"] = 0
+        run(app._dispatch_component(tr.FakeInteraction(U, f"gamble:bj:deal:{U}")))
+        assert any("Lower your bet" in m for m in h.ephemerals)            # a new hand still answers to the cap
+    app._bj_state.pop(U, None)
 
 
 def test_panel_shows_incremental_reward_and_warns_about_unclaimed_quests():

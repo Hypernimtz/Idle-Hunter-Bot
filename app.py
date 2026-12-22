@@ -175,6 +175,8 @@ import os, sys, re, io
 from types import SimpleNamespace
 import functools
 import heapq
+import itertools
+import threading
 load_dotenv("token.env")
 
 def ph(e: str) -> str:
@@ -3803,26 +3805,37 @@ async def load_all_data():
 
 _file_write_lock: asyncio.Lock | None = None
 
-def _write_text(path: str, text: str) -> None:
-    # Write to a sibling temp file, then swap it in: a crash mid-write leaves
-    # the old file intact instead of a truncated/empty one.
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+_write_order = itertools.count(1)               # every save gets a number when its content is taken
+_write_done: dict[str, int] = {}                 # path -> number of the newest save that is on disk
+_write_locks: dict[str, threading.Lock] = {}
+
+def _write_text(path: str, text: str, order: int | None = None) -> None:
+    """Durable when it returns. Direct saves and background ones (`_write_json_bg`, on a worker thread) of the same file
+    take turns, and a save older than what is already on disk is skipped instead of undoing it."""
+    order = order or next(_write_order)
+    with _write_locks.setdefault(path, threading.Lock()):
+        if order < _write_done.get(path, 0):
+            return
+        # Write to a sibling temp file, then swap it in: a crash mid-write leaves
+        # the old file intact instead of a truncated/empty one.
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        _write_done[path] = order
 
 def _append_line(path: str, line: str) -> None:
     with open(path, "a", encoding="utf-8") as f:
         f.write(line + "\n")
 
-async def _locked_write(path: str, text: str) -> None:
+async def _locked_write(path: str, text: str, order: int | None = None) -> None:
     global _file_write_lock
     if _file_write_lock is None:
         _file_write_lock = asyncio.Lock()
     async with _file_write_lock:
-        await asyncio.to_thread(_write_text, path, text)
+        await asyncio.to_thread(_write_text, path, text, order)
 
 def _write_json_bg(path: str, obj) -> None:
     """Serialize now (consistent snapshot), write to disk off the event loop.
@@ -3834,7 +3847,7 @@ def _write_json_bg(path: str, obj) -> None:
     except RuntimeError:
         _write_text(path, text)
         return
-    loop.create_task(_locked_write(path, text))
+    loop.create_task(_locked_write(path, text, next(_write_order)))
 
 def _append_line_bg(path: str, line: str) -> None:
     try:
@@ -6091,14 +6104,14 @@ async def _lottery_pay_refunds() -> bool:
     pr = lottery_data.get("pending_refunds")
     if not pr:
         return True
-    left = dict(pr["amounts"])
+    left = pr["amounts"] = dict(pr["amounts"])
     for uid, amount in list(left.items()):
         pid = f"{pr['id']}:{uid}"
         try:
             init_user(uid)
             async with user_transaction(uid):
                 paid = data[uid].setdefault("stats", {}).setdefault("lottery_paid", [])
-                if pid not in paid:
+                if pid not in paid and uid in left:                    # (a reset in the meantime cancels it)
                     add_money(uid, int(amount), "lottery refund")
                     paid.append(pid)
                     del paid[:-100]
@@ -6106,12 +6119,26 @@ async def _lottery_pay_refunds() -> bool:
         except Exception:
             logger.exception("lottery refund failed for %s — will retry", uid)
     if left:
-        pr["amounts"] = left
         _write_text("lottery.json", json.dumps(lottery_data, indent=4, default=str))
         return False
     lottery_data.pop("pending_refunds", None)
     _write_text("lottery.json", json.dumps(lottery_data, indent=4, default=str))
     return True
+
+
+def lottery_forget(user_id: str) -> int:
+    """Take a player out of the lottery for an account reset: their tickets, what those tickets put in the pool (nobody
+    else should win wiped money) and any prize or refund not paid yet. Returns the tickets removed. Call it inside their
+    user_transaction: ticket sales and payouts run under the same lock."""
+    ld = lottery_data
+    n = int(ld.get("tickets", {}).pop(user_id, 0))
+    owed = (ld.get("pending_refunds") or {}).get("amounts", {}).pop(user_id, None)
+    prize = str((ld.get("pending_payout") or {}).get("winner", "")) == user_id and ld.pop("pending_payout")
+    if n:
+        ld["pool"] = max(0, int(ld.get("pool", 0)) - n * LOTTERY_TICKET_COST)
+    if n or owed or prize:
+        _write_text("lottery.json", json.dumps(ld, indent=4, default=str))
+    return n
 
 
 async def _lottery_announce(content: str) -> None:
@@ -6140,7 +6167,7 @@ async def _lottery_pay_pending() -> bool:
         init_user(uid)
         async with user_transaction(uid):
             paid = data[uid].setdefault("stats", {}).setdefault("lottery_paid", [])
-            if pid not in paid:
+            if pid not in paid and lottery_data.get("pending_payout") is pp:      # (a reset in the meantime cancels it)
                 add_money(uid, amount, "lottery")
                 data[uid]["stats"]["lottery_wins"] = data[uid]["stats"].get("lottery_wins", 0) + 1
                 data[uid]["total_money_earned"] = data[uid].get("total_money_earned", 0) + amount
@@ -16212,7 +16239,7 @@ def apply_account_reset(user_id: str, prestige: bool = False) -> int:
         # crafted items (Iron Plating, Lucky Hammer, ...) right before a
         # reset and dodge the wipe entirely.
         "crate_inv": {}, "crate_lv": {}, "shards": {}, "crystals": {}, "craft_queue": [],
-        "items": {}, "item_buffs": {},
+        "items": {}, "item_buffs": {}, "scratch_pad": None,
         # Run-scoped state that used to survive the wipe: quests (their rewards are priced for the
         # old level — finishing one, resetting, then claiming would hand a level-1 hunter a huge XP
         # grant), healing stock, a live fight / mythic hunt, HP, one-shot item flags, Field Guide.
@@ -16234,7 +16261,10 @@ def apply_account_reset(user_id: str, prestige: bool = False) -> int:
     })
     for _flag in ("_lucky_hammer_active", "_danger_whistle_active"):
         d.pop(_flag, None)
-    _market_drop_crate_listings(user_id)   # listed crates are wiped with the rest
+    # Money and goods parked outside the profile belong to the old run too.
+    _market_cancel_for_reset(user_id)
+    lottery_forget(user_id)
+    _bj_state.pop(user_id, None)
     mark_user_dirty(user_id)
     return d["prestige"]
 
@@ -16247,6 +16277,10 @@ def build_prestige_components(user_id: str) -> list:
     boost    = next_p * PRESTIGE_BOOST_PER
     unclaimed = sum(1 for q in data[user_id].get("quests", []) + data[user_id].get("weekly_quests", [])
                     if q.get("completed") and not q.get("claimed"))
+    tickets  = lottery_data.get("tickets", {}).get(user_id, 0)
+    listed   = sum(1 for l in _market.values() if l["seller"] == user_id)
+    parked   = " and ".join(([f"**{tickets:,}** lottery ticket{'s' if tickets != 1 else ''}"] if tickets else [])
+                            + ([f"**{listed}** market listing{'s' if listed != 1 else ''}"] if listed else []))
     lvl_ok   = level >= PRESTIGE_MIN_LEVEL
     money_ok = money >= PRESTIGE_MIN_MONEY
     body = (
@@ -16257,7 +16291,9 @@ def build_prestige_components(user_id: str) -> list:
         f"-# {emoji('check_mark') if money_ok else emoji('cross_mark')} **◈ {PRESTIGE_MIN_MONEY:,}** (you: ◈ {money:,})\n\n"
         f"**Reward:** gain **+{PRESTIGE_BOOST_PER}%** permanent Luck, Sell & XP — new total **+{boost}%**\n"
         + (f"{emoji('warning')} You have **{unclaimed}** finished quest{'s' if unclaimed != 1 else ''} you haven't claimed — "
-           f"claim {'them' if unclaimed != 1 else 'it'} first, quests are cleared when you prestige.\n" if unclaimed else "") +
+           f"claim {'them' if unclaimed != 1 else 'it'} first, quests are cleared when you prestige.\n" if unclaimed else "")
+        + (f"{emoji('warning')} You have {parked} — cancelled without a refund when you prestige "
+           f"(listed trophies come back to you).\n" if parked else "") +
         f"Prestiging costs almost everything and your personal boosts are erased — but **you keep all your gems** "
         f"(currently {emoji('gem')} {gems:,}). "
         f"Please re-think about your decision before you click **Prestige**.\n"
@@ -22365,10 +22401,14 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         _ok = _busy = False
+        if _fd_staked(owner_id):
+            await send_ephemeral_v2(interaction, f"{emoji('warning')} You have a Trail Standoff (`/fight`) running — "
+                                                 f"finish it before you prestige.", 0xE74C3C)
+            return
         async with user_transaction(owner_id):
             # Re-check under the lock: a double-click must not prestige twice
             # (the first reset drops level/money below the requirements).
-            if player_in_combat(owner_id):
+            if player_in_combat(owner_id) or _fd_staked(owner_id):
                 _busy = True
             elif data[owner_id]["level"] >= PRESTIGE_MIN_LEVEL and data[owner_id]["money"] >= PRESTIGE_MIN_MONEY:
                 await market_purge_for_reset(owner_id)
@@ -23220,7 +23260,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         # A bet stored before a level reset (or a cap change) must not slip past the cap.
         _bet_keys = {"cf": "_cf_bet", "rl": "_roulette_bet", "rps": "_rps_bet",
                      "dice": "_dice_bet", "hl": "_hl_bet", "slots": "_slots_bet", "bj": "_bj_bet"}
-        if _is_wager and parts[1] in _bet_keys:
+        # (Blackjack's hit / stand play on with a stake that passed the cap when it was dealt.)
+        if _is_wager and parts[1] in _bet_keys and not (parts[1] == "bj" and _sub2 != "deal"):
             _cap = gamble_max_bet(owner_id)
             if _cap and data[owner_id].get(_bet_keys[parts[1]], 0) > _cap:
                 await send_ephemeral_v2(interaction,
@@ -26419,6 +26460,9 @@ async def market_create_listing(user_id: str, item: str, qty: int, price: int) -
     except Exception:
         _market.pop(listing["id"], None)
         raise
+    if _market.get(listing["id"]) is not listing:      # an account reset took it down while it was being saved
+        await backend.market_delete(listing["id"])
+        return False, "Your account was reset, so the listing was cancelled."
     listing.pop("pending", None)
     analytics(user_id, "market_list", item=name, qty=qty, price=price)
     return True, listing["id"]
@@ -26517,24 +26561,30 @@ async def market_return(listing_id: str, *, requester: str | None = None) -> tup
             inv[lst["item"]] = int(inv.get(lst["item"], 0)) + lst["qty"]
     return True, f"{emoji('check_mark')} **{lst['qty']}× {lst['item']}** returned to your inventory."
 
-async def market_purge_for_reset(user_id: str) -> None:
-    """Remove a player's crate / item listings from memory AND the database, awaited. Call it
-    inside the reset's user_transaction *before* apply_account_reset: a crash after this loses
-    the escrowed copies (about to be wiped anyway); the old order (fire-and-forget delete after
-    the wipe) could leave rows that revived after a restart and handed the crates back."""
-    for lid in [lid for lid, l in list(_market.items())
-                if l["seller"] == user_id and l["kind"] in ("crate", "item")]:
-        _market.pop(lid, None)
+def _market_take_down(user_id: str, kinds: tuple | None = None) -> list[str]:
+    """Take a player's listings (of these kinds, None = all) off the market in memory. Trophies survive resets, so they go
+    back to their cabinet; crates and items are wiped with the rest. Returns the ids whose rows must be deleted."""
+    gone = [l for l in list(_market.values()) if l["seller"] == user_id and (kinds is None or l["kind"] in kinds)]
+    for l in gone:
+        _market.pop(l["id"], None)
+        if l["kind"] == "trophy":
+            inv = _market_inv(user_id, "trophy")
+            inv[l["item"]] = int(inv.get(l["item"], 0)) + int(l["qty"])
+    return [l["id"] for l in gone]
+
+
+async def market_purge_for_reset(user_id: str, kinds: tuple | None = None) -> None:
+    """Cancel a player's listings in memory AND the database, awaited. A listing that outlived the reset could be sold
+    afterwards, carrying the old run's wealth over. Call it inside the reset's user_transaction *before*
+    apply_account_reset: a crash after this loses the escrowed copies; the other order could leave rows that revived
+    after a restart."""
+    for lid in _market_take_down(user_id, kinds):
         await backend.market_delete(lid)
 
 
-def _market_drop_crate_listings(user_id: str) -> None:
-    """Account resets wipe crates and items — listings for either go with them
-    (otherwise listing one just before a reset and cancelling afterwards would
-    dodge the wipe). Trophies survive resets, so trophy listings are untouched."""
-    for lid in [lid for lid, l in _market.items()
-                if l["seller"] == user_id and l["kind"] in ("crate", "item")]:
-        _market.pop(lid, None)
+def _market_cancel_for_reset(user_id: str) -> None:
+    """The same without waiting for the database, for callers that skipped market_purge_for_reset."""
+    for lid in _market_take_down(user_id):
         try:
             asyncio.get_running_loop().create_task(backend.market_delete(lid))
         except RuntimeError:
@@ -30932,6 +30982,7 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
         return sec, f"{emoji('trash')} Cleared <@{target}>'s animal inventory."
     if op == "clear_crates":
         async with user_transaction(target):
+            await market_purge_for_reset(target, ("crate",))
             data[target]["crate_inv"] = {}
             data[target]["crate_lv"] = {}
         admin_audit(admin_id, "clear_crates", target)
@@ -30970,6 +31021,8 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
     if op == "reset_account":
         init_user(target)
         async with user_transaction(target):
+            if _fd_staked(target):
+                return sec, f"{emoji('warning')} <@{target}> is in a Trail Standoff — wait for it to end, then reset."
             await market_purge_for_reset(target)
             apply_account_reset(target, prestige=False)
             gems = data[target]["gems"]
@@ -30977,6 +31030,13 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
         return "danger", (f"`♻️` Reset <@{target}> — gear, level, money, boosts and materials wiped, gems capped at "
                            f"{gems:,}. Prestige count unchanged (no prestige given); badges, titles, tribe and trophies were kept.")
     if op == "delete_account":
+        if _fd_staked(target):
+            return sec, f"{emoji('warning')} <@{target}> is in a Trail Standoff — wait for it to end, then delete."
+        if target in data:
+            async with user_transaction(target):          # nothing parked may wait for them if they play again
+                await market_purge_for_reset(target)
+                lottery_forget(target)
+                _bj_state.pop(target, None)
         data.pop(target, None)
         _dirty_users.discard(target)
         try:
@@ -31010,9 +31070,11 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
     if op == "wipe_crates":
         touched = 0
         for uid, d in list(data.items()):
-            if not (d.get("crate_inv") or d.get("shards") or d.get("crystals") or d.get("craft_queue")):
+            if not (d.get("crate_inv") or d.get("shards") or d.get("crystals") or d.get("craft_queue")
+                    or any(l["seller"] == uid and l["kind"] == "crate" for l in _market.values())):
                 continue
             async with user_transaction(uid):
+                await market_purge_for_reset(uid, ("crate",))
                 data[uid]["crate_inv"]   = {}
                 data[uid]["crate_lv"] = {}
                 data[uid]["shards"]      = {}
@@ -31971,6 +32033,12 @@ def _fd_roles(d: dict) -> tuple[str, str]:
 
 def _fd_busy(uid: str) -> bool:
     return any(x["status"] in ("pending", "active") and uid in (x["a"], x["b"]) for x in _duels.values())
+
+
+def _fd_staked(uid: str) -> bool:
+    """In a running duel (its stake is out of their wallet, so a reset must wait). An unanswered challenge doesn't count:
+    nothing is staked yet and it can't start if the money is gone."""
+    return any((x["status"] == "active" or x.get("escrowed")) and uid in (x["a"], x["b"]) for x in _duels.values())
 
 
 def _fd_day(uid: str) -> dict:
