@@ -39,18 +39,30 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Run the test suites
+        # Every tests/test_*.py runs, several at a time (each in its own folder, see tests/_isolate.py), so a new test
+        # file counts from its first push. One that takes over 10 minutes is killed and counts as failed.
         # A failing suite's last lines are published as an annotation, so the reason shows on the run's summary page.
         run: |
-          for t in v2 races tribe_treasury tribe_teamwork combat_rules hunt_balance gamble_limits events_v3 fight_duel idle_camp myth_fight settings giveaway inspect status lifetime profile crate_balance pi_deploy; do
-            echo "== test_$t"
-            if ! python "tests/test_$t.py" > out.log 2>&1; then
-              cat out.log
-              msg=$(grep -vE '^ +ok ' out.log | tail -n 15 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
-              echo "::error title=test_$t failed::$msg"
-              exit 1
+          export LOGS="$RUNNER_TEMP/test-logs"
+          mkdir -p "$LOGS"
+          printf '%s\n' tests/test_*.py | xargs -P "$(nproc)" -I{} sh -c '
+            log="$LOGS/$(basename "$1" .py)"
+            timeout -k 10 600 python "$1" > "$log.log" 2>&1
+            echo $? > "$log.rc"
+          ' _ {}
+          failed=0
+          for t in tests/test_*.py; do
+            name=$(basename "$t" .py)
+            rc=$(cat "$LOGS/$name.rc")
+            echo "== $name"
+            cat "$LOGS/$name.log"
+            if [ "$rc" != 0 ]; then
+              msg=$(grep -vE '^ +ok ' "$LOGS/$name.log" | tail -n 15 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+              echo "::error title=$name failed (exit $rc, 124 = took too long)::$msg"
+              failed=1
             fi
-            cat out.log
           done
+          exit $failed
 
   deploy:
     needs: test

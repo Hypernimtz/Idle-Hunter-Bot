@@ -57,7 +57,7 @@ def test_every_quest_event_panel_explains_how_to_play_and_what_it_pays():
         txt = json.dumps(comps, ensure_ascii=False)
         assert "How to play" in txt or "Goal:" in txt, key
         assert f"{sp['token_cap']}" in txt and sp["token"][0] in txt, key
-        assert all(a.split("**")[0][:25] in txt or True for a in sp["actions"])
+        assert all(a.split("**")[0][:25] in txt for a in sp["actions"])
         assert _text_len(comps) <= 4000, (key, _text_len(comps))
         # second visit (no first-time intro) too
         assert _text_len(app.build_events_components(U)) <= 4000, key
