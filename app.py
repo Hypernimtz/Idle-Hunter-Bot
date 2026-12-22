@@ -31285,8 +31285,9 @@ async def _save_dirty_slowly() -> None:
 
 async def _flush_dirty_users(only=()):
     """Write the players in ``only`` (the ones the calling transaction touched) and everyone else marked dirty.
-    If the batch fails, retry each row on its own so one unsavable account can't block the rest. Raises SaveFailed
-    only when an account in ``only`` could not be written — the transaction manager then rolls the action back.
+    A row that is already on disk exactly as it is in memory is skipped. If the batch fails, each row is retried on
+    its own so one unsavable account can't block the rest. Raises SaveFailed only when an account in ``only`` could
+    not be written — the transaction manager then rolls the action back.
     ``only`` is written even when it isn't marked: another player's flush may have taken the mark mid-transaction."""
     mine = {str(u) for u in only or ()}
     if mine and len(_dirty_users - mine) > _CLICK_SAVE_MAX:
@@ -31300,20 +31301,8 @@ async def _flush_dirty_users(only=()):
         _dirty_users.clear()
     if not batch_ids:
         return
-    batch = {uid: data[uid] for uid in batch_ids}
-    try:
-        await bulk_save_users(batch)
-        return
-    except Exception as e:
-        print(f"incremental user save failed ({len(batch_ids)} rows), retrying one by one: {e}")
-    failed = []
-    for uid in batch_ids:
-        try:
-            if uid in data:
-                await bulk_save_users({uid: data[uid]})
-        except Exception as e2:
-            failed.append(uid)
-            print(f"  could not save {uid}: {e2}")
+    batch_ids.sort(key=lambda uid: uid not in mine)          # the calling transaction's players first, in one commit
+    failed = await backend.save_changed_users({uid: data[uid] for uid in batch_ids})
     _dirty_users.update(failed)            # retried by the next flush / the periodic autosave
     if mine & set(failed):
         raise backend.SaveFailed(f"could not save {sorted(mine & set(failed))}")

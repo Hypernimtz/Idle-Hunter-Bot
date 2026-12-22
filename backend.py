@@ -406,7 +406,8 @@ async def save_changed_users(users: dict[str, dict], step: int = 10) -> list[str
                 except Exception as e2:
                     failed.append(u)
                     print(f"  could not save {u}: {e2}")
-        await asyncio.sleep(0)
+        if start + step < len(uids):
+            await asyncio.sleep(0)
     return failed
 
 async def delete_user(user_id: str) -> None:
@@ -1487,7 +1488,15 @@ def _snap_user(uid: str):
     if _users_ref is None:
         return _MISSING
     cur = _users_ref.get(uid, _MISSING)
-    return _MISSING if cur is _MISSING else copy.deepcopy(cur)
+    if cur is _MISSING:
+        return _MISSING
+    # The unsold animals can be thousands of names, and copying them one by one was most of the cost of a click.
+    # Names are plain strings, which nothing can change in place, so a copy of the list is already a full copy.
+    memo = {}
+    inv = cur.get("inv")
+    if type(inv) is list and set(map(type, inv)) <= {str}:
+        memo[id(inv)] = inv[:]                 # deepcopy uses this instead of making its own
+    return copy.deepcopy(cur, memo)
 
 
 def _restore_user(uid: str, snap) -> None:

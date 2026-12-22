@@ -465,6 +465,13 @@ def test_a_transaction_is_saved_even_if_another_players_click_took_its_mark():
                 app.data[ids[0]]["money"] = 2
         run(go())
         assert _disk(ids[0])[1] == 2
+
+        async def looks_only():
+            async with app.user_transaction(ids[0]):
+                pass
+        with _CountRows() as c:
+            run(looks_only())
+            assert c.take() == [], "a click that changed nothing writes nothing"
     finally:
         backend._save_users_fn = old
 
@@ -546,6 +553,38 @@ def test_loading_shows_all_players_or_none_and_refuses_commands_meanwhile():
         app.data, app.tribe_data, app._data_loaded_ok = old_data, old_tribes, loaded
         app.register_state_refs(app.data, app.tribe_data)
         backend._saved_sig.clear()
+
+
+def test_the_rollback_copy_of_a_big_animal_list_is_complete_and_separate():
+    ids = _fresh(2)
+    d = app.data[ids[0]]
+    d["inv"] = ["Rabbit", "Red Fox"] * 3000
+    d["alias"] = d["inv"]
+    want = json.dumps(d)
+    snap = backend._snap_user(ids[0])
+    assert json.dumps(snap) == want and snap["inv"] is not d["inv"] and snap["alias"] is snap["inv"]
+    d["inv"].append("Coyote")
+    d["stats"]["x"] = 1
+    assert json.dumps(snap) == want
+
+    async def sell_then_crash():
+        async with app.user_transaction(ids[0]):
+            d["inv"].clear()
+            d["money"] += 10 ** 6
+            raise RuntimeError("crashed")
+    for inv in (["Rabbit"] * 5000, [], [{"name": "Rabbit", "tags": ["old"]}, "Coyote"], None):    # odd old shapes: copied in full
+        d["inv"], d["money"] = inv, 5
+        before = json.dumps(d)
+        if inv and isinstance(inv[0], dict):
+            snap = backend._snap_user(ids[0])
+            inv[0]["tags"].append("new")
+            assert json.dumps(snap) == before
+            inv[0]["tags"].pop()
+        try:
+            run(sell_then_crash())
+        except (RuntimeError, AttributeError):
+            pass
+        assert json.dumps(d) == before, "every animal is back"
 
 
 def _all_tests():
