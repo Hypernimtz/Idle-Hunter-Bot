@@ -1139,6 +1139,7 @@ def apply_level_ups(user_id: str) -> int:
     before = d["level"]
     if d["xp"] >= xp_for_level(d["level"]):
         stamp_crates(user_id)           # crates already held keep the level they were earned at
+        _season_stamp(user_id)          # and so do season rewards waiting to be claimed
     while d["xp"] >= xp_for_level(d["level"]):
         d["xp"]    -= xp_for_level(d["level"])
         d["level"] += 1
@@ -25208,12 +25209,30 @@ def season_progress(user_id: str, stat: str, amount: int = 1, *, absolute: bool 
 def _season_award(user_id: str, st: dict, t: dict) -> tuple:
     """Pay one finished task's Season XP. Returns (level before, level after)."""
     before = season_level(st["xp"])
+    _season_stamp(user_id)
     st["xp"] += t["xp"]
+    _season_stamp(user_id)
     st["tasks_done"] = st.get("tasks_done", 0) + 1
     t["claimed"] = True
     after = season_level(st["xp"])
     analytics(user_id, "season_task", task=t["id"], xp=t["xp"], level=after)
     return before, after
+
+
+def _season_stamp(user_id: str) -> None:
+    """Record the player's level for every season level reached so far that has none yet. Its reward pays by that level, so
+    waiting with the claim until a higher level pays nothing extra (see stamp_crates)."""
+    st = data[user_id].get("season")
+    if isinstance(st, dict) and st.get("id") == SEASON_PASS["id"]:
+        lv = st.setdefault("lv", {})
+        for n in range(1, season_level(st["xp"]) + 1):
+            lv.setdefault(str(n), data[user_id].get("level", 1))
+
+
+def season_pay_level(user_id: str, season_lvl: int) -> int:
+    """The player level a season reward pays by: the one they had when they reached it, never above today's."""
+    now = data[user_id].get("level", 1)
+    return min(now, (season_state(user_id).get("lv") or {}).get(str(season_lvl), now))
 
 
 def _season_unclaimed(st: dict) -> list:
@@ -25281,22 +25300,23 @@ def season_part_text(part: tuple, scale: int | None = None) -> str:
     return str(part[1])
 
 
-def season_reward_text(parts: list, user_id: str | None = None) -> str:
-    scale = crate_value_scale(data[user_id].get("level", 1)) if user_id in data else None
-    return " + ".join(season_part_text(p, scale) for p in parts)
+def season_reward_text(r: dict, user_id: str) -> str:
+    scale = crate_value_scale(season_pay_level(user_id, r["level"]))
+    return " + ".join(season_part_text(p, scale) for p in r["parts"])
 
 
-def _season_grant_part(user_id: str, part: tuple) -> str:
+def _season_grant_part(user_id: str, part: tuple, level: int) -> str:
     d = data[user_id]
     k = part[0]
     if k == "cash":
-        amt = max(1, int(crate_value_scale(d.get("level", 1)) * part[1]))
+        amt = max(1, int(crate_value_scale(level) * part[1]))
         add_money(user_id, amt, "season reward")
         return f"◈ {amt:,}"
     if k == "gems":
         add_gems(user_id, part[1], "season reward")
         return f"{emoji('gem')} {part[1]}"
     if k == "crate":
+        put_crate_levels(user_id, part[1], [level] * part[2])
         ci = d.setdefault("crate_inv", {})
         ci[part[1]] = ci.get(part[1], 0) + part[2]
         return f"{part[2]}× {part[1]}"
@@ -25328,7 +25348,7 @@ def season_claim(user_id: str) -> list:
     st = season_state(user_id)
     lines = []
     for r in season_claimable(user_id):
-        got = [g for g in (_season_grant_part(user_id, p) for p in r["parts"]) if g]
+        got = [g for g in (_season_grant_part(user_id, p, season_pay_level(user_id, r["level"])) for p in r["parts"]) if g]
         st["claimed"].append(r["level"])
         lines.append(f"**Level {r['level']}** — " + ", ".join(got))
     if lines:
@@ -25499,9 +25519,9 @@ def _season_card_label(user_id: str, r: dict) -> dict:
     parts = r["parts"]
     kind = parts[0][0]
     name = parts[0][1] if kind in ("crate", "item", "heal") else ""
-    text = season_reward_text(parts, user_id)
+    text = season_reward_text(r, user_id)
     if len(parts) > 1:                                      # a milestone with several rewards: keep the card short
-        text = f"{season_part_text(parts[0], crate_value_scale(data[user_id].get('level', 1)))} +{len(parts) - 1} more"
+        text = f"{season_part_text(parts[0], crate_value_scale(season_pay_level(user_id, r['level'])))} +{len(parts) - 1} more"
     # the picture's built-in font has no ◈ / × / dashes, so the card says it in plain ASCII (the coin icon already says "money")
     text = text.replace("◈ ", "").replace("×", "x").replace("–", "-").replace("—", "-")
     return {"kind": kind, "name": name, "label": text, "emoji": _season_reward_emoji(parts[0])}
@@ -25642,7 +25662,7 @@ def build_season_view(user_id: str, page: int | None = None, image: bool = True)
         for r in SEASON_REWARDS:
             if first <= r["level"] < first + 10:
                 mark = "✅" if r["level"] in season_state(user_id)["claimed"] else "🟢" if r["level"] <= season_level(season_state(user_id)["xp"]) else "⬜"
-                rows.append(f"{mark} **{r['level']}** — {season_reward_text(r['parts'], user_id)}")
+                rows.append(f"{mark} **{r['level']}** — {season_reward_text(r, user_id)}")
         blocks.append({"type": 10, "content": "\n".join(rows)})
     blocks.append({"type": 10, "content": f"-# Page {page + 1}/{pages} · free track · 🔒 premium track coming soon"})
     nav = [{"type": 2, "style": 2, "label": "◀", "custom_id": f"season:view:{page - 1}:{user_id}", "disabled": page == 0},

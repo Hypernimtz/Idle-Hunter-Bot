@@ -2604,6 +2604,41 @@ def test_claiming_pays_every_unlocked_level_once():
         assert app.season_claim(U) == []                                         # (after the grace period it is closed)
 
 
+def test_season_rewards_pay_by_the_level_they_were_reached_at():
+    d = _sx(money=0)
+    d["level"] = 10
+    d["crate_inv"], d["crate_lv"] = {}, {}
+    task = lambda n: {"id": "t", "desc": "x", "stat": "s", "target": 1, "progress": 1, "xp": n, "done": True, "claimed": False}
+
+    def level_to(n):
+        d["level"], d["xp"] = n - 1, app.xp_for_level(n - 1)
+        app.apply_level_ups(U)
+        d["money"] = 0
+    with season_live():
+        st = app.season_state(U)
+        st["xp"] = 250 * 3                                                       # reached before levels were recorded
+        level_to(11)                                                            # ... counts as the level held now (10)
+        app._season_award(U, st, task(250 * 2))                                 # season levels 4 and 5, at level 11
+        assert st["lv"] == {"1": 10, "2": 10, "3": 10, "4": 11, "5": 11}
+        level_to(900)
+        app._season_award(U, st, task(250 * 5))                                 # season levels 6-10, at level 900
+        rewards = {r["level"]: r["parts"] for r in gd.SEASON_REWARDS[:10]}
+        cash = sum(int(gd.crate_value_scale(10 if n < 4 else 11 if n < 6 else 900) * p[1])
+                   for n, ps in rewards.items() for p in ps if p[0] == "cash")
+        first = next(r for r in gd.SEASON_REWARDS if r["parts"][0][0] == "cash" and r["level"] < 4)
+        assert f"{int(gd.crate_value_scale(10) * first['parts'][0][1]):,}" in app.season_reward_text(first, U)   # shown = paid
+        app.season_claim(U)
+        crates = sum(p[2] for ps in rewards.values() for p in ps if p[0] == "crate")
+        assert d["money"] == cash and sum(n for lv in d["crate_lv"].values() for n in lv.values()) == crates
+        early = sum(p[2] for n, ps in rewards.items() for p in ps if p[0] == "crate" and n < 6)
+        assert sum(n for lv in d["crate_lv"].values() for k, n in lv.items() if int(k) < 900) == early
+        # after a prestige nothing pays more than a reward reached today would
+        st["xp"] += 250
+        app._season_stamp(U)
+        d["level"] = 1
+        assert app.season_pay_level(U, 11) == 1
+
+
 def test_the_pass_is_drawn_page_by_page_with_or_without_a_background():
     from PIL import Image
     d = _sx()
