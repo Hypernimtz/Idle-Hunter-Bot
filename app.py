@@ -16649,27 +16649,15 @@ def _fmt_reward(reward: dict, bold: bool = False) -> str:
         return (f"**{out}**" if bold else out) + f"\n-# {reward['note']}"
     return f"**{out}**" if bold else out
 
-def _crystals_owned_line(user_id: str) -> str:
-    have = [f"{CRYSTAL_ICONS[r]} {crystal_count(user_id, r)}"
-            for r in RARITY_KEYS if crystal_count(user_id, r) > 0]
-    return " · ".join(have) if have else "-# No crystals yet — craft them from shards in `/craft`."
-
 def _crate_shop_sections(user_id: str) -> list:
     """The 6 type-9 crate rows (buy with crystals) — shared by the /craft screen."""
-    inv = data[user_id].get("crate_inv", {})
     sections = []
     for name, crate in CRATE_TIERS.items():
         rarity = crate["rarity"]
         cost   = crate["crystal_cost"]
         have   = crystal_count(user_id, rarity)
-        owned  = inv.get(name, 0)
         can    = have >= cost
-        content = (
-            f"{crate['emoji']} **{name}**\n"
-            f"{CRYSTAL_ICONS[rarity]} **{cost}** {_rarity_label(rarity)} Crystal{'s' if cost != 1 else ''}"
-            f"  ·  you have **{have}**  ·  owned **{owned}**\n"
-            f"-# {crate['description']}"
-        )
+        content = f"{crate['emoji']} **{name}** · {cost} {CRYSTAL_ICONS[rarity]} (you have {have:,})"
         sections.append({
             "type": 9,
             "components": [{"type": 10, "content": content}],
@@ -16884,12 +16872,7 @@ def build_craft_components(user_id: str, notice: str = "", tab: str = None) -> l
         else:
             rows.append({"type": 10, "content": f"-# Need at least {CRYSTAL_SHARD_COST} shards of one rarity to fuse a crystal."})
     elif tab == "crates":
-        owned = _crystals_owned_line(user_id)
-        rows.append({"type": 10, "content": (
-            f"**{CRAFT_TABS['crates'][0]}**\n"
-            f"-# Spend crystals on crates, then press **Open Crate**.\n\n"
-            f"Your crystals: {owned}")})
-        rows.append({"type": 14, "divider": False, "spacing": 1})
+        rows.append({"type": 10, "content": "-# Spend crystals on crates, then press **Open Crate**."})
         rows.extend(_crate_shop_sections(user_id))
     else:
         rows.append({"type": 10, "content": (
