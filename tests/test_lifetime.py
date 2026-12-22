@@ -261,6 +261,20 @@ def test_common_init_sends_it_for_admins_but_never_for_players():
         app.BOT_ADMIN_ID.remove(admin)
 
 
+def test_leaderboard_rows_fit_a_phone_and_the_controls_share_one_row():
+    names = {"7": "Wmwolfgang_the_unstoppable_hunt3", "8": "shorty"}
+    for uid, nm in names.items():
+        app.init_user(uid)
+        app.data[uid]["username"] = nm
+    assert app._lb_name("shorty") == "shorty" and len(app._lb_name(names["7"])) <= 18 and app._lb_name(names["7"]).endswith("…")
+    for mode, other in (("hunter", "tribe"), ("tribe", "hunter")):
+        comps = app.build_leaderboard_v2_components("7", None, mode, "global", "Level", 0, "all")[0]["components"]
+        rows = [c["components"] for c in comps if c["type"] == 1]
+        assert [b["custom_id"] for b in rows[0]] == ["lb:prev:7", "lb:next:7", "lb:scope:7", f"lb:mode:{other}:7"]
+        assert len(rows) == (4 if mode == "hunter" else 2)             # page/scope/mode, stat, period, menu
+        assert names["7"] not in json.dumps(comps)
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 

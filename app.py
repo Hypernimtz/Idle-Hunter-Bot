@@ -18892,6 +18892,11 @@ def _lb_cached(key: tuple, build):
     _LB_CACHE[key] = (now, ranked)
     return ranked
 
+def _lb_name(name: str) -> str:
+    """A name short enough that a leaderboard row stays on one phone line."""
+    return name if len(name) <= 18 else name[:17].rstrip() + "…"
+
+
 def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
                                      scope: str = "global", stat: str = "Level",
                                      page: int = 0, period: str = "all") -> list:
@@ -18921,7 +18926,7 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
                 val_str = f"{emoji('fire')} **{val:,}** day{'' if val == 1 else 's'}"
             you    = " ← you" if uid == user_id else ""
             fb = featured_badge_suffix(uid)
-            lines.append(f"{medals.get(pos, f'**#{pos+1}**')} `{get_username(uid)}`{fb} — {val_str}{you}")
+            lines.append(f"{medals.get(pos, f'**#{pos+1}**')} `{_lb_name(get_username(uid))}`{fb} — {val_str}{you}")
         vpos   = next((i for i, u in enumerate(ranked) if u == user_id), None)
         footer = f"-# Your rank: **#{vpos+1}**" if vpos is not None else "-# Not ranked."
         scope_label  = f"{guild.name} Server" if scope == "server" and guild else "Global"
@@ -18954,7 +18959,7 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
             cnt = 1 + len(tribe_data[tname]["roles"]["officer"]) + len(tribe_data[tname]["roles"]["members"])
             you = " ← your tribe" if tname == vtribe else ""
             _emb = _tribe_emblem(tribe_data[tname])
-            lines.append(f"{medals.get(pos, f'**#{pos+1}**')} {_emb + ' ' if _emb else ''}**{tname}** — Lv. {lv} · {cnt} members{you}")
+            lines.append(f"{medals.get(pos, f'**#{pos+1}**')} {_emb + ' ' if _emb else ''}**{_lb_name(tname)}** — Lv. {lv} · {cnt} members{you}")
         vpos   = next((i for i, t in enumerate(ranked) if t == vtribe), None)
         footer = f"-# Tribe rank: **#{vpos+1}**" if vpos is not None else "-# Not ranked."
         scope_label = f"{guild.name} Server" if scope == "server" and guild else "Global"
@@ -18966,11 +18971,18 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
 
     # Page arrows sit right under the list (not buried at the bottom) and are grey.
     total_pages = max(1, (total + PS - 1) // PS)   # `total` = size of the ranking just shown
+    # The last two buttons name what they switch TO: the other scope, and hunters or tribes.
     components = [{"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀ Prev",
+        {"type": 2, "style": 2, "label": "◀",
          "custom_id": f"lb:prev:{user_id}", "disabled": (page == 0)},
-        {"type": 2, "style": 2, "label": "Next ▶",
+        {"type": 2, "style": 2, "label": "▶",
          "custom_id": f"lb:next:{user_id}", "disabled": (page >= total_pages - 1)},
+        {"type": 2, "style": 1, "label": "Global" if scope == "server" else "Server",
+         "emoji": emoji_partial("globe_with_meridians" if scope == "server" else "home"),
+         "custom_id": f"lb:scope:{user_id}"},
+        {"type": 2, "style": 1, "label": "Tribes" if mode == "hunter" else "Hunters",
+         "emoji": emoji_partial("tribe" if mode == "hunter" else "profile"),
+         "custom_id": f"lb:mode:{'tribe' if mode == 'hunter' else 'hunter'}:{user_id}"},
     ]}]
     if mode == "hunter":
         stat_options = [{"label": s, "value": s, "default": (s == stat),
@@ -18989,18 +19001,6 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
              "custom_id": f"lb:period:weekly:{user_id}"},
         ]})
 
-    components.append({"type": 1, "components": [
-        {"type": 2, "style": 3 if mode == "hunter" else 1, "label": "Hunters", "emoji": emoji_partial("profile"),
-         "custom_id": f"lb:mode:hunter:{user_id}"},
-        {"type": 2, "style": 3 if mode == "tribe" else 1, "label": "Tribes", "emoji": emoji_partial("tribe"),
-         "custom_id": f"lb:mode:tribe:{user_id}"},
-    ]})
-    scope_label_btn = "Global" if scope == "server" else "Server"
-    scope_key_btn   = "globe_with_meridians" if scope == "server" else "home"
-    components.append({"type": 1, "components": [
-        {"type": 2, "style": 1, "label": scope_label_btn, "emoji": emoji_partial(scope_key_btn),
-         "custom_id": f"lb:scope:{user_id}"},
-    ]})
     components.append(ui_footer(user_id))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": content},
