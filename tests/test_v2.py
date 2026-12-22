@@ -574,7 +574,7 @@ def test_animal_fight_ko_no_loss_and_rookie_protection():
     try:
         app.data[u]["fight"] = {"kind": "animal", "animal": "Western Coyote", "biome": "village",
                                 "eid": "kox", "mhp": 10_000, "mhp_max": 10_000, "turn": 1,
-                                "guard": False, "aim": False, "log": [], "bonus": "normal"}
+                                "tell": {"m": "quick"}, "log": [], "bonus": "normal"}
         app.data[u]["health"]["hp"] = 1
         out = app.animal_fight_turn(u, "attack")
         assert out["kind"] == "ko"
@@ -588,7 +588,7 @@ def test_animal_fight_ko_no_loss_and_rookie_protection():
         # second KO does NOT get rookie protection
         app.data[u]["fight"] = {"kind": "animal", "animal": "Western Coyote", "biome": "village",
                                 "eid": "kox2", "mhp": 10_000, "mhp_max": 10_000, "turn": 1,
-                                "guard": False, "aim": False, "log": [], "bonus": "normal"}
+                                "tell": {"m": "quick"}, "log": [], "bonus": "normal"}
         app.data[u]["health"]["hp"] = 1
         out2 = app.animal_fight_turn(u, "attack")
         assert out2["kind"] == "ko"

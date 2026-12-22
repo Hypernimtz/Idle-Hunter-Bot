@@ -665,6 +665,56 @@ def test_the_colossus_horn_comes_with_the_third_win():
     app._theme_state.update(fri={}, sat={})
 
 
+def test_colossus_rewards_reading_it_and_staggers_for_everyone():
+    tt._reset()
+    app._theme_state.update(fri={}, sat={})
+    real = _theme(5)
+    try:
+        users = [f"c{i}" for i in range(3)]
+        for u in users:
+            tt._mk_user(u, level=300)
+            app.data[u]["tool"] = "Cosmic RPG"
+        ss, R = app._sat_state(), ED.RAMPAGE
+        ss["minions"], ss["boss_hp"], ss["boss_max"] = 0, 10 ** 6, 10 ** 6
+
+        def clash(u, act):
+            sat = app._theme_day(u).setdefault("sat", {"eng": 0, "last": 0.0})
+            sat["last"], sat["eng"] = 0.0, min(sat["eng"], 5)
+            app.data[u]["health"]["hp"] = 100
+            hp = ss["boss_hp"]
+            msg = app._sat_engage(u, act)
+            return hp - ss["boss_hp"], 100 - app.data[u]["health"]["hp"], msg
+        random.seed(3)
+        good, bad = [], []
+        for _ in range(60):
+            for right in (True, False):
+                ss["down"] = ss["stagger"] = 0
+                best = app.FIGHT_TELLS[app._sat_tell(users[0])["m"]]["best"]
+                (good if right else bad).append(clash(users[0], best if right else "attack"))      # attack never answers its moves
+        avg = lambda rows, i: sum(r[i] for r in rows) / len(rows)
+        assert avg(good, 0) > 1.5 * avg(bad, 0) and avg(good, 1) < 0.7 * avg(bad, 1)
+        assert "Good read" in good[0][2] and "beats" in bad[0][2]
+        # good answers from different hunters add up; then it is down for whoever clashes next
+        ss["down"] = ss["stagger"] = 0
+        for i in range(R["stagger_need"]):
+            u = users[i % 3]
+            msg = clash(u, app.FIGHT_TELLS[app._sat_tell(u)["m"]]["best"])[2]
+        assert "crashes to its knees" in msg and ss["down"] == R["down_clashes"]
+        assert app._sat_tell(users[2]) == {"m": "open"} and clash(users[2], "dodge")[1] == 0
+        # a double click or an old button spends nothing
+        d = app._theme_day(users[0])["sat"]
+        d["last"] = 0.0
+        eng = d["eng"]
+        assert app._theme_action(users[0], f"sat_dodge.{eng}", []) and d["eng"] == eng + 1
+        d["last"] = 0.0
+        assert app._theme_action(users[0], f"sat_dodge.{eng}", []) == "" and app._theme_action(users[0], "sat_engage", []) == ""
+        assert d["eng"] == eng + 1
+        blob = str(app.build_theme_panel(users[0]))
+        assert f"sat_attack.{eng + 1}" in blob and "sat_claim" in blob
+    finally:
+        app.current_theme = real
+
+
 def test_saturday_rampage_cannot_start_in_the_middle_of_a_fight():
     tt._reset()
     app._theme_state.update(fri={}, sat={})

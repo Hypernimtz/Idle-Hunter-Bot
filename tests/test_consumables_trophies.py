@@ -55,14 +55,14 @@ def test_loch_silt_sample_is_a_small_nudge_not_a_triple():
 
 
 def test_phoenix_saves_you_mid_fight_once_a_day():
-    d = tm._mk("7912", hp=1)
+    d = tm._mk("7912", hp=1, tell="quick")
     _equip(d, "Everburning Ember")
     with tm._Dice([1, 1]):                                    # your punch lands, and so does the monster's attack
         out = tm._turn("7912", "punch")
     assert out["kind"] == "ongoing", out
     assert d["health"]["hp"] == 30 and d["_boss"] is not None
     assert any("rise from the ashes" in line for line in d["_boss"]["log"])
-    d["health"]["hp"] = 1
+    d["health"]["hp"], d["_boss"]["tell"] = 1, {"m": "quick"}
     with tm._Dice([1, 1]):
         out2 = tm._turn("7912", "punch")
     assert out2["kind"] == "death"                            # once per day only

@@ -348,5 +348,10 @@
     "key": "2026-12-22-smoother-bot",
     "title": "A smoother bot",
     "message": "• Fewer slow moments, mostly just after midnight and when the week changes.\n• **Explore** maps are drawn about twice as fast and look the same.\n• Players with thousands of unsold animals get quicker buttons.\n• Right after a restart, commands answer **Still Starting Up** until everything is loaded, so nothing you do gets lost."
+  },
+  {
+    "key": "2026-12-22-fights-are-fights",
+    "title": "Fights are fights now",
+    "message": "Creatures show their next move, and you pick the answer:\n• **Quick strike:** Defend\n• **Crushing blow:** Dodge\n• **On guard or charging up:** Power Attack\n• **Wide open:** Attack\nNot sure what's coming? **Defend** is the safe pick.\n\n• This works for **mythic creatures** and **dangerous animals**. Mashing one button won't beat a mythic any more.\n• **Saturday's Colossus:** every fight is a choice too. Six good answers, from anyone, knock it down, and the next three fights hit harder.\n• **Tribe boss:** from Monday it's a week-long hunt for the whole tribe. Each hunter can deal up to 350 damage a day, and its health fits how many of you are active.\n• A fight you're already in carries on with the new rules."
   }
 ]
