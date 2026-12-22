@@ -445,6 +445,33 @@ def test_help_opens_on_start_here_and_every_command_is_still_reachable():
     assert "Tribe & friends" in seen[0] and "Page 1/" in seen[1] and "Page 2/" in seen[2] and "Start here" in seen[3]
 
 
+def test_camp_trophies_and_parties_are_introduced_once_and_one_at_a_time():
+    d = tt._mk_user(U, level=1, money=0)
+
+    def reset(**kw):
+        d.update({"prestige": 0, "explore_mode": False, "level": 1, "stats": {"lifetime_hunts": 500}, "feature_notes": {},
+                  "myth_items": {}, "hunters_path": {"completed": True}, "onboarding": {"completed": True}, **kw})
+        d["idle"]["stacks"] = 0
+    reset()
+    got = []
+    for lvl in range(1, 60):
+        d["level"] = lvl
+        n = app.next_feature_note(U, {})
+        if n:
+            got.append((n[0], lvl))
+            assert "\n" not in n[2] and len(n[2]) < 190 and "nav:" in n[4]
+            assert app.next_feature_note(U, {}) is None                              # the next one waits
+            d["feature_notes"] = {k: 1 for k in d["feature_notes"]}
+    assert got == [("camp", 5), ("trophies", 15), ("party", 20)]
+    reset(level=22, stats={"lifetime_hunts": 50})                                    # several fit at once: still only one now
+    assert app.next_feature_note(U, {}) and len(d["feature_notes"]) == 1 and app.next_feature_note(U, {}) is None
+    reset(level=300)
+    assert app.next_feature_note(U, {}) is None                                      # an old hand isn't told the basics
+    reset(level=6)
+    d["idle"]["stacks"] = 1
+    assert app.next_feature_note(U, {}) is None                                      # already has a camp
+
+
 def test_the_first_tools_are_described_in_plain_words():
     assert set(gd.ROLE_PLAIN) == set(gd.ROLE_INFO)
     for n, info in gd.TOOLS.items():

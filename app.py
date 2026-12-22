@@ -7344,11 +7344,20 @@ FEATURE_NOTE_GAP_S = 600      # at least this long between two "new for you" lin
 def _feature_notes(user_id: str) -> list:
     """(key, is it time?, the line, button label, button id): shown once each, the first that fits."""
     d = data[user_id]
-    hunts = d.get("stats", {}).get("lifetime_hunts", 0)
+    hunts, lvl = d.get("stats", {}).get("lifetime_hunts", 0), d.get("level", 1)
     return [
         ("explore", FEATURE_EXPLORE and 10 <= hunts < 200 and not explore_enabled(user_id) and not d.get("explore"),
          "🧭 **Want to walk while you hunt?** Explore Mode puts you on a small map: move, aim, fire. Switch back any time.",
          "Try Explore Mode", f"explore:on:{user_id}"),
+        ("camp", 5 <= lvl < 20 and not d.get("idle", {}).get("stacks", 0),
+         f"{emoji('idle_camp')} **New for you: Hunting Camp.** Station a hunter for ◈ {IDLE_COST:,} and they catch animals while you're away.",
+         "Open Camp", f"nav:idle:{user_id}"),
+        ("trophies", HUNTERS_PATH_MYTH_LEVEL <= lvl < 30 and not d.get("myth_items"),
+         f"{emoji('trophy')} **New for you: trophies.** Beat a Mythical creature and keep its trophy: use it for a boost that lasts hours.",
+         "Open Collection", f"nav:guide:{user_id}"),
+        ("party", 20 <= lvl < 35,
+         f"{emoji('tribe')} **New for you: hunting parties.** Hunt the same region as a tribemate within {TRIBE_PARTY_WINDOW_MIN} minutes "
+         "and rare animals show up more.", "Open Tribe", f"nav:tribe:{user_id}"),
     ]
 
 
@@ -21333,6 +21342,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await explore_show(interaction, owner_id)
         else:
             await smart_update_v2(interaction, comps)
+        if result and result.get("ok") and comps is None:
+            await maybe_send_feature_note(interaction, owner_id, result)
         if result and result.get("ok"):
             await check_everything(interaction, owner_id)
         return
