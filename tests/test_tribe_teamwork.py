@@ -359,6 +359,61 @@ def test_new_treasury_upgrades_are_purchasable():
         assert td["upgrades"][key] == 1
 
 
+def test_tribe_info_and_roles_show_a_page_at_a_time_and_lose_nobody():
+    tt._reset()
+    ids = [str(700000000000000000 + i) for i in range(34)]
+    for i, u in enumerate(ids):
+        tt._mk_user(u, level=10 + i, username=(f"{i:02d}_" + "w" * 32)[:32])
+    app.init_tribe("A: tribe, long name with : in it", ids[0])
+    name = "A: tribe, long name with : in it"
+    td = app.tribe_data[name]
+    td["description"], td["max_members"] = "W" * 200, 40
+    td["roles"].update(officer=ids[1:4], members=ids[4:29], recruits=ids[29:])
+    for u in ids:
+        app.data[u]["tribe"] = name
+    outsider = tt._mk_user("700000000000000999", level=1)
+    me = "700000000000000999"
+
+    def walk(cs):
+        for c in cs:
+            yield c
+            yield from walk(c.get("components", []))
+    text = lambda p: "\n".join(c["content"] for c in walk(p) if c["type"] == 10)
+    btn = lambda p, start: next(c for c in walk(p) if c["type"] == 2 and c["label"].startswith(start))
+
+    def press(panel_btn, uid):                                       # a real press; gives back the panel it draws
+        import test_races as tr
+        with tr.Harness() as h:
+            run(app._dispatch_component(tr.FakeInteraction(uid, panel_btn["custom_id"])))
+        assert h.panels, (panel_btn, h.ephemerals)
+        return h.panels[-1]
+
+    main = app.build_tribe_info_components(me, name)
+    assert text(main).count("— Lv.") == 5 and "00_" in text(main) and "33_" in text(main) and text(main).count("\n") < 14
+    page, seen = press(btn(main, "Members"), me), ""                 # someone from outside the tribe can look too
+    assert btn(page, "◀ Prev")["disabled"]
+    for _ in range(9):
+        assert text(page).count("— Lv.") <= 10 and len(text(page)) < 4000
+        seen += text(page)
+        if btn(page, "Next")["disabled"]:
+            break
+        page = press(btn(page, "Next"), me)
+    assert all(f"`{app.get_username(u)}`" in seen for u in ids) and "page 4/4" in text(page)
+    assert text(press(btn(page, "◀ Tribe Info"), me)) == text(main)
+    roles, seen = app.build_tribe_components(ids[0], name, "roles"), ""
+    assert btn(roles, "◀ Prev")["disabled"] and "Leader" in text(roles)
+    for _ in range(9):
+        seen += text(roles)
+        assert len(list(walk(roles))) <= 40 and len(text(roles)) < 4000
+        if btn(roles, "Next")["disabled"]:
+            break
+        roles = press(btn(roles, "Next"), ids[0])
+    assert all(f"`{app.get_username(u)}`" in seen for u in ids) and "Recruits" in text(roles)
+    app.tribe_data.pop(name)
+    for u in ids:
+        app.data[u]["tribe"] = None
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 

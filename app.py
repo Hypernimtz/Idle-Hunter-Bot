@@ -151,6 +151,7 @@ from game_data import (
     SHIP_DIVES_DAY, SHIP_SPOTS, SHIP_SHOP,
     DUCK_BREAD_DAY, DUCK_FEED_CHUNK, DUCK_GOAL_BASE, DUCK_CONTRIB_MIN, DUCK_ENDINGS,
 )
+import hashlib
 import backend
 from contextlib import asynccontextmanager
 from backend import (
@@ -18210,6 +18211,8 @@ def _build_tribe_teamwork_page(user_id: str, tribe_name: str, td: dict, page: st
 
 def build_tribe_components(user_id: str, tribe_name: str,
                             page: str = "main", sort_mode: str = "rank") -> list:
+    page, _, _sub = page.partition("-")                  # "roles-2" = page 3 of the Roles list
+    sub_page   = int(_sub) if _sub.isdigit() else 0
     td         = tribe_data[tribe_name]
     _ensure_tribe_fields(td)
     roster     = tribe_roster(tribe_name, repair=True)   # each player once, highest role
@@ -18409,18 +18412,26 @@ def build_tribe_components(user_id: str, tribe_name: str,
             since = td.get("member_since", {}).get(u, now)
             done  = int(since) + TRIBE_RECRUIT_PROBATION_H * 3600
             return f" — full member <t:{done}:R>" if done > now else " — promoting soon"
+        rest   = [(u, "member") for u in groups["member"]] + [(u, "recruit") for u in groups["recruit"]]
+        pages  = max(1, -(-len(rest) // TRIBE_LIST_PER_PAGE))
+        pg     = max(0, min(sub_page, pages - 1))
+        shown  = rest[pg * TRIBE_LIST_PER_PAGE:(pg + 1) * TRIBE_LIST_PER_PAGE]
         content = (
-            f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Roles\n"
-            f"-# Recruits become full Members after {TRIBE_RECRUIT_PROBATION_H}h."
-            + _grp("`👑` Leader", groups["leader"])
-            + _grp(f"{emoji('military_medal')} Officers", groups["officer"])
-            + _grp("`🧑` Members", groups["member"])
-            + _grp(f"{emoji('seedling')} Recruits", groups["recruit"], _prob)
-        )
+            (_grp("`👑` Leader", groups["leader"]) + _grp(f"{emoji('military_medal')} Officers", groups["officer"]) if pg == 0 else "")
+            + _grp("`🧑` Members", [u for u, r in shown if r == "member"])
+            + _grp(f"{emoji('seedling')} Recruits", [u for u, r in shown if r == "recruit"], _prob)
+        ).replace("\n\n", "\n").strip()
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+            {"type": 10, "content": f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Roles\n"
+                                    f"-# Recruits become full Members after {TRIBE_RECRUIT_PROBATION_H}h."},
+            _nav_row(),
+            *([{"type": 1, "components": [
+                {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": f"tribe:nav:roles-{pg - 1}:{user_id}", "disabled": pg == 0},
+                {"type": 2, "style": 2, "label": f"{pg + 1}/{pages}", "custom_id": f"tribe:nav:roles:{user_id}", "disabled": True},
+                {"type": 2, "style": 2, "label": "Next ▶", "custom_id": f"tribe:nav:roles-{pg + 1}:{user_id}", "disabled": pg >= pages - 1},
+            ]}] if pages > 1 else []),
             {"type": 10, "content": content},
-            {"type": 14, "divider": True, "spacing": 1},
-            _nav_row(), _util_row(),
+            _util_row(),
         ]}]
 
     elif page == "log":
@@ -22875,6 +22886,19 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
  
 
     # ── TRIBE NAVIGATION ──────────────────────
+    if parts[0] == "tribeinfo":                      # /tribe info works for any tribe, not just your own
+        owner_id = parts[-1]
+        if str(interaction.user.id) != owner_id:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+            return
+        tribe_nm = next((t for t in tribe_data if _tribe_ref(t) == parts[2]), None)
+        if tribe_nm is None:
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That tribe doesn't exist any more.", 0xE74C3C)
+            return
+        await smart_update_v2(interaction, build_tribe_info_components(
+            owner_id, tribe_nm, int(parts[1]) if parts[1].isdigit() else None))
+        return
+
     if parts[0] == "tribe":
         action   = parts[1]
         owner_id = parts[-1]
@@ -26437,27 +26461,56 @@ async def _tribe_menu_send(interaction: discord.Interaction, user_id: str):
         return
     await send_v2_followup(interaction, build_tribe_components(user_id, tribe_nm, "main"))
 
-def _tribe_info_text(tribe_name: str) -> str:
+TRIBE_LIST_PER_PAGE = 10
+
+
+def _tribe_member_line(uid: str, role: str) -> str:
+    return (f"{_TRIBE_ROLE_ICON.get(role, '`🧑`')} `{get_username(uid)}`{featured_badge_suffix(uid)} — "
+            f"Lv. {data.get(uid, {}).get('level', '?')}")
+
+
+def _tribe_ref(tribe_name: str) -> str:
+    """A short stand-in for a tribe's name inside a button id (names can be long and hold any character)."""
+    return hashlib.sha1(tribe_name.encode()).hexdigest()[:12]
+
+
+def build_tribe_info_components(user_id: str, tribe_name: str, page: int | None = None) -> list:
+    """/tribe info: the tribe at a glance with its top five; with `page`, the whole roster ten at a time."""
     td = tribe_data[tribe_name]
     _ensure_tribe_fields(td)
-    roster  = [(uid, _TRIBE_ROLE_ICON.get(role, "`🧑`")) for uid, role in tribe_roster(tribe_name)]
-    total   = len(roster)
-    mlist   = "\n".join(
-        f"{ic} `{get_username(uid)}`{featured_badge_suffix(uid)} — Lv. {data.get(uid, {}).get('level', '?')}"
-        for uid, ic in roster[:25]
-    )
-    desc = f"\n`📝` *{td['description']}*\n" if td.get("description") else ""
-    _tn = tribe_xp_to_next(td['level'])
-    return (
-        f"### {TRIBE_EMOJIS['tribe']} {_tribe_emblem(td) + ' ' if _tribe_emblem(td) else ''}{tribe_name}{desc}\n"
-        f"{USER_EMOJIS['levels']} **Level {td['level']}**"
-        + (f" · {USER_EMOJIS['xp']} {td['xp']:,}/{_tn:,} XP\n" if td['level'] < TRIBE_LEVEL_CAP else " · **MAX**\n")
-        + f"{TRIBE_EMOJIS['members']} **{total}/{td['max_members']}** members\n"
-        f"{TRIBE_EMOJIS['luck_boost']} **{td['luck_boost']}%** · "
-        f"{TRIBE_EMOJIS['sell_boost']} **{td['sell_price_boost']}%** · "
-        f"{TRIBE_EMOJIS['xp_boost']} **{td['xp_boost']}%**\n\n"
-        f"**Members:**\n{mlist}"
-    )
+    roster = tribe_roster(tribe_name)
+    title = f"### {TRIBE_EMOJIS['tribe']} {_tribe_emblem(td) + ' ' if _tribe_emblem(td) else ''}{tribe_name}"
+    ref = _tribe_ref(tribe_name)
+
+    def _b(label, sub, disabled=False):
+        return {"type": 2, "style": 2, "label": label, "custom_id": f"tribeinfo:{sub}:{ref}:{user_id}", "disabled": disabled}
+    if page is not None:
+        pages = max(1, -(-len(roster) // TRIBE_LIST_PER_PAGE))
+        page = max(0, min(page, pages - 1))
+        shown = roster[page * TRIBE_LIST_PER_PAGE:(page + 1) * TRIBE_LIST_PER_PAGE]
+        comps = [
+            {"type": 10, "content": f"{title}\n-# {len(roster)}/{td['max_members']} members · page {page + 1}/{pages}"},
+            {"type": 1, "components": [_b("◀ Prev", page - 1, page == 0), _b("Next ▶", page + 1, page >= pages - 1),
+                                       _b("◀ Tribe Info", "main")]},
+            {"type": 10, "content": "\n".join(_tribe_member_line(uid, role) for uid, role in shown) or "-# Nobody here."},
+        ]
+    else:
+        to_next = tribe_xp_to_next(td['level'])
+        top = sorted(roster, key=lambda m: -(data.get(m[0], {}).get("level") or 0))[:5]
+        body = (
+            (f"*{td['description']}*\n" if td.get("description") else "")
+            + f"{USER_EMOJIS['levels']} **Level {td['level']}**"
+            + (f" · {USER_EMOJIS['xp']} {td['xp']:,}/{to_next:,} XP\n" if td['level'] < TRIBE_LEVEL_CAP else " · **MAX**\n")
+            + f"{TRIBE_EMOJIS['luck_boost']} **{td['luck_boost']}%** · {TRIBE_EMOJIS['sell_boost']} **{td['sell_price_boost']}%** · "
+              f"{TRIBE_EMOJIS['xp_boost']} **{td['xp_boost']}%**\n"
+            f"`👑` Leader: `{get_username(td['roles']['leader'])}`\n"
+            "**Highest levels**\n" + "\n".join(_tribe_member_line(uid, role) for uid, role in top))
+        comps = [
+            {"type": 10, "content": title},
+            {"type": 1, "components": [_b(f"Members ({len(roster)}/{td['max_members']})", 0)]},
+            {"type": 10, "content": body},
+        ]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
 async def _tribe_do_invite(inviter_id: str, tribe_name: str,
                            target_id: str, inviter_name: str) -> tuple[bool, str]:
@@ -26603,8 +26656,7 @@ async def tribe_info_cmd(interaction: discord.Interaction, name: str = None):
     if not target or target not in tribe_data:
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Tribe not found.", 0xE74C3C)
         return
-    await send_v2_followup(interaction, [{"type": 17, "accent_color": _accent(user_id),
-        "spoiler": False, "components": [{"type": 10, "content": _tribe_info_text(target)}]}])
+    await send_v2_followup(interaction, build_tribe_info_components(user_id, target))
 
 bot.tree.add_command(tribe_group)
 
