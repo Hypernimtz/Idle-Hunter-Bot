@@ -1049,10 +1049,67 @@ def hunt_cooldown_s(user_id: str) -> float:
     cd = get_total_boosts(user_id).get("cd", 0)
     return max(1.0, (HUNT_COOLDOWN - cd) * ev_hunt_cd_mult())
 
+# ── CRATE LEVELS ──  Crate money scales with level, and a crate is worth what it was worth when you GOT it, so saving
+# crates up pays nothing extra. d["crate_lv"] = {crate: {level: count}}. Only level-ups raise a level, so it is enough
+# to record everything not yet recorded just before one. Crates listed on the market are still yours until they sell,
+# and a sale carries their level to the buyer.
+def stamp_crates(user_id: str) -> None:
+    """Record the current level on every crate that has none yet."""
+    d = data[user_id]
+    held = {name: int(n) for name, n in (d.get("crate_inv") or {}).items() if n > 0}
+    for lst in _market.values():
+        if lst["seller"] == user_id and lst.get("kind") == "crate":
+            held[lst["item"]] = held.get(lst["item"], 0) + int(lst["qty"])
+    known = d.get("crate_lv") or {}
+    level = str(d.get("level", 1))
+    out = {}
+    for name in set(held) | set(known):
+        batches = dict(known.get(name, {}))
+        extra = held.get(name, 0) - sum(batches.values())
+        if extra > 0:
+            batches[level] = batches.get(level, 0) + extra
+        while extra < 0 and batches:            # removed some other way: forget the highest levels first
+            top = max(batches, key=int)
+            cut = min(batches[top], -extra)
+            batches[top] -= cut
+            extra += cut
+            if not batches[top]:
+                del batches[top]
+        if batches:
+            out[name] = batches
+    d["crate_lv"] = out
+
+
+def take_crate_levels(user_id: str, name: str, n: int) -> list[int]:
+    """Call BEFORE removing n crates. Returns the level each was earned at, lowest first."""
+    stamp_crates(user_id)
+    batches = data[user_id]["crate_lv"].get(name, {})
+    out: list[int] = []
+    for lv in sorted(batches, key=int):
+        cut = min(batches[lv], n - len(out))
+        out += [int(lv)] * cut
+        batches[lv] -= cut
+        if not batches[lv]:
+            del batches[lv]
+        if len(out) >= n:
+            break
+    return out + [data[user_id].get("level", 1)] * (n - len(out))
+
+
+def put_crate_levels(user_id: str, name: str, levels: list[int]) -> None:
+    """Crates arriving with a level of their own keep it. Call BEFORE adding them to the bag."""
+    stamp_crates(user_id)
+    batches = data[user_id]["crate_lv"].setdefault(name, {})
+    for lv in levels:
+        batches[str(lv)] = batches.get(str(lv), 0) + 1
+
+
 def apply_level_ups(user_id: str) -> int:
     """Roll surplus XP into levels and pay the level-up cash bonus. Returns levels gained."""
     d = data[user_id]
     before = d["level"]
+    if d["xp"] >= xp_for_level(d["level"]):
+        stamp_crates(user_id)           # crates already held keep the level they were earned at
     while d["xp"] >= xp_for_level(d["level"]):
         d["xp"]    -= xp_for_level(d["level"])
         d["level"] += 1
@@ -16058,7 +16115,7 @@ def apply_account_reset(user_id: str, prestige: bool = False) -> int:
         # items wipe too, or a player could launder shards/crystals into
         # crafted items (Iron Plating, Lucky Hammer, ...) right before a
         # reset and dodge the wipe entirely.
-        "crate_inv": {}, "shards": {}, "crystals": {}, "craft_queue": [],
+        "crate_inv": {}, "crate_lv": {}, "shards": {}, "crystals": {}, "craft_queue": [],
         "items": {}, "item_buffs": {},
         # Run-scoped state that used to survive the wipe: quests (their rewards are priced for the
         # old level — finishing one, resetting, then claiming would hand a level-1 hunter a huge XP
@@ -19415,17 +19472,17 @@ async def _tree_gate(interaction: discord.Interaction) -> bool:
 bot.tree.interaction_check = _tree_gate
 
 
-def _convert_dead_reward(user_id: str, reward: dict, source: str, why: str) -> None:
+def _convert_dead_reward(user_id: str, reward: dict, source: str, why: str, level: int | None = None) -> None:
     """A reward that would do nothing (duplicate title, boost already at the cap) turns into coins,
     rewritten in place so the result screen shows what the player actually got."""
-    amount = max(1, int(CRATE_DUPLICATE_PAYOUT_X * crate_value_scale(data[user_id].get("level", 1))))
+    amount = max(1, int(CRATE_DUPLICATE_PAYOUT_X * crate_value_scale(level or data[user_id].get("level", 1))))
     reward.clear()
     reward.update({"type": "money", "amount": amount, "note": f"{why} — paid out in coins instead"})
     add_money(user_id, amount, source)
     data[user_id]["total_money_earned"] = data[user_id].get("total_money_earned", 0) + amount
 
 
-def _apply_reward_simple(user_id: str, reward: dict, source: str = "reward") -> None:
+def _apply_reward_simple(user_id: str, reward: dict, source: str = "reward", level: int | None = None) -> None:
     """Apply a money/gems/perm_boost/temp_boost/title/item reward dict (the
     shape open_crate() and roll_scratch_pad_prize() both produce) to a user.
     Shared so crate opening and the Scratch Pad don't duplicate this branch
@@ -19439,7 +19496,7 @@ def _apply_reward_simple(user_id: str, reward: dict, source: str = "reward") -> 
         add_gems(user_id, reward["amount"], source)
     elif reward["type"] == "perm_boost":
         if data[user_id].get("boosts", {}).get(reward["stat"], 0) >= MAX_PERSONAL_BOOST:
-            _convert_dead_reward(user_id, reward, source, "your permanent boost is already maxed")
+            _convert_dead_reward(user_id, reward, source, "your permanent boost is already maxed", level)
         else:
             add_personal_boost(user_id, reward["stat"], reward["amount"])
     elif reward["type"] == "temp_boost":
@@ -19450,7 +19507,7 @@ def _apply_reward_simple(user_id: str, reward: dict, source: str = "reward") -> 
         if title not in earned:
             earned.append(title)
         else:
-            _convert_dead_reward(user_id, reward, source, "you already own that title")
+            _convert_dead_reward(user_id, reward, source, "you already own that title", level)
     elif reward["type"] == "crate":
         ci = data[user_id].setdefault("crate_inv", {})
         ci[reward["name"]] = ci.get(reward["name"], 0) + reward.get("qty", 1)
@@ -19461,12 +19518,16 @@ def _apply_reward_simple(user_id: str, reward: dict, source: str = "reward") -> 
         else:
             add_item(user_id, reward["name"], reward.get("qty", 1))
 
-def _resolve_crate_reward(user_id: str, crate_name: str) -> tuple[dict, dict, dict]:
+def _resolve_crate_reward(user_id: str, crate_name: str, earned_level: int | None = None) -> tuple[dict, dict, dict]:
     """Apply a single crate's reward to user_id — money/gems/boost/title plus
     the bonus-gemstone roll, quest progress and stat bookkeeping. Must be
     called from inside a ``user_transaction``. Shared by the manual /use crate
     flow and auto-open-on-pickup (Settings). Returns (reward, extras, hp_result)."""
-    reward = open_crate(crate_name, crate_value_scale(data[user_id].get("level", 1)))
+    now_level = data[user_id].get("level", 1)
+    level = min(earned_level or now_level, now_level)       # never more than a crate earned today would pay you
+    reward = open_crate(crate_name, crate_value_scale(level))
+    if reward["type"] == "crate" and level < now_level:     # a crate from inside an old crate is as old as that one
+        put_crate_levels(user_id, reward["name"], [level] * reward.get("qty", 1))
 
     # Only consume the Lucky Hammer once it actually lands on a money/gems
     # roll — otherwise a title/boost/item roll (roughly half of most tiers'
@@ -19475,7 +19536,7 @@ def _resolve_crate_reward(user_id: str, crate_name: str) -> tuple[dict, dict, di
         reward["amount"] *= 2
         data[user_id]["_lucky_hammer_active"] = False
 
-    _apply_reward_simple(user_id, reward, "crate")
+    _apply_reward_simple(user_id, reward, "crate", level=level)
 
     data[user_id]["stats"]["crates_opened"] = data[user_id]["stats"].get("crates_opened", 0) + 1
     _hp_result = hunters_path_maybe_complete(user_id)
@@ -19508,10 +19569,11 @@ async def _open_crate_and_show(interaction, user_id: str, crate_name: str):
         if inv.get(crate_name, 0) <= 0:
             have = False
         else:
+            earned = take_crate_levels(user_id, crate_name, 1)[0]
             inv[crate_name] -= 1
             if inv[crate_name] == 0:
                 del inv[crate_name]
-            reward, extras, _hp_result = _resolve_crate_reward(user_id, crate_name)
+            reward, extras, _hp_result = _resolve_crate_reward(user_id, crate_name, earned)
     if not have:
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You don't have any **{crate_name}**.", 0xE74C3C)
         return
@@ -19530,11 +19592,11 @@ async def _open_crates_bulk_and_show(interaction, user_id: str, crate_name: str,
     async with user_transaction(user_id):
         inv = data[user_id].setdefault("crate_inv", {})
         n = min(int(qty), int(inv.get(crate_name, 0)))
-        for _ in range(n):
+        for earned in (take_crate_levels(user_id, crate_name, n) if n > 0 else []):
             inv[crate_name] -= 1
             if inv[crate_name] <= 0:
                 del inv[crate_name]
-            reward, extras, hp_result = _resolve_crate_reward(user_id, crate_name)
+            reward, extras, hp_result = _resolve_crate_reward(user_id, crate_name, earned)
             opened.append(reward)
             if extras.get("gemstone"):
                 gems_found.append(extras["gemstone"])
@@ -26277,6 +26339,8 @@ async def market_buy(buyer_id: str, listing_id: str, qty: int | None) -> tuple[b
             raise RuntimeError("market buy: balance changed under the buyer lock")
         tax = max(1, int(total * MARKET_TAX)) if total > 1 else 0     # small sales still burn at least 1
         add_money(seller, total - tax, "market sale", f"{n}× {lst['item']} to {buyer_id}")
+        if lst["kind"] == "crate":           # the crates keep the level the seller earned them at
+            put_crate_levels(buyer_id, lst["item"], take_crate_levels(seller, lst["item"], n))
         inv = _market_inv(buyer_id, lst["kind"])
         inv[lst["item"]] = int(inv.get(lst["item"], 0)) + n
         if left > 0:
@@ -30743,6 +30807,7 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
     if op == "clear_crates":
         async with user_transaction(target):
             data[target]["crate_inv"] = {}
+            data[target]["crate_lv"] = {}
         admin_audit(admin_id, "clear_crates", target)
         return sec, f"{emoji('trash')} Cleared <@{target}>'s crates."
     if op == "clear_idle":
@@ -30823,6 +30888,7 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
                 continue
             async with user_transaction(uid):
                 data[uid]["crate_inv"]   = {}
+                data[uid]["crate_lv"] = {}
                 data[uid]["shards"]      = {}
                 data[uid]["crystals"]    = {}
                 data[uid]["craft_queue"] = []

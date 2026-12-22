@@ -270,9 +270,9 @@ def test_double_click_open_crate_once():
     opened = []
     real = app._resolve_crate_reward
 
-    def counting(u, c):
+    def counting(u, c, *level):
         opened.append(c)
-        return real(u, c)
+        return real(u, c, *level)
 
     app._resolve_crate_reward = counting
     try:

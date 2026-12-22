@@ -96,6 +96,20 @@ def test_reset_purges_persisted_listings_before_the_wipe():
     run(body())
 
 
+def test_a_real_sale_moves_the_crate_level_with_the_crate():
+    s, b = _setup()                                             # seller is low level, buyer is level 300
+    s["level"] = 10
+
+    async def body():
+        await tr._ensure_db()
+        ok, lid = await app.market_create_listing(S, "rare", 2, 100)
+        assert ok and (await app.market_buy(B, lid, 1))[0]
+        assert app.take_crate_levels(B, "Rare Crate", 1) == [10]
+        app.stamp_crates(S)                                     # one still listed, one in the bag
+        assert sum(s["crate_lv"]["Rare Crate"].values()) == 2
+    run(body())
+
+
 def _gift(sender, receiver, fmt, amount):
     return app._gift_block(sender, receiver, fmt, amount)
 

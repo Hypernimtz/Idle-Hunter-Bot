@@ -85,6 +85,80 @@ def test_mythic_crate_no_longer_promises_a_trophy():
     assert "trophy" not in gd.CRATE_TIERS["Mythic Crate"]["description"].lower()
 
 
+def _old_crates(n=3, level=10, **over):
+    tt._reset()
+    app._market.clear()
+    d = tt._mk_user(U, level=level, **over)
+    d["crate_inv"] = {"Rare Crate": n}
+    return d
+
+
+def _level_to(d, level):
+    d["level"] = level - 1
+    d["xp"] = app.xp_for_level(level - 1)
+    app.apply_level_ups(U)
+    assert d["level"] == level
+
+
+def _open(n=1):
+    """Open crates the way /use does; returns the value scale each one paid at."""
+    d = app.data[U]
+    paid = []
+    for lv in app.take_crate_levels(U, "Rare Crate", n):
+        d["crate_inv"]["Rare Crate"] -= 1
+        real = app.open_crate
+        app.open_crate = lambda name, scale: (paid.append(scale), {"type": "money", "amount": 1})[1]
+        try:
+            app._resolve_crate_reward(U, "Rare Crate", lv)
+        finally:
+            app.open_crate = real
+    return paid
+
+
+def test_saved_crates_pay_what_they_were_worth_when_earned():
+    d = _old_crates(2, level=10)
+    app.apply_level_ups(U)                              # no level-up: nothing is recorded yet
+    d["xp"] = app.xp_for_level(10)
+    app.apply_level_ups(U)                              # level 11 records the two level-10 crates
+    _level_to(d, 500)
+    d["crate_inv"]["Rare Crate"] += 1                   # a new one, earned at 500
+    low, high = gd.crate_value_scale(10), gd.crate_value_scale(500)
+    assert low < high and _open(3) == [low, low, high]
+
+
+def test_crates_never_recorded_count_as_earned_now():
+    _old_crates(1, level=500)
+    assert _open() == [gd.crate_value_scale(500)]
+
+
+def test_listing_a_crate_and_taking_it_back_does_not_reprice_it():
+    d = _old_crates(2, level=10)
+    app._market["x"] = {"seller": U, "kind": "crate", "item": "Rare Crate", "qty": 2}
+    d["crate_inv"] = {}                                 # both are in escrow
+    d["xp"] = app.xp_for_level(10)
+    app.apply_level_ups(U)
+    _level_to(d, 500)
+    app._market.clear()
+    d["crate_inv"] = {"Rare Crate": 2}                  # cancelled: they come back
+    assert _open(2) == [gd.crate_value_scale(10)] * 2
+
+
+def test_a_sold_crate_keeps_the_sellers_level_and_never_exceeds_the_buyers():
+    seller, buyer = "7601", "7602"
+    for who, level in ((seller, 10), (buyer, 500)):
+        tt._mk_user(who, level=level)["crate_inv"] = {}
+    app._market.clear()
+    app.data[seller]["crate_inv"] = {"Rare Crate": 1}
+    levels = app.take_crate_levels(seller, "Rare Crate", 1)
+    app.put_crate_levels(buyer, "Rare Crate", levels)
+    app.data[buyer]["crate_inv"] = {"Rare Crate": 1}
+    assert app.take_crate_levels(buyer, "Rare Crate", 1) == [10]
+    tt._reset()
+    d = tt._mk_user(U, level=10)
+    d["crate_inv"], d["crate_lv"] = {"Rare Crate": 1}, {"Rare Crate": {"900": 1}}
+    assert _open() == [gd.crate_value_scale(10)]
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 

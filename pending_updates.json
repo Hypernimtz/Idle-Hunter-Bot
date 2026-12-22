@@ -323,5 +323,10 @@
     "key": "2026-12-22-fair-play-fixes",
     "title": "Fair play fixes",
     "message": "• The Explore map's **Heal** and **Buy Ammo** buttons no longer work in the middle of a fight. Use the fight's own Heal button.\n• Animals given to you now always add to what your bag sells for.\n• Removed the greyed-out Sell All button after selling."
+  },
+  {
+    "key": "2026-12-22-crate-levels",
+    "title": "Crates are worth what they were when you got them",
+    "message": "Crate money still grows with your level, but each crate now remembers the level you **earned** it at, so saving them up no longer pays extra. Crates you already hold count at your current level. A crate bought on the market keeps the seller's level, and never pays more than your own."
   }
 ]
