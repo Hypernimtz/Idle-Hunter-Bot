@@ -2594,7 +2594,7 @@ TRIBE_EXPEDITIONS = {
             "cliffs":  {"label": "The Cliff Path", "emoji": EMOJI["person_climbing"],
                         "desc": "Exposed and slow, but you see everything coming.",
                         "goal_mult": 1.15, "xp": 1100, "crate": "Rare Crate",
-                        "badge": "recruiter"},
+                        "title": "Cliffwalker"},
         },
     },
     "great_migration": {
