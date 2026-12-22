@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import csv
+import hashlib
+import itertools
 import json
 import logging
 import os
@@ -308,26 +310,108 @@ _USER_UPSERT = """
 # ms and lets small saves (a form submit, a purchase) interleave with a full save.
 _SAVE_CHUNK = 40
 
+# What each player's row on disk holds: uid -> fingerprint of its JSON text. This is what lets the autosave skip
+# rows that didn't change, so it may only ever err towards writing:
+#   - the fingerprint is dropped BEFORE a write is queued and put back only once that write is committed, and only
+#     if no later write of the same player was queued meanwhile. Failed, cancelled or overlapping = unknown = written.
+#   - it is compared with the player's whole JSON, never with a "changed" flag, so a change made anywhere counts.
+#   - it starts empty, so the first autosave after a restart writes everybody, as does one every few hours.
+_saved_sig: dict[str, bytes] = {}
+_save_seq: dict[str, int] = {}                 # uid -> number of the last write queued for it
+_save_counter = itertools.count(1)
+_FULL_SAVE_EVERY = 6 * 3600
+_last_full_save = 0.0
+
+def _user_row(uid: str, data: dict) -> tuple:
+    return (uid, json.dumps(data), data.get("username", ""),
+            data.get("level", 1), data.get("money", 0), data.get("prestige", 0))
+
+def _row_sig(row: tuple) -> bytes:
+    return hashlib.blake2b(row[1].encode("utf-8", "surrogatepass"), digest_size=16).digest()
+
+def _rows_queued(uids) -> int:
+    """These players' rows are about to be written (or deleted): what is on disk is unknown until it lands."""
+    n = next(_save_counter)
+    for uid in uids:
+        _saved_sig.pop(uid, None)
+        _save_seq[uid] = n
+    return n
+
+def _rows_landed(n: int, sigs: dict[str, bytes]) -> None:
+    for uid, sig in sigs.items():
+        if _save_seq.get(uid) == n:
+            _saved_sig[uid] = sig
+
+async def _write_user_rows(rows: list[tuple]) -> None:
+    """Write and commit these rows as one unit on the connection's own thread: all of them or none, and no other
+    coroutine's statement can land between the write and its commit."""
+    sigs = {r[0]: _row_sig(r) for r in rows}
+    n = _rows_queued(sigs)
+
+    def work(conn):
+        conn.execute("SAVEPOINT user_rows")
+        try:
+            conn.executemany(_USER_UPSERT, rows)
+            conn.execute("RELEASE user_rows")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK TO user_rows")
+                conn.execute("RELEASE user_rows")
+            except sqlite3.Error:
+                pass                                  # the first error is the one to report
+            raise
+        conn.commit()
+
+    await _pool._execute(work, _pool._conn)
+    _rows_landed(n, sigs)
+
 async def bulk_save_users(users: dict[str, dict]):
     """Save many users, a chunk at a time, yielding to the event loop between
     chunks. Each user is serialised atomically within one loop step, so every row
     is a consistent snapshot even though the whole save spans several steps."""
-    if SAVES_DISABLED:
-        return
-    items = list(users.items())          # snapshot of membership; values read per chunk
-    for start in range(0, len(items), _SAVE_CHUNK):
-        rows = [
-            (uid, json.dumps(data), data.get("username", ""),
-             data.get("level", 1), data.get("money", 0), data.get("prestige", 0))
-            for uid, data in items[start:start + _SAVE_CHUNK]
-        ]
-        await _pool.executemany(_USER_UPSERT, rows)
-        await _pool.commit()
-        if start + _SAVE_CHUNK < len(items):
+    uids = list(users)                   # snapshot of membership; values read per chunk
+    for start in range(0, len(uids), _SAVE_CHUNK):
+        if SAVES_DISABLED:
+            return
+        rows = [_user_row(uid, users[uid]) for uid in uids[start:start + _SAVE_CHUNK] if uid in users]
+        if rows:
+            await _write_user_rows(rows)
+        if start + _SAVE_CHUNK < len(uids):
             await asyncio.sleep(0)
+
+async def save_changed_users(users: dict[str, dict], step: int = 10) -> list[str]:
+    """Write the users whose data differs from what is on disk, a few per loop step. Never raises for a bad row:
+    each one that fails is retried on its own, and the ids still unsaved are returned (the next run tries again)."""
+    global _last_full_save
+    if time.monotonic() - _last_full_save >= _FULL_SAVE_EVERY:
+        _last_full_save = time.monotonic()
+        _saved_sig.clear()
+    failed: list[str] = []
+    uids = list(users)
+    for start in range(0, len(uids), step):
+        if SAVES_DISABLED:
+            return failed
+        part, rows = [u for u in uids[start:start + step] if u in users], []
+        try:
+            rows = [r for r in (_user_row(u, users[u]) for u in part) if _saved_sig.get(r[0]) != _row_sig(r)]
+            if rows:
+                await _write_user_rows(rows)
+        except Exception as e:
+            print(f"saving {len(rows) or len(part)} players failed, retrying one by one: {e}")
+            for u in part:
+                try:
+                    row = _user_row(u, users[u]) if u in users and not SAVES_DISABLED else None
+                    if row and _saved_sig.get(u) != _row_sig(row):
+                        await _write_user_rows([row])
+                except Exception as e2:
+                    failed.append(u)
+                    print(f"  could not save {u}: {e2}")
+        await asyncio.sleep(0)
+    return failed
 
 async def delete_user(user_id: str) -> None:
     """Permanently remove a user row from SQLite."""
+    _rows_queued([str(user_id)])
     await _pool.execute("DELETE FROM users WHERE user_id = ?", (str(user_id),))
     await _pool.commit()
 
@@ -1344,6 +1428,8 @@ async def _flush_atomic(uids=(), tribe_names=(), extra=()) -> None:
     except Exception as e:                                # unserialisable data: nothing was written
         raise SaveFailed(f"atomic save failed: {e}") from e
     extra = list(extra)
+    sigs = {r[0]: _row_sig(r) for r in user_rows}
+    queued = _rows_queued(sigs)
 
     def work(conn):
         conn.execute("SAVEPOINT atomic_flush")
@@ -1367,6 +1453,7 @@ async def _flush_atomic(uids=(), tribe_names=(), extra=()) -> None:
         await _pool._execute(work, _pool._conn)
     except Exception as e:
         raise SaveFailed(f"atomic save failed: {e}") from e
+    _rows_landed(queued, sigs)
     if tribe_names:
         _dirty_tribes.difference_update(tribe_names)      # written: nothing left to retry
 

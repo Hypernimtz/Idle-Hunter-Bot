@@ -3670,8 +3670,8 @@ tribe_data: dict[str, dict] = {}
 # Dirty-tracking for the per-transaction flush. Backend's transaction context
 # managers flush on every exit; without this they re-serialise *every* user on
 # *every* mutation. These wrappers mark the owning user so the flush callback
-# (registered in on_ready) writes just the changed rows. The 20s autosave_users
-# loop stays a full write as the safety net for out-of-transaction mutations.
+# (registered in on_ready) writes just the changed rows. The autosave_users loop
+# is the safety net for mutations nobody marked: it compares every player.
 _dirty_users: set[str] = set()
 
 # ── Item ledger ─────────────────────────────────────────────────────────────
@@ -31214,14 +31214,43 @@ _add_staff_command(bot_group)
 # AUTOSAVE & TASKS
 # ─────────────────────────────────────────────
 
+async def _flush_dirty_users(only=()):
+    """Write the players in ``only`` (the ones the calling transaction touched) and everyone else marked dirty.
+    If the batch fails, retry each row on its own so one unsavable account can't block the rest. Raises SaveFailed
+    only when an account in ``only`` could not be written — the transaction manager then rolls the action back.
+    ``only`` is written even when it isn't marked: another player's flush may have taken the mark mid-transaction."""
+    mine = {str(u) for u in only or ()}
+    batch_ids = [uid for uid in mine | _dirty_users if uid in data]
+    _dirty_users.clear()
+    if not batch_ids:
+        return
+    batch = {uid: data[uid] for uid in batch_ids}
+    try:
+        await bulk_save_users(batch)
+        return
+    except Exception as e:
+        print(f"incremental user save failed ({len(batch_ids)} rows), retrying one by one: {e}")
+    failed = []
+    for uid in batch_ids:
+        try:
+            if uid in data:
+                await bulk_save_users({uid: data[uid]})
+        except Exception as e2:
+            failed.append(uid)
+            print(f"  could not save {uid}: {e2}")
+    _dirty_users.update(failed)            # retried by the next flush / the periodic autosave
+    if mine & set(failed):
+        raise backend.SaveFailed(f"could not save {sorted(mine & set(failed))}")
+
+
 @tasks.loop(seconds=30)
 async def autosave_users():
-    """Full safety-net save every 30 s. Per-transaction flushes only write changed rows
-    (see _flush_dirty_users); this catches any mutation made outside a
-    transaction, so it stays a full write."""
+    """Safety-net save every 30 s. Per-transaction flushes only write the players they touched
+    (see _flush_dirty_users); this catches any mutation made outside a transaction, so it compares
+    EVERY player with what is on disk (backend.save_changed_users) and writes the ones that differ."""
     if data:
         _dirty_users.clear()
-        await bulk_save_users(data)
+        _dirty_users.update(await backend.save_changed_users(data))
     try:
         await backend.flush_economy_buffer()
         inv_flush_touched()
@@ -32574,35 +32603,6 @@ async def on_ready():
     # Discord reply built on its result) completes. A fire-and-forget
     # asyncio.create_task() here would let the process crash between "the
     # player got their response" and "the row was actually written".
-    async def _flush_dirty_users(only=()):
-        """Write every changed user. If the batch fails, retry each row on its own so one unsavable account
-        can't block the rest. Raises SaveFailed only when an account in ``only`` (the one the calling
-        transaction touched) could not be written — the transaction manager then rolls the action back."""
-        if not _dirty_users:
-            return
-        batch_ids = [uid for uid in list(_dirty_users) if uid in data]
-        _dirty_users.clear()
-        if not batch_ids:
-            return
-        batch = {uid: data[uid] for uid in batch_ids}
-        try:
-            await bulk_save_users(batch)
-            return
-        except Exception as e:
-            print(f"incremental user save failed ({len(batch_ids)} rows), retrying one by one: {e}")
-        failed = []
-        for uid in batch_ids:
-            try:
-                await bulk_save_users({uid: data[uid]})
-            except Exception as e2:
-                failed.append(uid)
-                print(f"  could not save {uid}: {e2}")
-        for uid in failed:
-            _dirty_users.add(uid)          # retried by the next flush / the periodic autosave
-        mine = set(map(str, only or ())) & set(failed)
-        if mine:
-            raise backend.SaveFailed(f"could not save {sorted(mine)}")
-
     async def _flush_tribes_cb():
         # Write only the tribes a transaction actually touched (and drop rows of
         # disbanded ones). This used to rewrite EVERY tribe on every hunt by any
