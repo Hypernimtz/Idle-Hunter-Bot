@@ -4256,6 +4256,8 @@ def init_user(user_id: str):
     data[user_id].setdefault("hunters_path", {"completed": True})
     data[user_id].setdefault("guide_seen", [])
     data[user_id].setdefault("tracking", None)
+    if not data[user_id].get("_best_checked"):
+        _repair_record_bests(user_id)
 
     _track_daily_active(user_id, today)
 
@@ -6601,13 +6603,38 @@ def bump_caught(user_id: str, n: int = 1) -> None:
     d["total_caught"] = d.get("total_caught", 0) + n
     d.setdefault("stats", {})["lifetime_caught"] = life + n
 
-def record_catch(user_id: str, animal: str, tool: str, value: int):
+def _repair_record_bests(user_id: str) -> int:
+    """Fight wins used to save their boosted payout as the animal's "best". Lower only the bests no ordinary catch could
+    ever have reached (a Perfect Catch with every sell boost at its limit) to what a normal catch pays today, so the next
+    good one is a record again. Anything a real catch might have earned is left alone. Runs once per player."""
+    d = data[user_id]
+    d["_best_checked"] = True
+    td = tribe_data.get(d.get("tribe") or "", {})
+    base = (d.get("boosts", {}).get("sell", 0) + get_prestige_boost(user_id) + MAX_TEMP_BOOST
+            + max(MAX_TRIBE_BOOST, td.get("sell_price_boost", 0))
+            + sum(t["value"] for t in TROPHY_EFFECTS.values() if t["effect_key"] == "sell_pct"))
+    old = 2 if d.get("joined_date", "") < "2026-10-10" else 1          # Admin's Day Off doubled sales until then
+    fixed = 0
+    for animal, e in (d.get("record") or {}).items():
+        value = ANIMAL_DATA.get(animal, {}).get("value", 0)
+        tools = set(e.get("tools", {})) | set(d.get("owned_tools", []))
+        ammo = max((AMMO[a].get("boost_sell", 0) for t in tools if t in TOOLS for a in get_ammo_for_tool(t)), default=0)
+        camp = 1 + CAMP_RATIONS_BONUS if "Idle Camp" in e.get("tools", {}) else 1
+        if value and e.get("best", 0) > value * 3 * (1 + (base + ammo) / 100) * camp * old:
+            e["best"] = int(value * (1 + get_total_boosts(user_id)["sell"] / 100))
+            fixed += 1
+    if fixed:
+        mark_user_dirty(user_id)
+    return fixed
+
+def record_catch(user_id: str, animal: str, tool: str, value: int, best: int | None = None):
+    """`best` is what counts toward the personal best when it isn't the money earned (a won fight pays a multiple)."""
     record = data[user_id].setdefault("record", {})
     if animal not in record:
         record[animal] = {"count": 0, "total_earned": 0, "tools": {}, "best": 0}
     record[animal]["count"]        += 1
     record[animal]["total_earned"] += value
-    record[animal]["best"]          = max(record[animal].get("best", 0), value)
+    record[animal]["best"]          = max(record[animal].get("best", 0), value if best is None else best)
     record[animal].setdefault("tools", {})[tool] = record[animal]["tools"].get(tool, 0) + 1
     if _hunt_mode.get() == "explore":                       # region completion counts Explore catches only
         er = data[user_id].setdefault("explore_record", {})
@@ -9904,7 +9931,8 @@ def explore_fire(user_id: str) -> dict:
         lines.append(f"{emoji('target')} **You caught {animal_emoji(c['animal'])} {c['animal']}!** "
                      f"◈ {c['sell_value']:,} · +{c['xp_earned']:,} XP · ×{c.get('explore_mult', 1):g} Explore bonus"
                      + (" · ✨ Perfect Catch" if c.get("is_rare") else "")
-                     + (" · 🆕 **NEW SPECIES!**" if c.get("is_new_species") else ""))
+                     + (" · 🆕 **NEW SPECIES!**" if c.get("is_new_species")
+                        else " · 🏆 Personal best!" if c.get("is_personal_best") else ""))
     if res and res.get("region_decor"):
         lines.append(f"🏆 **Region complete!** You earned the {res['region_decor']} decoration for your profile.")
     if res and res.get("level_ups"):
@@ -11482,7 +11510,8 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     shard_drops, crate_drops, auto_opened, region_decor = {}, {}, [], ""
     mode_tok = _hunt_mode.set("explore" if from_explore else "quick")
     try:
-        record_catch(user_id, name, tool_, sell_value)
+        record_catch(user_id, name, tool_, sell_value,
+                     best=int(animal_value * (1 + boosts.get("sell", 0) / 100) * ev_sell_mult()))
         level_ups = apply_level_ups(user_id)
         rarity_ = ANIMAL_DATA.get(name, {}).get("rarity", "common")
         quest_progress(user_id, "animals_caught", 1)                    # a fight won is a catch: quests count it

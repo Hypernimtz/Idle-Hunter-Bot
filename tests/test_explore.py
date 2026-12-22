@@ -2987,6 +2987,43 @@ def test_a_quick_hunt_fight_win_pays_as_before_counts_for_quests_and_rolls_no_ma
     assert "Back to the map" not in json.dumps(app.build_animal_fight_outcome_components(U, out), ensure_ascii=False)
 
 
+def test_a_fight_win_saves_a_plain_value_as_the_personal_best():
+    animal = gd.BIOME_ANIMALS["village"][0]
+    base = gd.ANIMAL_DATA[animal]["value"]
+    for explore in (False, True):
+        d = _fresh(level=1000, tool="Longbow", owned_tools=["Bare Hands", "Longbow"])
+        d["record"], d["boosts"]["sell"] = {}, 100
+        d["fight"] = {"kind": "animal", "animal": animal, "biome": "village", "eid": "e3", "mhp": 1, "mhp_max": 1, "turn": 1,
+                      "guard": False, "log": [], "explore": explore, "explore_hits": 1}
+        out = app._animal_fight_win(U, animal, "village")
+        e = d["record"][animal]
+        plain = int(base * (1 + app.get_total_boosts(U)["sell"] / 100))
+        assert e["best"] == plain < out["sell_value"], (explore, e, plain)
+        assert e["total_earned"] == out["sell_value"]                              # what it earned you is still the real payout
+
+
+def test_only_impossible_personal_bests_are_lowered_and_only_once():
+    animal, other, third = gd.BIOME_ANIMALS["village"][:3]
+    v = lambda a: gd.ANIMAL_DATA[a]["value"]
+    d = _fresh(tool="Longbow", owned_tools=["Bare Hands", "Longbow"], joined_date="2026-12-01")
+    d["boosts"]["sell"] = 50
+    legit = int(v(other) * 3 * (1 + (50 + gd.MAX_TRIBE_BOOST + gd.MAX_TEMP_BOOST) / 100))   # a Perfect Catch at every limit
+    d["record"] = {animal: {"count": 4, "total_earned": 9, "tools": {"Longbow": 4}, "best": v(animal) * 200},
+                   other: {"count": 4, "total_earned": 9, "tools": {"Longbow": 4}, "best": legit},
+                   third: {"count": 1, "total_earned": 9, "tools": {}, "best": 5}}
+    d.pop("_best_checked", None)
+    app.init_user(U)
+    r = d["record"]
+    assert r[animal]["best"] == int(v(animal) * (1 + app.get_total_boosts(U)["sell"] / 100)) and r[animal]["count"] == 4
+    assert r[other]["best"] == legit and r[third]["best"] == 5
+    r[animal]["best"] = v(animal) * 200
+    app.init_user(U)
+    assert r[animal]["best"] == v(animal) * 200                                    # checked once, never again
+    d["owned_tools"].append("Nuke Launcher")                                       # its shells sell for +1000%: 28x can be real
+    r[animal]["best"] = v(animal) * 28
+    assert app._repair_record_bests(U) == 0
+
+
 def test_an_explore_catch_rolls_materials_several_times_and_names_every_drop():
     d = _fresh(level=1000, tool="Bare Hands")
     calls = []
