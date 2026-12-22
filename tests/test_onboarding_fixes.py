@@ -421,7 +421,7 @@ def test_help_opens_on_start_here_and_every_command_is_still_reachable():
     d = tt._mk_user(U, level=2, money=0)
     d["hunters_path"] = {"completed": False, "rewarded": []}
     start = app.build_help_start_components(U)
-    assert "Start here" in _text(start) and len(_text(start)) < 300
+    assert "Start here" in _text(start) and "Everything else" in _text(start) and "`/" not in _text(start)
     ids = _ids(start)
     assert ids[:4] == [f"hunt:again:{U}", f"nav:daily:{U}", f"nav:quests:{U}", f"nav:hpath:{U}"] and f"help:all:{U}" in ids
     d["hunters_path"] = {"completed": True}
@@ -450,6 +450,18 @@ def test_help_opens_on_start_here_and_every_command_is_still_reachable():
     finally:
         app.smart_update_v2 = real
     assert "Tribe & friends" in seen[0] and "Page 1/" in seen[1] and "Page 2/" in seen[2] and "Start here" in seen[3]
+
+
+def test_the_first_tools_are_described_in_plain_words():
+    assert set(gd.ROLE_PLAIN) == set(gd.ROLE_INFO)
+    for n, info in gd.TOOLS.items():
+        words = gd.tool_shop_blurb(n)
+        if info["tier"] <= gd.ROLE_PLAIN_MAX_TIER:
+            assert "%" not in words and "spook" not in words and len(words) < 70, n
+        else:
+            assert words == gd.tool_role_info(n)["blurb"]
+    tt._mk_user(U, level=3, money=0)
+    assert gd.tool_shop_blurb("Slingshot") in _text(app.build_shop_components(U, "tools"))
 
 
 def test_the_menu_shows_a_single_objective_and_the_full_list_is_behind_a_button():

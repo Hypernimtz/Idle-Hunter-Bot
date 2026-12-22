@@ -1858,6 +1858,23 @@ ROLE_INFO = {
 }
 
 
+# What the shop says about the first tools, for people who don't know "spook" or "ambush" yet. Same perks as "blurb".
+ROLE_PLAIN = {
+    "quiet":    "Animals you track run away less. Weaker in fights.",
+    "power":    "Hits much harder in fights. Noisy when you track.",
+    "capture":  "Finds quest animals and new species more often. Weaker in fights.",
+    "hauler":   "Finds more crates. Weaker in fights.",
+    "slayer":   "Meets more Mythical creatures and hits them much harder.",
+    "balanced": "Good at everything, best at nothing.",
+}
+ROLE_PLAIN_MAX_TIER = 7
+
+
+def tool_shop_blurb(tool_name: str) -> str:
+    role = tool_role(tool_name)
+    return ROLE_PLAIN[role] if TOOLS[tool_name]["tier"] <= ROLE_PLAIN_MAX_TIER else ROLE_INFO[role]["blurb"]
+
+
 def tool_role(tool_name: str) -> str:
     return TOOL_ROLES.get(tool_name, "balanced")
 
