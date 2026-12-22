@@ -11886,25 +11886,27 @@ def three_goals_lines(user_id: str) -> list[str]:
 # real the moment it completes — see HUNTERS_PATH_STEPS[i]["reward"].
 
 def _hunters_path_done_flags(user_id: str) -> list[bool]:
+    """Done or not for every step, in the order of HUNTERS_PATH_STEPS."""
     d = data.get(user_id, {})
     stats = d.get("stats", {})
     tools_used = set(stats.get("tools_used", []))
     record = d.get("record", {})
     village_animals = set(BIOME_ANIMALS.get("village", []))
-    return [
-        bool(set(d.get("owned_tools", [])) - {"Bare Hands"}),         # buy_tool
-        bool(tools_used - {"Bare Hands"}),                            # hunt_with_tool
-        bool(d.get("last_daily_date")),                               # claim_daily
-        bool(stats.get("first_quest_claim_ts")),                      # complete_quest
-        len(record) >= 5,                                             # discover_5
-        stats.get("crates_opened", 0) >= 1,                           # open_crate
-        len(d.get("guide_seen", [])) >= 2,                            # travel
-        any(a not in village_animals for a in record),               # catch_new_region
-        d.get("idle", {}).get("stacks", 0) > 0,                       # start_camp
-        stats.get("idle_collects", 0) >= 1,                           # check_camp
-        bool(stats.get("first_rare_ts")),                             # first_rare
-        stats.get("myth_encounters", 0) >= 1,                         # myth_lead
-    ]
+    done = {
+        "buy_tool":         bool(set(d.get("owned_tools", [])) - {"Bare Hands"}),
+        "hunt_with_tool":   bool(tools_used - {"Bare Hands"}),
+        "claim_daily":      bool(d.get("last_daily_date")),
+        "complete_quest":   bool(stats.get("first_quest_claim_ts")),
+        "discover_5":       len(record) >= 5,
+        "open_crate":       stats.get("crates_opened", 0) >= 1,
+        "travel":           len(d.get("guide_seen", [])) >= 2,
+        "catch_new_region": any(a not in village_animals for a in record),
+        "start_camp":       d.get("idle", {}).get("stacks", 0) > 0,
+        "check_camp":       stats.get("idle_collects", 0) >= 1,
+        "first_rare":       bool(stats.get("first_rare_ts")),
+        "myth_lead":        stats.get("myth_encounters", 0) >= 1,
+    }
+    return [done[s["key"]] for s in HUNTERS_PATH_STEPS]
 
 def hunters_path_active(user_id: str) -> bool:
     if not FEATURE_HUNTERS_PATH:
@@ -11931,7 +11933,8 @@ def hunters_path_myths_allowed(user_id: str) -> bool:
         return True
     if data[user_id].get("level", 1) >= HUNTERS_PATH_MYTH_LEVEL:      # ordinary progression unlocks them too
         return True
-    return hunters_path_current_step(user_id) >= HUNTERS_PATH_MYTH_UNLOCK_STEP
+    keys = [s["key"] for s in HUNTERS_PATH_STEPS]
+    return _hunters_path_done_flags(user_id)[keys.index(HUNTERS_PATH_MYTH_UNLOCK_STEP)]
 
 def _grant_hunters_path_reward(user_id: str, step: dict) -> str:
     """Pay out one step's reward, return a short display line for the toast."""
@@ -12025,7 +12028,13 @@ def beginner_objective(user_id: str) -> dict | None:
         if d.get("level", 1) < lvl:
             hint = f"New regions open at **level {lvl}** (you're level {d.get('level', 1)}). Keep hunting."
             go, go_label = f"hunt:again:{user_id}", "Hunt"
-    return {"index": i, "total": len(HUNTERS_PATH_STEPS), "step": step, "label": step["label"],
+    elif key == "start_camp" and d.get("money", 0) < IDLE_COST:
+        hint = f"Your first hunter costs **◈ {IDLE_COST:,}** (you have ◈ {d.get('money', 0):,}). Hunt and sell."
+        go, go_label = f"hunt:again:{user_id}", "Hunt"
+    elif key == "check_camp" and not idle_pending_preview(user_id):
+        hint = "Your camp catches its first animal in about 15 minutes. Keep hunting meanwhile."
+        go, go_label = f"hunt:again:{user_id}", "Hunt"
+    return {"index": sum(_hunters_path_done_flags(user_id)), "total": len(HUNTERS_PATH_STEPS), "step": step, "label": step["label"],
             "hint": hint, "reward": _reward_bits(step.get("reward") or {}), "go": go, "go_label": go_label}
 
 def hunters_path_line(user_id: str) -> str:

@@ -330,6 +330,37 @@ def test_rookie_goals_and_hunters_path_are_one_track():
     assert app.hunters_path_current_step(U) == 1
 
 
+def test_the_track_never_waits_on_a_level_and_reordering_kept_every_reward():
+    keys = [s["key"] for s in gd.HUNTERS_PATH_STEPS]
+    assert keys[-3:] == ["travel", "catch_new_region", "myth_lead"] and len(set(keys)) == 12
+    # the old order, with someone who had finished everything up to "travel" (also travel itself) and been paid for it
+    old = ["buy_tool", "hunt_with_tool", "claim_daily", "complete_quest", "discover_5", "open_crate", "travel"]
+    d = tt._mk_user(U, level=11, money=0)
+    d["hunters_path"] = {"completed": False, "rewarded": list(old)}
+    d["owned_tools"], d["last_daily_date"], d["guide_seen"] = ["Bare Hands", "Slingshot"], "2026-12-01", ["village", "forest"]
+    d["record"] = {a: 1 for a in gd.BIOME_ANIMALS["village"][:5]}
+    d["stats"].update(tools_used=["Slingshot"], first_quest_claim_ts=1, crates_opened=1)
+    d["stats"].pop("first_rare_ts", None)
+    d["gems"] = 0
+    out = app.hunters_path_maybe_complete(U)
+    assert out["newly_done"] == [] and d["gems"] == 0 and d["money"] == 0            # nothing paid twice
+    assert app.hunters_path_myths_allowed(U)                                         # they had Mythicals already: still do
+    o = app.beginner_objective(U)
+    assert o["step"]["key"] == "start_camp" and o["index"] == 7                      # still "7/12", not a step back
+    assert "5,000" in o["hint"] and o["go"] == f"hunt:again:{U}"                     # can't pay for it yet: hunt
+    d["money"] = 5000
+    assert app.beginner_objective(U)["go"] == f"nav:idle:{U}"
+    d["idle"].update(active=True, stacks=1, started_at=app.time.time(), haul=[])
+    d["stats"]["first_rare_ts"] = 5                                                  # two steps at once, each paid once
+    out = app.hunters_path_maybe_complete(U)
+    assert [s["key"] for s, _ in out["newly_done"]] == ["start_camp", "first_rare"] and d["gems"] == 25
+    assert not app.hunters_path_maybe_complete(U)["newly_done"] and d["gems"] == 25
+    o = app.beginner_objective(U)
+    assert o["step"]["key"] == "check_camp" and "15 minutes" in o["hint"] and o["go"] == f"hunt:again:{U}"
+    d["idle"]["haul"] = ["Red Fox"]
+    assert app.beginner_objective(U)["go"] == f"nav:idle:{U}"
+
+
 def test_the_menu_shows_a_single_objective_and_the_full_list_is_behind_a_button():
     d = tt._mk_user(U, level=1, money=0)
     d["hunters_path"] = {"completed": False, "rewarded": []}

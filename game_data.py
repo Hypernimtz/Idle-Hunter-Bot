@@ -5838,6 +5838,8 @@ ONBOARDING_TOOL         = "Slingshot"           # the 500-coin first upgrade
 # Payouts (rebalanced together with the old Rookie Chest, not on top of it):
 # ~70 gems spread over the steps + a completion bonus of 80 gems, a Rare Crate
 # and two titles = 150 gems total (the two old lists paid ~235 between them).
+# Everything before "travel" can be done below level 10 (new regions open there), so the track never waits on a level.
+# Rewards are remembered by "key" (hunters_path["rewarded"]), so the order can change without losing or repeating one.
 HUNTERS_PATH_STEPS = [
     {"key": "buy_tool",         "label": "Buy your first real tool",
      "emoji": "equipment", "panel": "shop_tools",
@@ -5863,6 +5865,18 @@ HUNTERS_PATH_STEPS = [
      "emoji": "crate_sample", "panel": "hunt",
      "hint": "Keep hunting — animals sometimes drop a crate.",
      "reward": {"gems": 10}},
+    {"key": "start_camp",       "label": "Station a Hunting Camp",
+     "emoji": "idle_camp", "panel": "idle",
+     "hint": "Station a hunter — they catch animals while you're away.",
+     "reward": {"gems": 10}},
+    {"key": "first_rare",       "label": "Land a Rare or Epic catch",
+     "emoji": "sparkles", "panel": "hunt",
+     "hint": "Keep hunting — a rarer catch pays out a lot more.",
+     "reward": {"gems": 15}},
+    {"key": "check_camp",       "label": "Check in on your camp",
+     "emoji": "stats", "panel": "idle",
+     "hint": "Come back in a while and collect what your camp caught.",
+     "reward": {"money": 1000}},
     {"key": "travel",           "label": "Travel to a new region",
      "emoji": "world_map", "panel": "world",
      "hint": "Pick a new region on the map. The trip takes a few minutes.",
@@ -5871,18 +5885,6 @@ HUNTERS_PATH_STEPS = [
      "emoji": "animal_fallback", "panel": "hunt",
      "hint": "Hunt in your new region — its animals aren't found in the Village.",
      "reward": {"crate": "Uncommon Crate"}},
-    {"key": "start_camp",       "label": "Station a Hunting Camp",
-     "emoji": "idle_camp", "panel": "idle",
-     "hint": "Station a hunter — they catch animals while you're away.",
-     "reward": {"gems": 10}},
-    {"key": "check_camp",       "label": "Check in on your camp",
-     "emoji": "stats", "panel": "idle",
-     "hint": "Come back in a while and collect what your camp caught.",
-     "reward": {"money": 1000}},
-    {"key": "first_rare",       "label": "Land a Rare or Epic catch",
-     "emoji": "sparkles", "panel": "hunt",
-     "hint": "Keep hunting — a rarer catch pays out a lot more.",
-     "reward": {"gems": 15}},
     {"key": "myth_lead",        "label": "Find your first Mythical lead",
      "emoji": "skull", "panel": "hunt",
      "hint": "Keep hunting — cryptid sightings start showing up from here.",
@@ -5899,10 +5901,10 @@ BEGINNER_CHALLENGE_ANIMAL = "Western Coyote"
 BEGINNER_CHALLENGE_STEP   = 2      # unlocked once the player has hunted with their new tool (step index)
 BEGINNER_CHALLENGE_REWARD = {"money": 500, "heal_item": "First Aid Kit", "title": "Rookie Hunter"}
 # Mythics stay suppressed only through the earlier stretch of the Path
-# (current_step below this index), so the final "myth_lead" step is actually
+# (until this step is done), so the final "myth_lead" step is actually
 # reachable instead of permanently gated — see hunters_path_myths_allowed()
-# in app.py. current_step reaches 7 only once step 6 ("travel") is DONE.
-HUNTERS_PATH_MYTH_UNLOCK_STEP = 7
+# in app.py.
+HUNTERS_PATH_MYTH_UNLOCK_STEP = "travel"
 
 
 # ═══════════════════════════════════════════════════════════════
