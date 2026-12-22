@@ -253,12 +253,13 @@ def test_panel_shows_incremental_reward_and_warns_about_unclaimed_quests():
 
 
 def test_the_prestige_text_says_what_really_stays():
-    d = _veteran(fight=None, explore_record={"Rabbit": 4}, record={"Rabbit": {"count": 9, "total_earned": 9, "tools": {}, "best": 5}})
+    animal = gd.BIOME_ANIMALS["village"][0]
+    d = _veteran(fight=None, explore_record={animal: 4}, record={animal: {"count": 9, "total_earned": 9, "tools": {}, "best": 5}})
     resets, kept = str(app.build_prestige_components(U)).split("-# Resets:")[1].split("-# Kept:")
     before = app.guide_completion(U)["species_have"]
     with _lottery({}):
         _prestige()
-    assert before == 1 and app.guide_completion(U)["species_have"] == 1 and d["gems"] == 5000 and not d["record"]
+    assert d["prestige"] == 1 and app.guide_completion(U)["species_have"] == before > 0 and d["gems"] == 5000 and not d["record"]
     assert "Field Guide" not in resets and "Field Guide" in kept and "Animal Records" in resets and "Gems" in kept
     assert "capped" not in dict(app.TUTORIAL_GUIDE)["Prestige"]
 

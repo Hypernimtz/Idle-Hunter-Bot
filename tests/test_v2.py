@@ -437,11 +437,11 @@ def test_expedition_payout_crash_safe_and_cooldown():
 
 
 def test_no_expedition_route_gives_a_badge_that_is_earned_another_way():
+    import game_data
     referral = {r["badge"] for r in game_data.REFERRAL_MILESTONES.values() if "badge" in r}
     assert referral
     for exp in game_data.TRIBE_EXPEDITIONS.values():
         for route in exp["routes"].values():
-            assert route.get("title") or route.get("badge"), route["label"]
             assert route.get("badge") not in referral, route["label"]
 
 

@@ -653,6 +653,18 @@ def test_saturday_rampage_minions_then_boss_then_one_claim():
         app.current_theme = real
 
 
+def test_the_colossus_horn_comes_with_the_third_win():
+    tt._reset()
+    d = tt._mk_user("hz", level=300)
+    for win in (1, 2, 3):
+        app._theme_state.update(fri={}, sat={})
+        ss = app._sat_state()
+        ss["defeated"], ss["eng"]["hz"] = True, ED.RAMPAGE["min_engagements_reward"]
+        msg = app._sat_claim("hz")
+        assert ("Colossus Horn" in msg) == (win == 3) and (ED.RAMPAGE["keepsake"] in d.get("keepsakes", [])) == (win == 3), msg
+    app._theme_state.update(fri={}, sat={})
+
+
 def test_saturday_rampage_cannot_start_in_the_middle_of_a_fight():
     tt._reset()
     app._theme_state.update(fri={}, sat={})
