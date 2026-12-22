@@ -338,5 +338,10 @@
     "key": "2026-12-22-clearer-start",
     "title": "Clearer screens, fewer words",
     "message": "• **/events** now opens with **today's theme**: what it is, what you get, and one button to join in. The daily message says the same thing, much shorter.\n• **Crates** have an **Open Crate** button wherever you find them: after a hunt, in your inventory and in Craft.\n• The game tells you when a level-up opens a **new region**.\n• The shop says which tools **need ammo** before you buy. Out of ammo and money? One tap switches you to a tool that needs none.\n• **Beginner Track** buttons take you straight to the next step."
+  },
+  {
+    "key": "2026-12-22-fairer-and-steadier",
+    "title": "Fairer and steadier",
+    "message": "• **Prestige** now also ends your lottery tickets, market listings, scratch card and blackjack hand. Listed trophies come back to you. Finish a running duel first.\n• **Market:** crates show the level they were earned at, and every item has a highest price. Old listings above it can only be cancelled.\n• **Crafted crates** and **season rewards** pay by the level you earned them at. What you already hold counts at your current level.\n• **Explore** shows everything you found. You can start a new expedition 45 seconds after the last one, or as soon as you finish it.\n• One **tribe boss crate** per hunter per week.\n• Fixed: buttons that did nothing because the screen was too big (All Trophies, Statistics, Gift Mail), and blackjack hands stuck after a maximum bet."
   }
 ]
