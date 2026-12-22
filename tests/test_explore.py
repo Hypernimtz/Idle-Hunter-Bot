@@ -3024,6 +3024,81 @@ def test_only_impossible_personal_bests_are_lowered_and_only_once():
     assert app._repair_record_bests(U) == 0
 
 
+def _fire_and_read(d, side):
+    """Press Fire on the map with one sure catch whose side effects are `side`; returns the card that was shown."""
+    st = app._ex_state(U)
+    st["animals"], shown = [], []
+    _calm(st, dx=1)
+    real = app.explore_show, app._ex_hit_chance, app.track_activity, app.animal_encounter_chance
+    app._ex_hit_chance = lambda *a, **k: 1.0
+    app.animal_encounter_chance = lambda *a, **k: 0.0
+
+    async def show(interaction, uid, **k):
+        shown.append(app.build_explore_components(uid))
+
+    async def activity(uid, source, *, result=None, **k):
+        result.update(side)
+    app.explore_show, app.track_activity = show, activity
+    try:
+        with terrain(), tr.Harness():
+            run(app._dispatch_component(tr.FakeInteraction(U, f"explore:fire:{U}")))
+    finally:
+        app.explore_show, app._ex_hit_chance, app.track_activity, app.animal_encounter_chance = real
+    assert d["record"], "the shot should have landed"
+    return shown[-1]
+
+
+def test_the_map_card_shows_event_finds_the_party_and_beginner_steps():
+    d = _fresh()
+    d["record"] = {}
+    d["hunters_path"] = {"completed": False, "rewarded": []}
+    steps = gd.HUNTERS_PATH_STEPS
+    side = {"event_lines": ["☄️ **You find a Star Fragment** half-buried in a fresh crater!",
+                            "📖 **New chapter — First Light**\n-# The long text"], "party_line": "**Pair** (2 tribemates hunting here)",
+            "hunters_path_result": {"newly_done": [(steps[4], "Common Crate")], "all_done": False}}
+    card = _fire_and_read(d, side)
+    blob = json.dumps(card, ensure_ascii=False)
+    assert "The long text" not in blob                                              # the title is enough on the map
+    quick = {"biome": "village", "biome_name": "Village", "tool": "Bare Hands", "catches": [], "xp": 0, "xp_needed": 10, **side}
+    assert "First Light** The long text" in json.dumps(app.build_hunt_components(U, quick), ensure_ascii=False)
+    for want in ("You caught", "You find a Star Fragment", "First Light", "2 tribemates hunting here", steps[4]["label"], "Common Crate"):
+        assert want in blob, want
+    many = {"event_lines": [f"find {i}" for i in range(9)], "party_line": "", "hunters_path_result": {"newly_done": [], "all_done": True}}
+    d["hunt_cd"], d["record"] = 0, {}
+    card = _fire_and_read(d, many)
+    blob = json.dumps(card, ensure_ascii=False)
+    assert "find 2" in blob and "find 3" not in blob and "6 more" in blob and "Beginner Track complete" in blob
+
+    def texts(cs):
+        return sum(len(c.get("content", "")) + texts(c.get("components", [])) for c in cs)
+
+    def count(cs):
+        return sum(1 + count(c.get("components", [])) for c in cs)
+    assert texts(card) < 4000 and count(card) <= 40
+
+
+def test_a_quick_hunt_that_becomes_a_fight_still_tells_you_what_it_found():
+    d = _fresh()
+    d["explore_mode"] = False
+    real = app.run_hunt, app.track_activity
+
+    def hunt(uid, **k):
+        app.start_animal_encounter(uid, "Coyote", "village")
+        d["fight"] = d["fight"] or {"kind": "animal", "animal": COMMON, "biome": "village", "eid": "e", "mhp": 9, "mhp_max": 9,
+                                    "turn": 1, "guard": False, "log": []}
+        return {"ok": True, "biome": "village", "catches": [], "hunters_path_result": None}
+
+    async def activity(uid, source, *, result=None, **k):
+        result["event_lines"] = ["☄️ **You find a Star Fragment**"]
+    app.run_hunt, app.track_activity = hunt, activity
+    try:
+        with tr.Harness() as h:
+            run(app._dispatch_component(tr.FakeInteraction(U, f"hunt:again:{U}")))
+            assert any("Star Fragment" in m for m in h.ephemerals), h.ephemerals
+    finally:
+        app.run_hunt, app.track_activity = real
+
+
 def test_an_explore_catch_rolls_materials_several_times_and_names_every_drop():
     d = _fresh(level=1000, tool="Bare Hands")
     calls = []

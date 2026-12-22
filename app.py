@@ -9950,6 +9950,31 @@ def explore_fire(user_id: str) -> dict:
     return {"kind": "caught" if hits else "miss", "result": res}
 
 
+def _ex_note_finds(user_id: str, result: dict) -> None:
+    """Put what else a hunt brought on the map card, a line or two each: event finds, a finished Beginner Track step and
+    the hunting party (Quick Hunt shows these on its own panel). Call after track_activity, which fills in the event finds."""
+    finds = [ln.split("\n")[0] for ln in result.get("event_lines") or []]      # a story chapter: just its title here
+    lines = finds[:3]
+    if len(finds) > 3:
+        lines.append(f"-# …and {len(finds) - 3} more — see `/events`")
+    track = result.get("hunters_path_result") or {}
+    newly = track.get("newly_done") or []
+    if track.get("all_done"):
+        lines.append(f"{emoji('party_popper')} **Beginner Track complete!** +{HUNTERS_PATH_REWARD_GEMS} gems, a "
+                     f"**{HUNTERS_PATH_REWARD_CRATE}** and the **{HUNTERS_PATH_REWARD_TITLE}** title.")
+    elif newly:
+        lines += [f"{emoji('check_mark')} **{step['label']}**" + (f" — {line}" if line else "") for step, line in newly]
+        hint = hunters_path_next_hint(user_id)
+        if hint:
+            lines.append(f"-# {hint}")
+    if result.get("party_line"):
+        lines.append(f"-# {result['party_line']}")
+    st = data[user_id].get("explore")
+    if lines and isinstance(st, dict):
+        st["msg"] = "\n".join([st.get("msg", ""), *lines])
+        mark_user_dirty(user_id)
+
+
 def _ex_snapshot(user_id: str) -> dict:
     """Everything the renderer needs, as plain data (it runs in a worker thread). Positions are window tiles."""
     st = _ex_state(user_id)
@@ -11991,6 +12016,12 @@ async def _hunters_path_notify(interaction: discord.Interaction, user_id: str, r
         lines.append(hint)
     await send_ephemeral_v2(interaction, "\n".join(lines), 0x3498DB)
 
+async def _fight_hunt_notes(interaction: discord.Interaction, user_id: str, result: dict) -> None:
+    """A hunt that turned into a fight shows the fight panel instead of the hunt panel: say privately what it also found."""
+    if result.get("event_lines"):
+        await send_ephemeral_v2(interaction, "\n".join(result["event_lines"])[:1500], 0x3498DB)
+    await _hunters_path_notify(interaction, user_id, result.get("hunters_path_result"))
+
 # ── The optional Coyote challenge ────────────────────────────────────────────
 # Used to be a forced, scripted fight in the middle of onboarding (before the
 # player had even bought a tool). Now it's a choice on the Beginner Track panel,
@@ -13593,7 +13624,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
     if result.get("party_line"):
         extra_bits.append(f"-# {result['party_line']}")
     for _ln in result.get("event_lines", []):
-        extra_bits.append("-# " + _ln.replace("\n", " "))
+        extra_bits.append("-# " + _ln.replace("\n-# ", " ").replace("\n", " "))
     _ae = result.get("animal_encounter")
     if _ae and _ae.get("kind") == "fled":
         extra_bits.append(f"-# `💨` A **{_ae['animal']}** caught your scent and bolted before you got close.")
@@ -21111,6 +21142,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await track_activity(owner_id, "hunt", catches=len(result.get("catches", [])),
                                  biome=result.get("biome", ""), result=result)
             await _guild_goal_contribute(interaction, owner_id, len(result.get("catches", [])))
+            async with user_transaction(owner_id):
+                _ex_note_finds(owner_id, result)
         if animal_fight_active(owner_id):
             comps = build_animal_fight_components(owner_id, intro=True)
         elif data[owner_id].get("_boss"):
@@ -21209,6 +21242,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             if result.get("animal_fight_pending") or animal_fight_active(actor):
                 comps = build_animal_fight_components(actor)
                 await hunt_reply(interaction, comps, actor, owner=is_owner)
+                await _fight_hunt_notes(interaction, actor, result)
                 return
             if not result["ok"]:
                 await send_ephemeral_v2(interaction,
@@ -21441,6 +21475,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     return
                 if result.get("animal_fight_pending") or animal_fight_active(owner_id):
                     await hunt_reply(interaction, build_animal_fight_components(owner_id), owner_id)
+                    await _fight_hunt_notes(interaction, owner_id, result)
                     return
                 if not result["ok"]:
                     await send_ephemeral_v2(interaction,
@@ -24894,6 +24929,7 @@ async def hunt_cmd(interaction: discord.Interaction):
 
     if result.get("animal_fight_pending") or animal_fight_active(user_id):
         await send_v2_followup(interaction, build_animal_fight_components(user_id))
+        await _fight_hunt_notes(interaction, user_id, result)
         return
 
     if not result["ok"]:
