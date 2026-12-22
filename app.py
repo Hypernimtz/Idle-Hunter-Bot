@@ -10203,7 +10203,7 @@ def _ex_note_finds(user_id: str, result: dict) -> None:
                      f"**{HUNTERS_PATH_REWARD_CRATE}** and the **{HUNTERS_PATH_REWARD_TITLE}** title.")
     elif newly:
         lines += [f"{emoji('check_mark')} **{step['label']}**" + (f" — {line}" if line else "") for step, line in newly]
-        hint = hunters_path_next_hint(user_id)
+        hint = hunters_path_line(user_id)
         if hint:
             lines.append(f"-# {hint}")
     if result.get("party_line"):
