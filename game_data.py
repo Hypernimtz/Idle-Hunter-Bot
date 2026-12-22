@@ -4555,8 +4555,8 @@ ACHIEVEMENTS: dict[str, list | dict] = {
         (     1_000, [("money",             500_000)]),
         (     5_000, [("money",          40_000_000)]),
         (    10_000, [("money",         100_000_000)]),
-        (    50_000, [("money",       1_000_000_000)]),
-        (   100_000, [("money",      10_000_000_000)]),
+        (    50_000, [("money",         400_000_000)]),   # ammo is used as fast as animals are caught: same limit
+        (   100_000, [("money",         550_000_000)]),
     ],
 
     # ── Buy All Tools ─────────────────────────────────────────────
@@ -4577,8 +4577,8 @@ ACHIEVEMENTS: dict[str, list | dict] = {
         (    100, [("gems",                120)]),
         (    250, [("money",       100_000_000)]),
         (    500, [("money",       500_000_000)]),
-        (  1_000, [("money",     1_000_000_000), ("gems",                300)]),
-        ( 10_000, [("money",    10_000_000_000)]),
+        (  1_000, [("money",       400_000_000), ("gems",                300)]),
+        ( 10_000, [("money",     1_500_000_000)]),
     ],
 
     # ── Gamble — skipped by achievement checker ───────────────────
@@ -4624,6 +4624,7 @@ ACHIEVEMENT_TITLES: dict[str, dict[str, str]] = {
         "100":    "I See Shells on the Ground",
         "1000":   "This Place is Covered in Shells",
         "10000":  "Moving HQ, too much shells",
+        "50000":  "Raining Brass",
         "100000": "Shells Are the New Dirt",
     },
 
