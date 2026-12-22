@@ -9857,11 +9857,27 @@ def explore_move(user_id: str, sub: str) -> dict:
     return {"kind": "moved"}
 
 
+EXPLORE_RESTART_S = 45           # an unfinished expedition can't be swapped for a new one this soon after it was started
+
+
+def _ex_too_soon(st: dict | None) -> bool:
+    """Restarting over and over until an animal stands next to you paid far more than exploring. Only expeditions the
+    player started themselves count (st["t0"]), so the map you open first can always be changed."""
+    left = _math.ceil((st or {}).get("t0", 0) + EXPLORE_RESTART_S - time.time())
+    if not st or _ex_over(st) or left <= 0:
+        return False
+    st["msg"] = (f"🧭 You only just set out — a new expedition can start in **{left}s**. "
+                 f"Keep walking, or press **⚡ Quick Hunt**.")
+    return True
+
+
 def explore_new(user_id: str) -> dict:
     """Start a fresh expedition. Mid-expedition it asks first (and shows what you have so far); a second press
     confirms. Mutates."""
     d = data[user_id]
     st = d.get("explore")
+    if _ex_too_soon(st):
+        return {"kind": "cooldown"}
     if st and st.get("biome") == _ex_biome(user_id) and not _ex_over(st) and st.get("steps", 0) > 0 \
             and not st.get("confirm_new"):
         st["confirm_new"] = True
@@ -9870,6 +9886,7 @@ def explore_new(user_id: str) -> dict:
         mark_user_dirty(user_id)
         return {"kind": "confirm"}
     st = _ex_new(user_id, _ex_biome(user_id))
+    st["t0"] = time.time()
     st["msg"] = "🧭 A new expedition begins."
     return {"kind": "new"}
 
@@ -9882,6 +9899,8 @@ def explore_realm(user_id: str) -> dict:
         _ex_state(user_id)["msg"] = "🎃 Halloween Land is closed for now."
         return {"kind": "none"}
     st = d.get("explore")
+    if _ex_too_soon(st):
+        return {"kind": "cooldown"}
     if st and not _ex_over(st) and st.get("steps", 0) > 0 and not (st.get("confirm_new") and st.get("confirm_realm")):
         st["confirm_new"], st["confirm_realm"] = True, True
         st["msg"] = ("🎃 **Switch realms?** This expedition isn't over yet — " + _ex_summary(st, header=False)
@@ -9891,6 +9910,7 @@ def explore_realm(user_id: str) -> dict:
     going = d.get("explore_realm") != HALLOWEEN_BIOME
     d["explore_realm"] = HALLOWEEN_BIOME if going else ""
     st = _ex_new(user_id, _ex_biome(user_id))
+    st["t0"] = time.time()
     st["msg"] = ("🎃 **You step through the iron gate into Halloween Land.** The air smells of candle wax. Your usual animals "
                  "wander here, spookily — and the land is full of treats and tricks." if going
                  else "🧭 You walk back out of Halloween Land into your own region.")

@@ -1390,6 +1390,32 @@ def test_new_expedition_asks_before_throwing_away_an_unfinished_one():
         assert app.explore_new(U)["kind"] == "new"
 
 
+def test_an_unfinished_expedition_cant_be_restarted_over_and_over():
+    d = _fresh()
+    with terrain(), still_world(), halloween_event():
+        assert app.explore_new(U)["kind"] == "new"                               # the map you open first can be changed
+        seed = app._ex_state(U)["seed"]
+        for press in (app.explore_new, app.explore_realm):                       # ... then not again right away, either way
+            assert press(U)["kind"] == "cooldown" and app._ex_state(U)["seed"] == seed
+        assert "45s" in app._ex_state(U)["msg"] or "44s" in app._ex_state(U)["msg"]
+        with tr.Harness() as h:
+            run(app._dispatch_component(tr.FakeInteraction(U, f"explore:new:{U}")))
+        assert any("a new expedition can start in" in m for m in h.ephemerals), h.ephemerals
+        # nearly dead and out of ammo: walking, waiting, buying ammo and Quick Hunt are all still there
+        d["tool"], d["ammo_inv"], d["equipped_ammo"] = "Longbow", {}, None
+        d["owned_tools"] = ["Bare Hands", "Longbow"]
+        d["health"]["hp"] = 1
+        assert app.explore_move(U, "wait")["kind"] == "moved"
+        blob = json.dumps(app.build_explore_components(U))
+        for sub in ("ammo_buy", "quick", "wait"):
+            assert f"explore:{sub}:{U}" in blob, sub
+        st = app._ex_state(U)
+        st["t0"] = time.time() - 46
+        assert app.explore_new(U)["kind"] == "confirm" and app.explore_new(U)["kind"] == "new"
+        app._ex_state(U)["steps"] = app.EXPLORE_MAX_STEPS                         # a finished one never waits
+        assert app.explore_new(U)["kind"] == "new"
+
+
 def test_heal_and_ammo_shortcuts_show_up_only_when_needed():
     d = _armed("Longbow", 5, healing_inv={"Bandage": 2})
     with terrain(), still_world():
@@ -1923,8 +1949,10 @@ def test_you_enter_halloween_land_keep_your_home_animals_and_are_sent_home_when_
         assert "Halloween Land" in json.dumps(app.build_explore_components(U), ensure_ascii=False)
         assert "Leave Halloween Land" in json.dumps(app.build_explore_components(U), ensure_ascii=False)
         st["steps"] = 6
+        st["t0"] = 0
         assert app.explore_realm(U)["kind"] == "confirm"                          # leaving mid-expedition asks first
         assert app.explore_realm(U)["kind"] == "new" and app._ex_state(U)["biome"] == "forest" and d["explore_realm"] == ""
+        app._ex_state(U)["t0"] = 0
         app.explore_realm(U)
         assert app._ex_state(U)["biome"] == H
     st = app._ex_state(U)                                                         # the event ended
