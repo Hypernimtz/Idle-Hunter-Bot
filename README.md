@@ -117,6 +117,8 @@ bash Idle-Hunter-Bot/tools/pi_host_setup.sh
 
 The script installs the bot as a service, offers to move the data off the panel, and pulls tested updates from GitHub every 5 minutes. First set the repository variable `PI_DEPLOY` = `true` so GitHub stops deploying to the panel. Logs: `journalctl -u idle-hunter -f`.
 
+For a daily copy of the data in a **private** GitHub repository, run `bash Idle-Hunter-Bot/tools/pi_backup_setup.sh` afterwards. To restore, stop the bot (`sudo systemctl stop idle-hunter`), copy a file from `backups/` over `idle_hunter.db`, delete `idle_hunter.db-wal` and `-shm`, and start it again.
+
 To keep the host and only deploy from the Pi, run `tools/pi_setup.sh` instead.
 
 ---

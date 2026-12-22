@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 os.environ["PANEL_API_KEY"] = "test-key"
+import pi_backup as pb
 import pi_deploy as pd
 
 
@@ -217,6 +218,73 @@ def test_a_failed_move_starts_the_panel_bot_again():
 def test_migrate_never_overwrites_a_database():
     repo, signals, error = _migrate(existing=True)
     assert error is not None and signals == [] and (repo / "idle_hunter.db").read_text() == "keep me"
+
+
+def _backup_world():
+    """A fake bot folder with data, and a real local git repository standing in for GitHub."""
+    repo, data, remote = (Path(tempfile.mkdtemp()) for _ in range(3))
+    con = sqlite3.connect(repo / "idle_hunter.db")
+    con.execute("create table users(x)")
+    con.commit()
+    con.close()
+    (repo / "lottery.json").write_text("{}")
+    (repo / "token.env").write_text("TOKEN=secret")
+    pb.REPO, pb.DATA = repo, data
+    pb.is_public = lambda name: False
+    pb.git("init", "--bare", "--quiet", str(remote))
+    return repo, data, str(remote)
+
+
+def _files(remote):
+    return sorted(pb.git("--git-dir", remote, "ls-tree", "-r", "--name-only", "main").stdout.split())
+
+
+def test_git_backup_uploads_the_data_but_never_the_token():
+    repo, data, remote = _backup_world()
+    pb.run("me/backups", remote)
+    pb.run("me/backups", remote)                     # replaces its own commit, doesn't add one
+    day = next((data / "daily").glob("*.db")).name
+    assert _files(remote) == [f"backups/{day}", "lottery.json"]
+    assert pb.git("--git-dir", remote, "rev-list", "--count", "main").stdout.strip() == "1"
+
+
+def test_git_backup_keeps_fourteen_days():
+    repo, data, remote = _backup_world()
+    (data / "daily").mkdir()
+    for d in range(1, 21):
+        (data / "daily" / f"idle_hunter-202001{d:02d}.db").write_bytes(b"old")
+    pb.snapshot()
+    assert len(list((data / "daily").glob("*.db"))) == pb.KEEP_DAYS
+
+
+def test_git_backup_refuses_the_wrong_repository():
+    repo, data, remote = _backup_world()
+    other = Path(tempfile.mkdtemp())
+    pb.git("init", "--quiet", cwd=other)
+    (other / "work.txt").write_text("precious")
+    pb.git("add", "--all", cwd=other)
+    pb.git("commit", "--quiet", "-m", "my work", cwd=other)
+    pb.git("push", "--quiet", remote, "HEAD:refs/heads/main", cwd=other)
+    for name, public in (("me/backups", False), ("me/Idle-Hunter-Bot", False), ("me/open", True)):
+        pb.is_public = lambda n, public=public: public
+        try:
+            pb.run(name, remote)
+            raise AssertionError(f"{name} should have been refused")
+        except RuntimeError:
+            pass
+    assert _files(remote) == ["work.txt"]
+
+
+def test_git_backup_never_uploads_an_empty_database():
+    repo, data, remote = _backup_world()
+    (repo / "idle_hunter.db").unlink()
+    sqlite3.connect(repo / "idle_hunter.db").close()
+    try:
+        pb.run("me/backups", remote)
+        raise AssertionError("expected an error")
+    except RuntimeError:
+        pass
+    assert not list((data / "daily").glob("*"))
 
 
 if __name__ == "__main__":
