@@ -494,6 +494,101 @@ def test_a_scratch_card_never_pays_nothing():
     assert d["money"] == 1_000 and len(last["all_prizes"]) == 1
 
 
+# ── first-hour screens: each one has a button to the next thing (2026-12-22) ─
+
+def _ids(comps):
+    return [b.get("custom_id", "") for b in _buttons(comps)]
+
+
+def _track(d, step_key):
+    """Put the player on one Beginner Track step."""
+    keys = [s["key"] for s in gd.HUNTERS_PATH_STEPS]
+    d["hunters_path"] = {"completed": False, "rewarded": keys[:keys.index(step_key)]}
+    app._hunters_path_done_flags = lambda uid: [k in keys[:keys.index(step_key)] for k in keys]
+
+
+def test_the_beginner_track_button_goes_where_the_step_happens():
+    real = app._hunters_path_done_flags
+    d = tt._mk_user(U, level=3, money=0)
+    try:
+        _track(d, "hunt_with_tool")
+        assert f"hunt:again:{U}" in _ids(app.build_hunters_path_components(U))       # a hunt, not the menu
+        _track(d, "open_crate")
+        d["crate_inv"] = {}
+        assert app.beginner_objective(U)["go"] == f"hunt:again:{U}"                  # nothing to open yet
+        d["crate_inv"] = {"Common Crate": 1}
+        assert app.beginner_objective(U)["go"] == f"crate:open_menu:{U}"
+        _track(d, "travel")
+        o = app.beginner_objective(U)
+        assert "level 10" in o["hint"] and o["go"] == f"hunt:again:{U}"              # not possible yet: say so
+        d["level"] = 10
+        assert app.beginner_objective(U)["go"] == f"nav:world:{U}"
+        for s in gd.HUNTERS_PATH_STEPS:
+            _track(d, s["key"])
+            o = app.beginner_objective(U)
+            assert "`/" not in o["hint"] and len(o["hint"]) < 90, s["key"]           # short, and no command to go and type
+    finally:
+        app._hunters_path_done_flags = real
+
+
+def test_finishing_a_step_hands_you_the_button_for_the_next_one():
+    real, send = app._hunters_path_done_flags, app.send_v2_followup
+    d = tt._mk_user(U, level=3, money=0)
+    sent = []
+
+    async def fake(interaction, comps, *, ephemeral=False):
+        sent.append((comps, ephemeral))
+    app.send_v2_followup = fake
+    try:
+        _track(d, "claim_daily")
+        run(app._hunters_path_notify(object(), U, {"newly_done": [(gd.HUNTERS_PATH_STEPS[1], "x")], "all_done": False}))
+    finally:
+        app._hunters_path_done_flags, app.send_v2_followup = real, send
+    assert sent[0][1] is True and _ids(sent[0][0]) == [f"nav:daily:{U}"]
+
+
+def test_crates_can_be_opened_from_where_you_find_them():
+    d = tt._mk_user(U, level=3, money=0)
+    d["crate_inv"], cid = {}, f"crate:open_menu:{U}"
+    assert cid not in _ids(app.build_inventory_components(U, "T", standalone=True)) + _ids(app.build_craft_components(U))
+    res = {"ok": True, "tool": "Slingshot", "biome": "village", "biome_name": "Village", "catches": [], "xp": 1,
+           "xp_needed": 10, "level": 3, "crate_drops": {"Common Crate": 1}}
+    d["crate_inv"] = {"Common Crate": 1}
+    for comps in (app.build_inventory_components(U, "T", standalone=True), app.build_craft_components(U),
+                  app.build_hunt_components(U, res)):
+        assert cid in _ids(comps)
+    assert cid not in _ids(app.build_hunt_components(U, {**res, "crate_drops": {}}))  # only when one just dropped
+    h = _cid(f"crate:open_menu:{U}")
+    assert "Common Crate" in _text(h.panels)
+
+
+def test_a_level_up_that_opens_a_region_says_so():
+    d = tt._mk_user(U, level=10, money=0)
+    d["owned_tools"], d["tool"] = ["Bare Hands"], "Bare Hands"
+    note = app.region_unlock_note(U, 10, 1)
+    assert "Forest" in note and "Tier 2" in note
+    d["owned_tools"].append("Slingshot")
+    assert "Tier" not in app.region_unlock_note(U, 10, 1)
+    assert app.region_unlock_note(U, 11, 1) == "" and app.region_unlock_note(U, 9, 3) == ""
+    assert "Forest" in app.region_unlock_note(U, 12, 5)                              # several levels at once
+
+
+def test_ammo_is_only_mentioned_for_tools_that_use_it():
+    d = tt._mk_user(U, level=3, money=0)
+    d["tool"], d["equipped_ammo"] = "Slingshot", None
+    assert "No ammo" not in _text(app.build_menu_components(U, "T"))
+    d["tool"] = "Shortbow"
+    assert "No ammo" in _text(app.build_menu_components(U, "T"))
+    app._ammo_shop_page.pop(U, None)
+    assert "## Arrows" in _text(app.build_shop_components(U, "ammo"))                # opens on your own tool's ammo
+    assert "needs **Arrows**" in _text(app.build_shop_components(U, "tools"))        # said before you buy
+
+
+def test_no_text_sends_players_to_a_command_that_does_not_exist():
+    src = open(app.__file__, encoding="utf-8").read()
+    assert "Equip it with /title" not in src and "Use `/id` to get" not in src
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 

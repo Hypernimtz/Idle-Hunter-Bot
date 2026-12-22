@@ -29,10 +29,11 @@ def test_notified_once_per_event():
     app.init_user(uid)
     sent = []
 
-    async def fake_send(interaction, text, color=0):
-        sent.append(text)
+    async def fake_send(interaction, comps, *, ephemeral=False):
+        assert ephemeral
+        sent.append(str(comps))
 
-    app.send_ephemeral_v2 = fake_send
+    app.send_v2_followup = fake_send
     itx = types.SimpleNamespace(response=types.SimpleNamespace(is_done=lambda: True))
 
     app.stop_active_event()
@@ -43,6 +44,7 @@ def test_notified_once_per_event():
     asyncio.run(app.maybe_notify_event_start(itx, uid))
     asyncio.run(app.maybe_notify_event_start(itx, uid))
     assert len(sent) == 1 and ev["name"] in sent[0]   # once, not twice
+    assert f"ev3:open:{uid}" in sent[0]               # a button to join, not a command to type
 
     app.stop_active_event()
     ev2 = app.start_event("shipwreck", "x")
