@@ -2194,7 +2194,7 @@ def test_the_sold_panel_offers_hunt_and_menu_and_old_back_buttons_still_hunt():
     d = _fresh()
     blob = json.dumps(app.build_hunt_sold_components(U, {"count": 2, "total": 50}))
     assert f"hunt:again:{U}" in blob and f"nav:menu:{U}" in blob
-    assert "Back" not in blob and f"hunt:back:{U}" not in blob
+    assert "Back" not in blob and f"hunt:back:{U}" not in blob and "Sell All" not in blob
     shown = []
 
     async def rec(interaction, uid, **kw):
@@ -2799,6 +2799,34 @@ def test_the_map_shows_level_money_bag_value_and_shots_left():
         assert f"**37** {d['equipped_ammo']}" in panel and "Sell All" not in panel
     d = _fresh(level=3, tool="Bare Hands")
     assert "🔸" not in app._ex_wallet_line(U, "Bare Hands")               # nothing to run out of
+
+
+def test_no_free_heal_or_ammo_shopping_in_the_middle_of_a_fight():
+    d = _armed(next(t for t in app.TOOLS if gd.tool_needs_ammo(t)), n=5, money=10 ** 9)
+    d["healing_inv"] = {"Bandage": 2}
+    with terrain(), still_world():
+        app._ex_state(U)
+        d["health"]["hp"] = 10
+        d["fight"] = {"kind": "animal", "animal": COMMON, "ts": time.time()}
+        ammo = dict(d["ammo_inv"])
+        assert app.explore_heal(U)["kind"] == "none"
+        assert d["health"]["hp"] == 10 and d["healing_inv"] == {"Bandage": 2}
+        ok, why = app.quick_buy_ammo(U)
+        assert not ok and "shop is shut" in why and d["ammo_inv"] == ammo and d["money"] == 10 ** 9
+        d["fight"] = None                                   # out of the fight, both work again
+        assert app.explore_heal(U)["kind"] == "healed" and d["health"]["hp"] > 10
+        assert app.quick_buy_ammo(U)[0]
+
+
+def test_gifted_animals_are_paid_for_even_next_to_unsold_catches():
+    d = _fresh()
+    d["inv"], d["_pending_sell"], d["money"] = [COMMON], 500, 0
+    app.gift_animals(U, COMMON, 3)
+    each = int(app.ANIMAL_DATA[COMMON]["value"] * (1 + app.get_total_boosts(U)["sell"] / 100) * app.ev_sell_mult())
+    assert len(d["inv"]) == 4 and app.inv_sell_value(U) == 500 + 3 * each
+    assert app.sell_all_inv(U)["total"] == 500 + 3 * each
+    app.gift_animals(U, COMMON, 2)                          # an empty bag still works
+    assert app.sell_all_inv(U)["total"] == 2 * each
 
 
 def _all_tests():

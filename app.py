@@ -6909,6 +6909,19 @@ def net_worth(user_id: str) -> int:
 # INVENTORY HELPERS
 # ─────────────────────────────────────────────
 
+def gift_animals(user_id: str, animal: str, qty: int) -> None:
+    """Put animals in the bag from outside a hunt. The bag's sale price is a running total, so their value has to be
+    added to it — otherwise someone already holding catches would sell the gift for nothing."""
+    d = data[user_id]
+    if d.get("_pending_sell") is not None:
+        each = int(ANIMAL_DATA.get(animal, {}).get("value", 0) * (1 + get_total_boosts(user_id)["sell"] / 100) * ev_sell_mult())
+        d["_pending_sell"] += each * qty
+    tool = d.get("tool", "Bare Hands")
+    for _ in range(qty):
+        d.setdefault("inv", []).append(animal)
+        record_catch(user_id, animal, tool, 0)
+
+
 def inv_sell_value(user_id: str) -> int:
     pending = data[user_id].get("_pending_sell")
     if pending is not None and pending > 0:
@@ -10693,6 +10706,8 @@ def quick_buy_ammo(user_id: str) -> tuple[bool, str]:
     """One tap: buy up to EXPLORE_QUICK_AMMO of the cheapest ◈ ammo the tool takes, and load it if nothing is loaded.
     Call inside a user_transaction."""
     d = data[user_id]
+    if player_in_combat(user_id):
+        return False, f"{emoji('warning')} The shop is shut while something is trying to kill you. Finish the fight first."
     tool = _ex_tool(user_id)
     names = [n for n in get_ammo_for_tool(tool) if AMMO[n].get("currency", "money") == "money"]
     if not names:
@@ -10734,6 +10749,9 @@ def explore_heal(user_id: str) -> dict:
     """Patch yourself up on the map (no time passes). Mutates."""
     st = _ex_state(user_id)
     st["confirm_new"] = False
+    if player_in_combat(user_id):         # mid-fight healing costs a turn: only the fight's own Heal button does it
+        st["msg"] = f"{emoji('warning')} You can't patch yourself up between blows — use **Heal** inside the fight."
+        return {"kind": "none"}
     refresh_health(user_id)
     hp, mx = player_hp(user_id)
     item = _ex_heal_item(user_id)
@@ -13752,7 +13770,6 @@ def build_hunt_sold_components(user_id: str, sold: dict) -> list:
         )
     btn_row = {"type": 1, "components": [
         {"type": 2, "style": 3, "label": "Hunt",     "custom_id": f"hunt:again:{user_id}"},
-        {"type": 2, "style": 1, "label": "Sell All", "custom_id": f"hunt:sell_all:{user_id}", "disabled": True},
         {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"},
     ]}
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
@@ -30679,10 +30696,7 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
                     d["featured_badge"] = ""
                 note = f"`➖` Revoked the special badge **{sbl}** from <@{target}>."
             elif op == "give_item":
-                tool = d.get("tool", "Bare Hands")
-                for _ in range(qty):
-                    d.setdefault("inv", []).append(value)
-                    record_catch(target, value, tool, 0)
+                gift_animals(target, value, qty)
                 note = f"`🐾` Added **{qty:,}× {value}** to <@{target}>'s inventory."
             elif op == "give_ammo":
                 inv = d.setdefault("ammo_inv", {})

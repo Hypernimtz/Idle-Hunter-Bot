@@ -318,5 +318,10 @@
     "key": "2026-12-21-explore-numbers",
     "title": "Your numbers on the Explore map",
     "message": "The Explore map now shows your **level**, **money**, what your **bag** would sell for and how much **ammo** you have left."
+  },
+  {
+    "key": "2026-12-22-fair-play-fixes",
+    "title": "Fair play fixes",
+    "message": "• The Explore map's **Heal** and **Buy Ammo** buttons no longer work in the middle of a fight. Use the fight's own Heal button.\n• Animals given to you now always add to what your bag sells for.\n• Removed the greyed-out Sell All button after selling."
   }
 ]
