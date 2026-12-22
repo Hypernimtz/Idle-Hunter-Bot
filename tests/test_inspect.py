@@ -405,6 +405,14 @@ def test_economy_summary_never_holds_up_the_connection_that_saves_players():
     assert none["minted_all"] == 0 and none["top_earn"] == [] and none["last_event_at"] is None
 
 
+def test_the_daily_item_log_prune_uses_an_index():
+    _reset()
+    async def plan():
+        async with backend._pool.execute("EXPLAIN QUERY PLAN DELETE FROM item_log WHERE created_at < datetime('now', '-45 days')") as c:
+            return " ".join(str(r[3]) for r in await c.fetchall())
+    assert "idx_item_log_created" in run(plan())
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 

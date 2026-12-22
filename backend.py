@@ -269,6 +269,7 @@ async def init_schema():
     """)
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_item_log_user ON item_log(user_id, created_at)")
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_item_log_name ON item_log(name, created_at)")
+    await _pool.execute("CREATE INDEX IF NOT EXISTS idx_item_log_created ON item_log(created_at)")   # the daily prune
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_economy_log_user ON economy_log(user_id, created_at)")
 
     # Giveaways / loot drops / number guesses / hunt races (/giveaway). One JSON row
