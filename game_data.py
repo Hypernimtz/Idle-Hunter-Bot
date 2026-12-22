@@ -5168,6 +5168,8 @@ def generate_quest(quest_id_or_template: dict, level: int, seed: int | None = No
         # Pick an animal from any unlocked biome
         all_unlocked = [a for k in _quest_reachable_biomes(level, tool_tier)
                           for a in BIOME_ANIMALS.get(k, [])]
+        if level < STARTER_QUEST_LEVEL:                # a newcomer is only sent after common animals
+            all_unlocked = [a for a in all_unlocked if ANIMAL_DATA[a]["rarity"] == "common"] or all_unlocked
         resolved["animal"] = rng.choice(all_unlocked) if all_unlocked else "Deer"
  
     if req.get("rarity"):
@@ -5223,6 +5225,13 @@ def generate_quest(quest_id_or_template: dict, level: int, seed: int | None = No
     }
  
  
+# Below this level the daily quests only ask for things a newcomer can do the same day: no crates, ammo, camp,
+# rare catches or Perfect Catches. "Complete 2 other quests" can stay, because the other two can always be done.
+STARTER_QUEST_LEVEL = 10
+STARTER_QUEST_IDS = {"hunt_any", "hunt_biome", "catch_any", "catch_explore", "catch_specific", "sell_animals",
+                     "level_up", "claim_daily", "complete_quests"}
+
+
 def roll_daily_quests(level: int, existing_templates: list[str], tool_tier: int | None = None, explore: bool = True) -> list[dict]:
     """
     Generate QUESTS_PER_DAY new quest dicts, avoiding template repeats
@@ -5233,9 +5242,11 @@ def roll_daily_quests(level: int, existing_templates: list[str], tool_tier: int 
     import random as _r, time as _t
  
     usable = [t for t in QUEST_TEMPLATES if explore or t.get("requires", {}).get("mode") != "explore"]   # no Explore quests for players with Explore off
+    if level < STARTER_QUEST_LEVEL:
+        usable = [t for t in usable if t["id"] in STARTER_QUEST_IDS]
     pool = [t for t in usable if t["id"] not in existing_templates]
-    if not pool:
-        pool = list(usable)   # fallback: allow repeats if all used
+    if len(pool) < QUESTS_PER_DAY:
+        pool = list(usable)   # fallback: allow repeats if (nearly) all used
  
     chosen = _r.sample(pool, min(QUESTS_PER_DAY, len(pool)))
     seed_base = int(_t.time())
