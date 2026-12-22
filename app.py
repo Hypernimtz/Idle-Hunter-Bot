@@ -26890,37 +26890,34 @@ def build_market_components(user_id: str, note: str = "") -> list:
     pages = max(1, -(-len(rows) // _MARKET_PAGE))
     page  = max(0, min(st.get("page", 0), pages - 1))
     st["page"] = page
-    head = (f"## {emoji('shop')} MARKET\n"
-            f"-# Crates & Mythical trophies from other hunters · paid in ◈ · "
-            f"{int(MARKET_TAX * 100)}% of every sale is burned\n"
-            f"-# Your balance: **◈ {data[user_id]['money']:,}**")
+    head = (f"### {emoji('shop')} Market · ◈ {data[user_id]['money']:,}\n"
+            f"-# Sold by other hunters · {int(MARKET_TAX * 100)}% of every sale is burned")
     if note:
         head += f"\n\n{note}"
-    comps: list = [{"type": 10, "content": head}, {"type": 14, "divider": True, "spacing": 1}]
+    comps: list = [
+        {"type": 10, "content": head},
+        {"type": 1, "components": [{"type": 3, "custom_id": f"market:filter:{user_id}",
+            "placeholder": "Show…", "min_values": 1, "max_values": 1,
+            "options": [{"label": lbl, "value": k, "default": k == kind} for k, lbl in _MARKET_FILTERS.items()]}]},
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "◀", "custom_id": f"market:page:{page - 1}:{user_id}", "disabled": page == 0},
+            {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"market:noop:{user_id}", "disabled": True},
+            {"type": 2, "style": 2, "label": "▶", "custom_id": f"market:page:{page + 1}:{user_id}", "disabled": page >= pages - 1},
+            {"type": 2, "style": 1, "label": "My Listings", "custom_id": f"market:mine:{user_id}"},
+        ]},
+    ]
     if not rows:
         comps.append({"type": 10, "content": "-# Nothing listed here right now. List something with `/market sell`."})
     for l in rows[page * _MARKET_PAGE:(page + 1) * _MARKET_PAGE]:
-        extra = (f" · {trophy_duration_hours(l['item'])}h: {TROPHY_EFFECTS[l['item']]['desc']}"
-                 if l["kind"] == "trophy" else "")
-        if l["kind"] == "crate":
-            extra = f" · {listing_level_text(l)}"
-        text = (f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']} — **◈ {l['price']:,}** each\n"
-                f"-# by `{get_username(l['seller'])}` · ends <t:{int(l['expires_ts'])}:R>{extra}")
+        # The Buy page has the rest: the seller, what it does and how many you own.
+        lvl = f" · {listing_level_text(l)}" if l["kind"] == "crate" else ""
+        text = (f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']} · **◈ {l['price']:,}**\n"
+                f"-# ends <t:{int(l['expires_ts'])}:R>{lvl}")
         mine = l["seller"] == user_id
         acc = ({"type": 2, "style": 4, "label": "Cancel", "custom_id": f"market:cancel:{l['id']}:{user_id}"}
                if mine else
                {"type": 2, "style": 3, "label": "Buy", "custom_id": f"market:view:{l['id']}:{user_id}"})
         comps.append({"type": 9, "components": [{"type": 10, "content": text[:1000]}], "accessory": acc})
-    comps.append({"type": 14, "divider": True, "spacing": 1})
-    comps.append({"type": 1, "components": [{"type": 3, "custom_id": f"market:filter:{user_id}",
-        "placeholder": "Show…", "min_values": 1, "max_values": 1,
-        "options": [{"label": lbl, "value": k, "default": k == kind} for k, lbl in _MARKET_FILTERS.items()]}]})
-    comps.append({"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀", "custom_id": f"market:page:{page - 1}:{user_id}", "disabled": page == 0},
-        {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"market:noop:{user_id}", "disabled": True},
-        {"type": 2, "style": 2, "label": "▶", "custom_id": f"market:page:{page + 1}:{user_id}", "disabled": page >= pages - 1},
-        {"type": 2, "style": 1, "label": "My Listings", "custom_id": f"market:mine:{user_id}"},
-    ]})
     comps.append(ui_footer(user_id))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
