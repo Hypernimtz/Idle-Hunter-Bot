@@ -5417,6 +5417,7 @@ FIGHT_STYLES = {
     "armoured":  {"label": "Armoured",  "blurb": "hides behind its guard",       "moves": {"quick": 2, "heavy": 3, "guard": 4, "charge": 0}, "blur": 0.2},
     "trickster": {"label": "Trickster", "blurb": "hard to read",                 "moves": {"quick": 4, "heavy": 4, "guard": 1, "charge": 0}, "blur": 0.45},
     "caster":    {"label": "Channeler", "blurb": "gathers power, then unleashes", "moves": {"quick": 3, "heavy": 2, "guard": 1, "charge": 3}, "blur": 0.15},
+    "colossus":  {"label": "Colossus",  "blurb": "",  "moves": {"quick": 3, "heavy": 3, "guard": 3}},     # Saturday's shared boss
     # ordinary dangerous animals: simpler, and calmer ones pause more often
     "predator":  {"label": "Predator",  "blurb": "",  "moves": {"quick": 4, "heavy": 3, "guard": 1, "open": 1}},
     "aggressive": {"label": "Aggressive", "blurb": "", "moves": {"quick": 2, "heavy": 4, "guard": 1, "open": 2}},

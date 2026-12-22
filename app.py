@@ -3120,7 +3120,19 @@ def _sat_scale(biome: str) -> float:
     return 1 + 0.07 * (BIOME_TOOL_TIER.get(biome, 1) - 1)
 
 
-def _sat_engage(uid: str) -> str:
+def _sat_tell(uid: str) -> dict:
+    """What the husk in front of this player is about to do (theirs until they clash again).
+    While the Colossus is down it is wide open to everybody."""
+    if not (ss := _sat_state())["minions"] and ss.get("down", 0) > 0:
+        return {"m": "open"}
+    sat = _theme_day(uid).setdefault("sat", {"eng": 0, "last": 0.0})
+    if "tell" not in sat:
+        sat["tell"] = fight_next_tell("colossus", [], [])
+        mark_user_dirty(uid)
+    return sat["tell"]
+
+
+def _sat_engage(uid: str, action: str = "attack") -> str:
     ss = _sat_state()
     R = ED.RAMPAGE
     td = _theme_day(uid)
@@ -3143,21 +3155,34 @@ def _sat_engage(uid: str) -> str:
     acc = tool_combat_accuracy(tool)
     scale = _sat_scale(ss["biome"])
     h = data[uid]["health"]
+    # ── the one choice: did you answer the move it was showing? ──
+    move = _sat_tell(uid)["m"]
+    down = move == "open"
+    right = down or action == FIGHT_TELLS[move]["best"]
+    x_dealt, x_taken = R["while_down"] if down else R["read_right"] if right else R["read_wrong"]
+    lines = [f"{_fa_icon(action)} **It's down, and you make it count!**" if down
+             else f"{_fa_icon(action)} **Good read!** {FIGHT_ACTIONS[action]['label']} was the answer." if right
+             else f"{FIGHT_TELLS[move]['icon']} That was the wrong answer. "
+                  f"**{FIGHT_ACTIONS[FIGHT_TELLS[move]['best']]['label']}** beats {FIGHT_TELLS[move]['name'].lower()}."]
+    if not down:
+        _fight_learn(uid, {"tell": {"m": move}}, action)
+    sat["moves"] = (sat.get("moves", []) + [move])[-3:]
+    sat["acts"]  = (sat.get("acts", []) + [action])[-3:]
+    sat["tell"]  = fight_next_tell("colossus", sat["moves"], sat["acts"])
     sat["eng"] += 1
     sat["last"] = time.time()
     ss["eng"][uid] = ss["eng"].get(uid, 0) + 1
-    lines = []
     if ss["minions"] > 0:
         mhp = int(R["minion_hp"] * scale)
         taken = 0
         killed = False
         for _ in range(5):
             if random.random() < acc:
-                mhp -= random.randint(lo, hi)
+                mhp -= int(random.randint(lo, hi) * x_dealt)
             if mhp <= 0:
                 killed = True
                 break
-            dmg = int(random.randint(*R["minion_dmg"]) * scale)
+            dmg = int(random.randint(*R["minion_dmg"]) * scale * x_taken)
             taken += dmg
             h["hp"] = max(1, h["hp"] - dmg)
             if h["hp"] <= 1:
@@ -3174,8 +3199,8 @@ def _sat_engage(uid: str) -> str:
         dealt = taken = 0
         for _ in range(3):
             if random.random() < acc:
-                dealt += random.randint(lo, hi)
-            dmg = int(random.randint(*R["boss_dmg"]) * scale)
+                dealt += int(random.randint(lo, hi) * x_dealt)
+            dmg = int(random.randint(*R["boss_dmg"]) * scale * x_taken)
             taken += dmg
             h["hp"] = max(1, h["hp"] - dmg)
             if h["hp"] <= 1:
@@ -3184,6 +3209,17 @@ def _sat_engage(uid: str) -> str:
         ss["damage"][uid] = ss["damage"].get(uid, 0) + dealt
         lines.append(f"💥 You hit the **{R['boss']}** for **{dealt}** (-{taken} HP). "
                      f"**{ss['boss_hp']:,}/{ss['boss_max']:,}** left.")
+        if down:
+            ss["down"] -= 1
+            if ss["down"] <= 0 and ss["boss_hp"] > 0:
+                lines.append("-# It heaves itself back up.")
+        elif right and ss["boss_hp"] > 0:
+            ss["stagger"] = ss.get("stagger", 0) + 1
+            if ss["stagger"] >= R["stagger_need"]:
+                ss["stagger"], ss["down"] = 0, R["down_clashes"]
+                lines.append(f"{emoji('impact')} **The Colossus crashes to its knees!** The next {R['down_clashes']} clashes, from anyone, hit it hard.")
+            else:
+                lines.append(f"-# It staggers ({ss['stagger']}/{R['stagger_need']}).")
         frac = ss["boss_hp"] / ss["boss_max"]
         waves = sum(1 for t in R["summon_at"] if frac <= t)
         if ss["boss_hp"] > 0 and waves > ss["waves"]:
@@ -3229,8 +3265,11 @@ def _theme_action(uid: str, action: str, values: list) -> str:
     k = theme_key()
     if action in ("fri_more", "fri_ans"):
         return _fri_action(uid, action, values)
-    if action == "sat_engage" and k == "rampage":
-        return _sat_engage(uid)
+    if action.startswith("sat_") and action != "sat_claim" and k == "rampage":
+        # sat_<action>.<clash number>: a double click or an old message only redraws the panel
+        act, _, n = action[4:].partition(".")
+        sat = _theme_day(uid).setdefault("sat", {"eng": 0, "last": 0.0})
+        return _sat_engage(uid, act) if act in ("attack", "power", "defend", "dodge") and n == str(sat["eng"]) else ""
     if action == "sat_claim" and k == "rampage":
         return _sat_claim(uid)
     if action == "sun_heal" and k == "recovery":
@@ -3263,9 +3302,9 @@ _THEME_HOWTO = {
                   "Desert = Egypt, Sunken Coast = New England, Tundra = Carpathians, Jungle = SE Asia & Japan, "
                   "Swamp = SE Australia, Volcanic = Anatolia, Cursed Ruins = Greece, Rainbow = Caribbean, "
                   "Abyssal = Mediterranean deep, Celestial = Himalayas."],
-    "rampage":   ["1. Press **Engage** to fight — clear the Star Husk minions first, then the Colossus is exposed.",
-                  "2. You can engage 12 times today, 45 seconds apart. Fights cost HP but never knock you out.",
-                  "3. Do **3+ engagements**, then press **Claim reward** once the Colossus is down (cosmetic + one capped crate)."],
+    "rampage":   ["1. See what it's about to do, then pick your answer. Star Husks first, then the Colossus.",
+                  "2. Good answers from everyone stagger it. Knock it down together and everyone hits harder.",
+                  "3. Fight **3+ times** (12 a day), then press **Claim reward** once the Colossus is down (cosmetic + one capped crate)."],
     "recovery":  ["Nothing to click for the double HP regeneration — it's automatic all day.",
                   "Press **Free full heal** once today to restore all your HP (not during a fight)."],
 }
@@ -3319,14 +3358,26 @@ def build_theme_panel(uid: str, note: str = "") -> list:
             lines.append(f"👹 **{ss['minions']} {R['minion']}s** stand between you and the Colossus — clear them first.")
         else:
             lines.append(f"{emoji('target')} **No minions left — the Colossus is exposed!** It summons more at 75% / 50% / 25%.")
-        lines.append(f"-# Your engagements: **{sat['eng']}/{R['engagements_day']}** · {R['cooldown_s']}s between fights · it costs HP (never a knockout)")
+            lines.append(f"{emoji('impact')} **It's down! {ss['down']} free clashes left, for anyone.**" if ss.get("down", 0) > 0
+                         else f"Stagger {'▰' * ss.get('stagger', 0)}{'▱' * (R['stagger_need'] - ss.get('stagger', 0))} · good reads from anyone fill it")
+        lines.append(f"-# Your clashes: **{sat['eng']}/{R['engagements_day']}** · {R['cooldown_s']}s apart · they cost HP (never a knockout)")
         if top:
             lines.append("**Top fighters**\n" + "\n".join(f"-# {i}. `{get_username(u)}` — {d:,}" for i, (u, d) in enumerate(top, 1)))
-        wait = max(0, R["cooldown_s"] - (time.time() - sat["last"]))
+        over = ss["defeated"] or sat["eng"] >= R["engagements_day"]
+        if not over:
+            tell = _sat_tell(uid)
+            t_ = FIGHT_TELLS[tell["m"]]
+            fight_now = [f"### {t_['icon']} {t_['name']}", t_["tells"][sat["eng"] % len(t_["tells"])]]
+            if data[uid].get("fight_learned", {}).get(tell["m"], 0) < FIGHT_HINTS_UNTIL:
+                fight_now.append(f"-# {t_['hint']}")
+            ready = int(sat["last"] + R["cooldown_s"])
+            if ready > time.time():
+                fight_now.append(f"-# {emoji('cooldown')} Next clash <t:{ready}:R>")
+            rows.append({"type": 10, "content": "\n".join(fight_now)})
+            rows.append({"type": 1, "components": [
+                {"type": 2, "style": 1, "label": FIGHT_ACTIONS[a]["label"], "emoji": _fa_partial(a),
+                 "custom_id": f"ev3:themeact:sat_{a}.{sat['eng']}:{uid}"} for a in ("attack", "power", "defend", "dodge")]})
         rows.append({"type": 1, "components": [
-            {"type": 2, "style": 4, "label": "Engage" if ss["minions"] or not ss["defeated"] else "Engage",
-             "emoji": emoji_partial("fight_punch"), "custom_id": f"ev3:themeact:sat_engage:{uid}",
-             "disabled": ss["defeated"] or sat["eng"] >= R["engagements_day"]},
             {"type": 2, "style": 3, "label": "Claim reward", "emoji": emoji_partial("gift"),
              "custom_id": f"ev3:themeact:sat_claim:{uid}",
              "disabled": not ss["defeated"] or uid in ss["claimed"] or ss["eng"].get(uid, 0) < R["min_engagements_reward"]}]})
@@ -3344,7 +3395,7 @@ def build_theme_panel(uid: str, note: str = "") -> list:
         {"type": 2, "style": 2, "label": "Chronicle", "emoji": emoji_partial("book"), "custom_id": f"ev3:chron:open:{uid}"},
         {"type": 2, "style": 2, "label": "◀ Events", "custom_id": f"ev3:open:{uid}"}]}
     return [{"type": 17, "accent_color": 0xF39C12, "spoiler": False, "components": [
-        {"type": 10, "content": body[:3900]}, {"type": 14, "divider": True, "spacing": 1}, *rows, nav]}]
+        {"type": 10, "content": body[:3600]}, {"type": 14, "divider": True, "spacing": 1}, *rows, nav]}]
 
 
 # ═══════════════════════════════════════════════════════════════
