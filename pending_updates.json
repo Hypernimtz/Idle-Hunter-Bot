@@ -328,5 +328,10 @@
     "key": "2026-12-22-crate-levels",
     "title": "Crates are worth what they were when you got them",
     "message": "Crate money still grows with your level, but each crate now remembers the level you **earned** it at, so saving them up no longer pays extra. Crates you already hold count at your current level. A crate bought on the market keeps the seller's level, and never pays more than your own."
+  },
+  {
+    "key": "2026-12-22-lottery-save-fix",
+    "title": "Safer lottery draws",
+    "message": "Fixed a rare problem that could interrupt a lottery draw or bring back old tickets after a restart."
   }
 ]
