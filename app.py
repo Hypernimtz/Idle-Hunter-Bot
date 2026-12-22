@@ -3762,18 +3762,33 @@ async def load_all_data():
     """Load all user and tribe data from SQLite on startup"""
     global data, tribe_data
     
-    # Load all users
+    # Load and migrate all users, a few per step so the connection to Discord stays alive. They go into a local dict:
+    # nothing can see a half-loaded player list (and _data_loaded_ok refuses every command until on_ready is done).
+    users: dict[str, dict] = {}
     async with backend._pool.execute("SELECT user_id, data FROM users") as cursor:
-        rows = await cursor.fetchall()
-        data = {row[0]: json.loads(row[1]) for row in rows}
-    
-    # Apply migrations
-    data = migrate_all_users(data)
-    
+        while rows := await cursor.fetchmany(20):
+            for uid, text in rows:
+                users[uid] = backend.migrate_user_dict(json.loads(text))
+            await asyncio.sleep(0)
+
     # Load all tribes
     async with backend._pool.execute("SELECT name, data FROM tribes") as cursor:
         rows = await cursor.fetchall()
-        tribe_data = {row[0]: json.loads(row[1]) for row in rows}
+
+    shadow = {}                            # item-ledger baseline: only changes from here on are logged
+    for i, (uid, d) in enumerate(users.items()):
+        # Accounts that predate the lifetime-animals counter start it at their current run.
+        st = d.setdefault("stats", {})
+        st["lifetime_caught"] = max(int(st.get("lifetime_caught", 0) or 0), int(d.get("total_caught", 0) or 0))
+        shadow[uid] = _inv_snapshot(d)
+        if i % 100 == 99:
+            await asyncio.sleep(0)
+
+    # From here on there is no await: users and tribes appear together, complete.
+    data = users
+    tribe_data = {row[0]: json.loads(row[1]) for row in rows}
+    _inv_shadow.clear()
+    _inv_shadow.update(shadow)
 
     # One-time cleanup: drop any uid that ended up in more than one role list
     # (a stale promote/demote could leave one). tribe_roster(repair=True) rewrites
@@ -3785,15 +3800,6 @@ async def load_all_data():
     # Backfill the tribe-progression fields on every existing tribe.
     for _td in tribe_data.values():
         _ensure_tribe_fields(_td)
-
-    # Accounts that predate the lifetime-animals counter start it at their current run.
-    for _d in data.values():
-        _st = _d.setdefault("stats", {})
-        _st["lifetime_caught"] = max(int(_st.get("lifetime_caught", 0) or 0), int(_d.get("total_caught", 0) or 0))
-
-    _inv_shadow.clear()
-    for _uid, _d in data.items():          # item-ledger baseline: only changes from here on are logged
-        _inv_shadow[_uid] = _inv_snapshot(_d)
 
     print(f"✅ Loaded {len(data)} users and {len(tribe_data)} tribes from SQLite")
 
@@ -19195,12 +19201,7 @@ async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = T
     # instead of their real save. Refuse everything (type-4, no defer needed)
     # until the load has actually finished.
     if not _data_loaded_ok:
-        await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xE67E22, "spoiler": False,
-            "components": [{"type": 10, "content":
-                "### `⏳` Still Starting Up\n"
-                "Idle Hunter just restarted and is loading player data. "
-                "Try again in a few seconds."
-            }]}], ephemeral=True)
+        await send_v2_followup(interaction, _STARTING_UP, ephemeral=True)
         return None
 
     user_id = str(interaction.user.id)
@@ -19408,6 +19409,14 @@ async def _modal_gate(interaction: discord.Interaction, user_id: str | None = No
 # or the bot is in maintenance — the escape hatches.
 _CMD_GATE_EXEMPT = {"verify", "help", "invite"}
 
+_STARTING_UP = [{"type": 17, "accent_color": 0xE67E22, "spoiler": False,
+    "components": [{"type": 10, "content":
+        "### `⏳` Still Starting Up\n"
+        "Idle Hunter just restarted and is loading player data. "
+        "Try again in a few seconds."
+    }]}]
+
+
 async def _tree_gate(interaction: discord.Interaction) -> bool:
     """Global pre-check for EVERY slash command: maintenance → ban → verify.
 
@@ -19418,6 +19427,10 @@ async def _tree_gate(interaction: discord.Interaction) -> bool:
     """
     if interaction.type is discord.InteractionType.autocomplete:
         return True
+
+    if not _data_loaded_ok:                # no command, admin or not, may touch players who aren't loaded yet
+        await send_v2_followup(interaction, _STARTING_UP, ephemeral=True)
+        return False
 
     # Resolve the root command name. discord.py's ``interaction.command`` can come
     # back ``None`` (resolver miss on a stale/desynced tree); fall back to the raw
@@ -32576,7 +32589,6 @@ async def on_ready():
 
     try:
         await load_all_data()
-        _data_loaded_ok = True
         print("✅ Data loaded")
         try:
             await prune_empty_tribes()
@@ -32657,6 +32669,8 @@ async def on_ready():
             raise backend.SaveFailed("could not save tribes") from e
 
     register_save_callbacks(_flush_dirty_users, _flush_tribes_cb)
+    # Only now: before this point a transaction would have been neither saved nor rolled back on an error.
+    _data_loaded_ok = True
 
     # Recovery refunds duels through the transaction managers, so it must run only now that the state refs and the
     # save callbacks are registered (before this the refund happened in memory and nothing was written to SQLite).

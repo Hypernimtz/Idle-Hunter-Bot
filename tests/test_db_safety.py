@@ -502,6 +502,52 @@ def test_a_click_right_after_the_daily_rollover_saves_only_its_own_player():
         backend._save_users_fn, app._data_loaded_ok = old, loaded
 
 
+def test_loading_shows_all_players_or_none_and_refuses_commands_meanwhile():
+    ids = _fresh(130)
+    app.data[ids[0]].update(total_caught=77, stats={})
+    app.data[ids[1]].pop("schema_version", None)              # an old row: still migrated
+    app.data[ids[2]]["inv"] = ["Rabbit"] * 500
+    want = json.loads(json.dumps(app.data))
+    run(backend._pool.execute("DELETE FROM users"))
+    run(backend.bulk_save_users(app.data))
+    old_data, old_tribes, loaded = app.data, app.tribe_data, app._data_loaded_ok
+    app.data, app._data_loaded_ok = {}, False
+    seen, said = [], []
+
+    async def fake_send(interaction, comps, **k):
+        said.append(json.dumps(comps))
+
+    async def go():
+        t = asyncio.ensure_future(app.load_all_data())
+        while not t.done():
+            seen.append(len(app.data))
+            await asyncio.sleep(0)
+        await t
+    real = app.send_v2_followup
+    app.send_v2_followup = fake_send
+    try:
+        run(go())
+        assert set(seen) <= {0, 130} and seen.count(0) > 5, "never a half-loaded list, and the loop keeps running"
+        assert app.data.keys() == want.keys()
+        assert app.data[ids[0]]["stats"]["lifetime_caught"] == 77
+        assert app.data[ids[1]]["schema_version"] == backend.CURRENT_SCHEMA
+        assert app.data[ids[2]]["inv"] == ["Rabbit"] * 500 and app.data[ids[3]]["money"] == 100
+        assert set(app._inv_shadow) == set(ids)
+        # until start-up is finished, slash commands and clicks are refused and create nobody
+        for uid in ("777000", next(iter(app.BOT_ADMIN_ID))):
+            it = tr.FakeInteraction(uid, "menu:open")
+            it.type = app.discord.InteractionType.application_command
+            it.command = None
+            assert run(app._tree_gate(it)) is False
+            assert run(app._common_init(tr.FakeInteraction(uid, "menu:open"))) is None
+        assert len(said) == 4 and all("Still Starting Up" in s for s in said) and "777000" not in app.data
+    finally:
+        app.send_v2_followup = real
+        app.data, app.tribe_data, app._data_loaded_ok = old_data, old_tribes, loaded
+        app.register_state_refs(app.data, app.tribe_data)
+        backend._saved_sig.clear()
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 
