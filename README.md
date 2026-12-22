@@ -105,6 +105,19 @@ The database (`idle_hunter.db`) is created automatically on first run. Data is s
 
 ---
 
+## 🍓 Deploying from a Raspberry Pi
+
+A Pi can upload new code to the hosting panel instead of GitHub Actions, and keep copies of the live data. The bot itself stays on the host. On the Pi:
+
+```bash
+git clone https://github.com/Hypernimtz/Idle-Hunter-Bot.git
+bash Idle-Hunter-Bot/tools/pi_setup.sh
+```
+
+Every 5 minutes it deploys `main` if the tests passed on GitHub; every 6 hours it copies the newest database backup to `~/idle-hunter-data`. Logs: `journalctl -u idle-deploy`. Once it works, add the repository variable `PI_DEPLOY` = `true` so GitHub stops deploying too.
+
+---
+
 ## 🗄️ Data & Storage
 
 | File | Purpose |

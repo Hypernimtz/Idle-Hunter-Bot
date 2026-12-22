@@ -41,7 +41,7 @@ jobs:
       - name: Run the test suites
         # A failing suite's last lines are published as an annotation, so the reason shows on the run's summary page.
         run: |
-          for t in v2 races tribe_treasury tribe_teamwork combat_rules hunt_balance gamble_limits events_v3 fight_duel idle_camp myth_fight settings giveaway inspect status lifetime profile; do
+          for t in v2 races tribe_treasury tribe_teamwork combat_rules hunt_balance gamble_limits events_v3 fight_duel idle_camp myth_fight settings giveaway inspect status lifetime profile pi_deploy; do
             echo "== test_$t"
             if ! python "tests/test_$t.py" > out.log 2>&1; then
               cat out.log
@@ -54,6 +54,8 @@ jobs:
 
   deploy:
     needs: test
+    # Set the repo variable PI_DEPLOY to true once a Raspberry Pi does the deploying (tools/pi_deploy.py).
+    if: vars.PI_DEPLOY != 'true'
     runs-on: ubuntu-latest
     env:
       PANEL_API_KEY: ${{ secrets.PANEL_API_KEY }}
