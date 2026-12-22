@@ -1047,6 +1047,11 @@ def get_tool_tier(tool_name: str) -> int:
 def can_hunt_biome(tool_name: str, biome: str) -> bool:
     return get_tool_tier(tool_name) >= BIOME_TOOL_TIER.get(biome, 1)
 
+# The tools that open the last two regions can also be earned: from your first prestige on, for money instead of gems.
+TOOL_MONEY_PRICE    = {"Celestial Lance": 1_000_000_000, "Dragon Cannon": 2_000_000_000}
+TOOL_MONEY_PRESTIGE = 1
+
+
 def get_all_tools_sorted():
     return sorted(TOOLS.items(), key=lambda x: x[1]["tier"])
 

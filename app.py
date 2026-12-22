@@ -126,7 +126,7 @@ from game_data import (
     QUEST_TEMPLATES, QUEST_TIERS, QUESTS_PER_DAY, QUESTS_MAX,
     WEEKLY_QUEST_TEMPLATES, QUESTS_PER_WEEK, WEEKLY_QUESTS_MAX, DAILY_QUEST_MILESTONES,
     DAILY_QUEST_WEEKLY_TARGET, DAILY_QUEST_WEEKLY_GEMS,
-    generate_quest, daily_quest_money, biome_catch_value, roll_daily_quests, roll_weekly_quests, get_quest_tier,
+    TOOL_MONEY_PRICE, TOOL_MONEY_PRESTIGE, generate_quest, daily_quest_money, biome_catch_value, roll_daily_quests, roll_weekly_quests, get_quest_tier,
     # Tribe progression
     TRIBE_XP_HUNT, TRIBE_XP_HUNT_CAP_DAY, TRIBE_XP_HUNT_SLOW_EVERY, TRIBE_XP_HUNT_SLOW_CAP_DAY, TRIBE_XP_DAILY, TRIBE_XP_TASK,
     TRIBE_XP_TASK_CAP_DAY, TRIBE_XP_CONTRACT, TRIBE_LEVEL_CAP, tribe_xp_to_next,
@@ -14840,6 +14840,9 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                 cur_icon   = emoji('gem') if is_gems else "◈"
                 status_line = f"{cur_icon} {_shop_price_str(_pr)}"
                 _need_lv = tool_min_level(name)
+                if name in TOOL_MONEY_PRICE:
+                    status_line += (f" or ◈ {_short_num(TOOL_MONEY_PRICE[name])}"
+                                    + ("" if d.get("prestige", 0) >= TOOL_MONEY_PRESTIGE else f" from Prestige {TOOL_MONEY_PRESTIGE}"))
                 if d.get("level", 1) < _need_lv:
                     detail_line = f"Unlocks at **level {_need_lv:,}** (you're level {d.get('level', 1):,})."
                     acc_label, acc_style, acc_dis = f"Lv {_need_lv:,}", 2, True
@@ -14868,6 +14871,12 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                 "components": [{"type": 10, "content": content}],
                 "accessory": accessory,
             })
+            if (not already and name in TOOL_MONEY_PRICE and d.get("prestige", 0) >= TOOL_MONEY_PRESTIGE
+                    and d.get("level", 1) >= tool_min_level(name)):
+                item_sections.append({"type": 1, "components": [
+                    {"type": 2, "style": 1, "label": f"Buy for ◈ {_short_num(TOOL_MONEY_PRICE[name])}",
+                     "custom_id": f"shop:tool_buy_money:{name}:{user_id}",
+                     "disabled": d["money"] < TOOL_MONEY_PRICE[name]}]})
         page_nav_row = {"type": 1, "components": [
             {"type": 2, "style": 2, "label": "◀ Prev",
              "custom_id": f"shop:tool_prev:{user_id}", "disabled": page == 0},
@@ -21903,7 +21912,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if parts[1] == "tool_noop":
             return
 
-        if parts[1] == "tool_buy_acc":
+        if parts[1] in ("tool_buy_acc", "tool_buy_money"):
             tool_name = parts[2]
             if tool_name not in TOOLS:
                 await send_ephemeral_v2(interaction, "Unknown tool.", 0xE74C3C)
@@ -21912,6 +21921,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 await send_ephemeral_v2(interaction, "Already owned.", 0xE74C3C)
                 return
             t = TOOLS[tool_name]
+            by_money = parts[1] == "tool_buy_money"
+            if by_money and tool_name not in TOOL_MONEY_PRICE:
+                return
+            cur, price = ("money", TOOL_MONEY_PRICE[tool_name]) if by_money else (t["currency"], t["price"])
             async with user_transaction(owner_id):
                 # Re-check ownership under the lock (double-click guard).
                 if tool_name in data[owner_id].get("owned_tools", []):
@@ -21919,15 +21932,17 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 elif data[owner_id].get("level", 1) < tool_min_level(tool_name):
                     ok, err = False, (f"{emoji('lock')} **{tool_name}** needs **level {tool_min_level(tool_name):,}** "
                                       f"— you're level {data[owner_id].get('level', 1):,}.")
+                elif by_money and data[owner_id].get("prestige", 0) < TOOL_MONEY_PRESTIGE:
+                    ok, err = False, f"{emoji('lock')} Buying **{tool_name}** with ◈ opens at **Prestige {TOOL_MONEY_PRESTIGE}**."
                 else:
-                    ok, err = _shop_purchase(owner_id, t["currency"], t["price"], "shop tool", tool_name)
+                    ok, err = _shop_purchase(owner_id, cur, price, "shop tool", tool_name)
                 if ok:
                     data[owner_id]["owned_tools"].append(tool_name)
                     data[owner_id]["tool"] = tool_name
             if not ok:
                 await send_ephemeral_v2(interaction, err, 0xE74C3C)
                 return
-            analytics(owner_id, "upgrade", tool=tool_name, price=t["price"])
+            analytics(owner_id, "upgrade", tool=tool_name, price=price)
             _hp_done = hunters_path_maybe_complete(owner_id)
             _onb_comps = _onb_after_tool_buy(owner_id)       # first upgrade bought during the tutorial → on to the specialty pick
             if _onb_comps:
