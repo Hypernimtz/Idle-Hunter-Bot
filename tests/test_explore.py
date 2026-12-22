@@ -861,7 +861,9 @@ def test_the_info_sheet_explains_the_range_with_a_7x7_picture():
     _fresh(tool="Shotgun")
     blob = json.dumps(app.build_explore_info_components(U), ensure_ascii=False)
     assert "attachment://range.png" in blob and "Cone" in blob and "Reach **2** tiles" in blob and "Shotgun" in blob
-    assert "Yellow circle" in blob and "Yellow outlines" in blob and "Bare Hands" in blob and "Hit chance" in blob
+    assert "Yellow circle" in blob and "Yellow outlines" in blob and "Hit chance" in blob
+    words = "".join(b.get("content", "") for b in app.build_explore_info_components(U)[0]["components"])
+    assert len(words) < 900, len(words)                                          # the essentials only
     assert "attachment://" not in json.dumps(app.build_explore_info_components(U, image=False))
     im = _png_ok(app._ex_range_png("Shotgun"), (448, 448))
     px = lambda tx, ty: im.getpixel((tx * 64 + 6, ty * 64 + 6))

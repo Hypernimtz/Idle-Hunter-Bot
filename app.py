@@ -7327,8 +7327,48 @@ async def maybe_send_hunt_tip(interaction: discord.Interaction, result: dict) ->
     private followup rather than crowding the hunt panel itself."""
     tip = result.get("tip")
     if not tip:
+        await maybe_send_feature_note(interaction, str(interaction.user.id), result)
         return
     await send_ephemeral_v2(interaction, f"{emoji('tip')} **Tip:** {tip}", 0x3498DB)
+
+
+FEATURE_NOTE_GAP_S = 600      # at least this long between two "new for you" lines
+
+
+def _feature_notes(user_id: str) -> list:
+    """(key, is it time?, the line, button label, button id): shown once each, the first that fits."""
+    d = data[user_id]
+    hunts = d.get("stats", {}).get("lifetime_hunts", 0)
+    return [
+        ("explore", FEATURE_EXPLORE and 10 <= hunts < 200 and not explore_enabled(user_id) and not d.get("explore"),
+         "🧭 **Want to walk while you hunt?** Explore Mode puts you on a small map: move, aim, fire. Switch back any time.",
+         "Try Explore Mode", f"explore:on:{user_id}"),
+    ]
+
+
+def next_feature_note(user_id: str, result: dict) -> tuple | None:
+    """The one-time line to show after this hunt, marked as shown. Never next to a tip or a Beginner Track reward,
+    never to someone who has prestiged (they know the game), and never two close together."""
+    d = data.get(user_id)
+    if not d or onboarding_active(user_id) or d.get("prestige", 0) or result.get("tip") \
+            or (result.get("hunters_path_result") or {}).get("newly_done"):
+        return None
+    seen, now = d.setdefault("feature_notes", {}), time.time()
+    if now - max(seen.values(), default=0) < FEATURE_NOTE_GAP_S:
+        return None
+    note = next((n for n in _feature_notes(user_id) if n[0] not in seen and n[1]), None)
+    if note:
+        seen[note[0]] = int(now)
+        mark_user_dirty(user_id)
+    return note
+
+
+async def maybe_send_feature_note(interaction: discord.Interaction, user_id: str, result: dict) -> None:
+    note = next_feature_note(user_id, result)
+    if note:
+        await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
+            {"type": 10, "content": note[2]},
+            {"type": 1, "components": [{"type": 2, "style": 1, "label": note[3], "custom_id": note[4]}]}]}], ephemeral=True)
 
 # ─────────────────────────────────────────────
 # MAIL NOTIFICATION
@@ -11122,10 +11162,6 @@ def build_explore_info_components(user_id: str, image: bool = True) -> list:
     rng = tool_range(tool)
     cap = _ex_cap(tool)
     odds = " · ".join(f"{k} tile{'s' if k != 1 else ''} **{round(_ex_hit_chance(tool, k) * 100)}%**" for k in range(1, rng + 1))
-    by_shape: dict = {}
-    for n in TOOLS:
-        by_shape.setdefault(SHAPE_NAMES[tool_shape(n)[0]], []).append(n)
-    others = "\n".join(f"-# **{k}:** " + (", ".join(v) if len(v) <= 8 else ", ".join(v[:8]) + " …") for k, v in by_shape.items())
     blocks: list = [{"type": 10, "content": f"### 🎯 {tool} — {SHAPE_NAMES[shape]}"}]
     if image:
         blocks.append({"type": 12, "items": [{"media": {"url": "attachment://range.png"},
@@ -11134,29 +11170,14 @@ def build_explore_info_components(user_id: str, image: bool = True) -> list:
         {"type": 14, "divider": False, "spacing": 2},
         {"type": 10, "content": f"**{shape_blurb(tool)}**\n"
                                 f"Reach **{rng}** tile{'s' if rng != 1 else ''} · up to **{cap}** animal{'s' if cap != 1 else ''} per shot.\n"
-                                f"**Hit chance** (each animal rolls on its own distance): {odds} (never below 35%)."},
+                                f"**Hit chance:** {odds}"},
         {"type": 14, "divider": True, "spacing": 2},
-        {"type": 10, "content": "**On the map**\n"
-                                "- 🟡 **Yellow circle** — your target. **Fire** aims your weapon at it by itself; tap **Target** to switch.\n"
-                                "- 🟧 **Orange tiles** — exactly what the next shot will hit.\n"
-                                "- 🟨 **Yellow outlines** — tiles you can step onto.\n"
-                                "- ⚪ A faint circle: in view but out of reach — walk closer. Animals tire when they run and stop to graze.\n"
-                                "- 🌿 Bushes hide an animal until you're next to it. Walk onto 🎒 bags, 🫐 berries, ⛺ camps, 🗿 monuments, 🌼 clearings and chests.\n"
-                                "- 🔫 Every animal a shot covers costs one round and every shot (hit or miss) uses your cooldown."},
-        {"type": 10, "content": "**The land bites back (a little)**\n"
-                                "- 🧊 Ice slides you one more tile · ♨️ steam vents, 🌫️ mud and 🏔️ snowdrifts throw you back to where you were\n"
-                                "- 🌵🌋 prickly cactus and hot rock hurt when you bump them · molten lava costs 5 HP (it never knocks you out)\n"
-                                "- 🌿 reeds, ferns and bushes hide animals until you're beside them · water can't be crossed\n"
-                                "- ✨ glowing coral, crystals and arches show where animals are; some landmarks give a small find or a discovery stamp. "
-                                "Each one only pays out once."},
-        {"type": 10, "content": "**Weather**\n"
-                                "- 🌦️🌧️🌊 drizzle / rain / monsoon: animals bolt less (aim −3% to −5%) · ⛈️⚡ storms: they bolt more, aim −6% to −8%, a thunderbolt can scatter them\n"
-                                "- 🌫️🌁 fog / mist: you only see animals within 2 / 3 tiles · 🏜️ sandstorm: within 3, aim −4% · 🌬️ blizzard: within 2, tracks last longer\n"
-                                "- ❄️ snow: tracks last 2 steps longer · 🔥 heatwave: animals tire sooner · 🌨️ hail, 💨 gale, 🌋 ashfall, 🌕 blood moon: small aim changes\n"
-                                "- ✨ aurora, ☄️ meteor shower and 🌤️ clear skies are just pretty\n"
-                                "-# The sky of each region changes every 10 minutes. It never changes what a catch pays."},
-        {"type": 14, "divider": False, "spacing": 1},
-        {"type": 10, "content": f"**Every tool's shape**\n{others}"},
+        {"type": 10, "content": "- 🟡 **Yellow circle**: your target. **Fire** aims by itself, **Target** switches.\n"
+                                "- 🟧 **Orange tiles**: what the shot will hit. Each animal in them uses one round.\n"
+                                "- 🟨 **Yellow outlines**: where you can step.\n"
+                                "- 🌿 Bushes hide animals until you're next to them. Walk onto bags, berries, camps and chests to use them.\n"
+                                "- 🌵 Cactus and hot rock hurt a little, and water can't be crossed.\n"
+                                "-# Weather changes your aim or view a little, never what a catch pays."},
     ]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": blocks}]
 

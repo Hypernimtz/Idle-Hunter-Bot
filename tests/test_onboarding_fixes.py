@@ -385,6 +385,38 @@ def test_the_first_trip_of_an_account_takes_two_minutes_and_only_that_one():
         assert not app.first_trip(U), old
 
 
+def test_explore_mode_is_offered_once_after_ten_hunts():
+    d = tt._mk_user(U, level=3, money=0)
+    d.update(prestige=0, explore_mode=False, hunters_path={"completed": True}, onboarding={"completed": True})
+    d.pop("explore", None)
+    d.pop("feature_notes", None)
+    d["stats"]["lifetime_hunts"] = 9
+    assert app.next_feature_note(U, {}) is None
+    d["stats"]["lifetime_hunts"] = 10
+    assert app.next_feature_note(U, {"tip": "x"}) is None                            # one line at a time
+    assert app.next_feature_note(U, {"hunters_path_result": {"newly_done": [1]}}) is None
+    sent, real = [], app.send_v2_followup
+
+    async def fake(interaction, comps, *, ephemeral=False):
+        sent.append((comps, ephemeral))
+
+    class Inter:
+        class user:
+            id = U
+    app.send_v2_followup = fake
+    try:
+        for _ in range(5):
+            run(app.maybe_send_hunt_tip(Inter, {"ok": True}))
+            d["feature_notes"] = {k: 1 for k in d["feature_notes"]}                  # the ten-minute gap has passed
+    finally:
+        app.send_v2_followup = real
+    assert len(sent) == 1 and sent[0][1] and _ids(sent[0][0]) == [f"explore:on:{U}"]
+    assert "\n" not in _text(sent[0][0]).strip()                                     # one line
+    for skip in ({"explore_mode": True}, {"prestige": 1}, {"stats": {"lifetime_hunts": 5000}}):
+        d.update({"prestige": 0, "explore_mode": False, "stats": {"lifetime_hunts": 50}, "feature_notes": {}, **skip})
+        assert app.next_feature_note(U, {}) is None, skip
+
+
 def test_the_menu_shows_a_single_objective_and_the_full_list_is_behind_a_button():
     d = tt._mk_user(U, level=1, money=0)
     d["hunters_path"] = {"completed": False, "rewarded": []}
