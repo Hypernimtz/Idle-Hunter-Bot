@@ -13641,7 +13641,38 @@ def build_statistics_components(user_id: str, display_name: str, viewer_id: str 
 # INVENTORY PANEL
 # ─────────────────────────────────────────────
 
-_INV_MAX_PER_RARITY = 6
+_INV_MAX_PER_RARITY = 3
+_INV_ALL_PER_PAGE = 20
+
+
+def _inv_pairs(entries: list) -> list:
+    """[(animal, count), ...] as text lines, two animals per line."""
+    bits = [f"{animal_emoji(a)} {a} ×{c:,}" for a, c in entries]
+    return ["  ·  ".join(bits[i:i + 2]) for i in range(0, len(bits), 2)]
+
+
+def build_inventory_all_components(user_id: str, page: int = 0) -> list:
+    """Every animal in the bag, rarest first (the inventory screen shows only the top few of each rarity)."""
+    entries = sorted(Counter(data[user_id].get("inv", [])).items(),
+                     key=lambda x: (-RARITY_KEYS.index(ANIMAL_DATA.get(x[0], {}).get("rarity", "common")), -x[1], x[0]))
+    pages = max(1, (len(entries) + _INV_ALL_PER_PAGE - 1) // _INV_ALL_PER_PAGE)
+    page = max(0, min(page, pages - 1))
+    lines = []
+    shown = entries[page * _INV_ALL_PER_PAGE:(page + 1) * _INV_ALL_PER_PAGE]
+    for r in reversed(RARITY_KEYS):
+        mine = [e for e in shown if ANIMAL_DATA.get(e[0], {}).get("rarity", "common") == r]
+        if mine:
+            lines += [f"{RARITY_ICONS.get(r, '')} **{r.upper()}**", *_inv_pairs(mine)]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": ui_header(emoji('inventory'), "ALL ANIMALS", f"{len(entries)} kinds · page {page + 1}/{pages}")},
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": f"nav:invall-{page - 1}:{user_id}", "disabled": page == 0},
+            {"type": 2, "style": 2, "label": "Next ▶", "custom_id": f"nav:invall-{page + 1}:{user_id}", "disabled": page >= pages - 1},
+            {"type": 2, "style": 2, "label": "◀ Inventory", "custom_id": f"nav:inv:{user_id}"},
+        ]},
+        {"type": 10, "content": "\n".join(lines) or "-# Inventory is empty. Go hunt something."},
+    ]}]
+
 
 def build_inventory_components(user_id: str, display_name: str, viewer_id: str = None,
                                 standalone: bool = False) -> list:
@@ -13656,30 +13687,28 @@ def build_inventory_components(user_id: str, display_name: str, viewer_id: str =
     sell_value  = inv_sell_value(user_id)
     total_items = len(inv)
 
+    more = False                         # some animals are not on the standalone screen: offer the full list
     if standalone:
         header = ui_header(emoji('inventory'), "INVENTORY",
-                            f"{total_items} animal{'s' if total_items != 1 else ''} · worth {ui_money(sell_value)}")
+                            f"{total_items:,} animal{'s' if total_items != 1 else ''} · worth {ui_money(sell_value)}")
         if not inv:
-            content = header + "\n\n-# Inventory is empty. Go hunt something."
+            content = "-# Inventory is empty. Go hunt something."
         else:
-            counts    = Counter(inv)
             by_rarity: dict[str, list] = {}
-            for a, c in counts.items():
+            for a, c in Counter(inv).items():
                 r = ANIMAL_DATA.get(a, {}).get("rarity", "common")
                 by_rarity.setdefault(r, []).append((a, c))
-            blocks = [header]
+            lines = []
             for r in reversed(RARITY_KEYS):
                 entries = by_rarity.get(r)
                 if not entries:
                     continue
                 entries.sort(key=lambda x: -x[1])
-                shown = entries[:_INV_MAX_PER_RARITY]
-                lines = [f"{RARITY_ICONS.get(r, '')} **{r.upper()}**"]
-                lines += [f"• {animal_emoji(a)} {a} ×{c}" for a, c in shown]
-                if len(entries) > _INV_MAX_PER_RARITY:
-                    lines.append(f"-# +{len(entries) - _INV_MAX_PER_RARITY} more")
-                blocks.append("\n".join(lines))
-            content = "\n\n".join(blocks)
+                hidden = len(entries) - _INV_MAX_PER_RARITY
+                more = more or hidden > 0
+                lines.append(f"{RARITY_ICONS.get(r, '')} **{r.upper()}**" + (f" · +{hidden} more" if hidden > 0 else ""))
+                lines += _inv_pairs(entries[:_INV_MAX_PER_RARITY])
+            content = "\n".join(lines)
     else:
         if not inv:
             inventory_text = "-# Inventory is empty."
@@ -13708,24 +13737,29 @@ def build_inventory_components(user_id: str, display_name: str, viewer_id: str =
         troph_comps = [
             {"type": 14, "divider": True, "spacing": 1},
             {"type": 1, "components": [
-                {"type": 2, "style": 2, "label": f"Trophy Cabinet ({sum(trophies.values())} to use · {equipped_n}/{slots_n} active)",
+                {"type": 2, "style": 2, "label": f"Trophies ({equipped_n}/{slots_n} active)",
                  "emoji": emoji_partial("trophy"), "custom_id": f"collection:trophies:{user_id}"},
             ]},
         ]
 
     if standalone:
-        footer_rows = [
+        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+            {"type": 10, "content": header},
             {"type": 1, "components": [
                 {"type": 2, "style": 1, "label": f"Sell All · {ui_money(sell_value)}",
                  "custom_id": f"hunt:sell_all:{user_id}"},
                 *([_open_crates_btn(user_id)] if crates_owned(user_id) else []),
+            ]},
+            {"type": 10, "content": content},
+            {"type": 1, "components": [
+                *([{"type": 2, "style": 2, "label": "All Animals", "custom_id": f"nav:invall:{user_id}"}] if more else []),
+                *([b for r in troph_comps if r["type"] == 1 for b in r["components"]]),
                 {"type": 2, "style": 2, "label": "Materials", "emoji": emoji_partial('gem'),
                  "custom_id": f"nav:craft:{user_id}"},
             ]},
             ui_footer(user_id),
-        ]
-    else:
-        footer_rows = list(_profile_tab_rows("inventory", user_id, viewer_id))
+        ]}]
+    footer_rows = list(_profile_tab_rows("inventory", user_id, viewer_id))
 
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": content},
@@ -19393,6 +19427,9 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
         await smart_update_v2(interaction, build_color_panel_components(user_id))
     elif panel == "equip":
         await smart_update_v2(interaction, build_equip_components(user_id))
+    elif panel.startswith("invall"):                  # invall, or invall-<page>
+        pg = panel.partition("-")[2]
+        await smart_update_v2(interaction, build_inventory_all_components(user_id, int(pg) if pg.isdigit() else 0))
     elif panel == "inv":
         await smart_update_v2(interaction, build_inventory_components(user_id, dn, standalone=True))
     elif panel == "idle":

@@ -70,6 +70,14 @@ def _click(action, *extra):
     return _cid(":".join(["onb", action, *extra, U]))
 
 
+def _md(comps):
+    """Every text block, as the player reads it (no JSON around it)."""
+    out = []
+    for c in comps:
+        out += [c["content"]] if c["type"] == 10 else _md(c.get("components", [])).split("\n")
+    return "\n".join(out)
+
+
 def _text(comps):
     return json.dumps(comps, ensure_ascii=False)
 
@@ -587,6 +595,31 @@ def test_ammo_is_only_mentioned_for_tools_that_use_it():
 def test_no_text_sends_players_to_a_command_that_does_not_exist():
     src = open(app.__file__, encoding="utf-8").read()
     assert "Equip it with /title" not in src and "Use `/id` to get" not in src
+
+
+def test_the_inventory_shows_sell_all_first_and_every_animal_is_one_press_away():
+    d = tt._mk_user(U, level=50, money=0)
+    animals = sorted({a for b in gd.BIOME_ANIMALS.values() for a in b})
+    d["inv"] = [a for a in animals for _ in range(3)]
+    comps = app.build_inventory_components(U, "T", standalone=True)[0]["components"]
+    assert comps[1]["components"][0]["custom_id"] == f"hunt:sell_all:{U}"                      # right under the header
+    assert f"nav:invall:{U}" in _ids([{"type": 17, "components": comps}])
+    shown = _md([{"type": 17, "components": comps}])
+    assert max(sum(a in ln for a in animals) for ln in shown.split("\n")) >= 2 and len(shown) < 4000
+    seen, page = "", 0
+    while True:
+        panel = app.build_inventory_all_components(U, page)
+        assert len(_md(panel)) < 4000
+        seen += _md(panel)
+        prev, nxt = panel[0]["components"][1]["components"][:2]
+        assert prev["disabled"] is (page == 0)
+        if nxt["disabled"]:
+            break
+        page += 1
+    assert page > 0 and all(f"{a} ×3" in seen for a in animals)
+    assert _md(app.build_inventory_all_components(U, 999)) == _md(app.build_inventory_all_components(U, page))
+    d["inv"] = animals[:1]
+    assert f"nav:invall:{U}" not in _ids(app.build_inventory_components(U, "T", standalone=True))
 
 
 def _all_tests():
