@@ -3086,7 +3086,7 @@ TROPHY_EFFECTS = {
     "Silver-Burned Fang":      {"creature": "Werewolf",                 "effect_key": "myth_dmg_pct",                 "value": 10,
                                  "desc": "Damage against Mythicals +10%"},
     "Barbed Tail-Spine":       {"creature": "Manticore",                "effect_key": "punch_kick_accuracy_pct",      "value": 10,
-                                 "desc": "In Mythical fights: Punch/Kick accuracy +10%"},
+                                 "desc": "In Mythical fights: Power Attack accuracy +10%"},
     "Black-Cloud Wisp":        {"creature": "Nue",                      "effect_key": "luck_world_condition_pct",     "value": 8,
                                  "desc": "+8% Luck during world conditions"},
     "Billabong Tusk":          {"creature": "Bunyip",                   "effect_key": "camp_capacity_pct",            "value": 20,
@@ -5349,9 +5349,115 @@ MIN_ENCOUNTER_HUNTS_GAP = 6
 ANIMAL_ENCOUNTER_REWARD_MULT   = 4.5     # was 10x: a won fight out-paid ~10 plain catches
 ANIMAL_ENCOUNTER_XP_MULT       = 2.0
 ANIMAL_ENCOUNTER_HEALTHY_BONUS = 0.10
-# Power Attack: a single-turn, higher-risk swing (vs. the reliable Attack).
+# Power Attack: a harder swing that misses more often. Its real job is breaking a guard
+# and interrupting a wind-up (see FIGHT_REPLIES).
 POWER_ATTACK_ACCURACY     = 0.70
 POWER_ATTACK_DAMAGE_MULT  = 1.6
+
+# ── THE FIGHT LANGUAGE (mythic creatures AND dangerous animals) ──
+# The creature picks its next move BEFORE you act and the panel shows it, so every round is a
+# readable choice. `power` = how hard the move hits, in multiples of the creature's normal hit.
+#   quick -> Defend · heavy -> Dodge · guard -> Power Attack · charge -> Power Attack (or Defend the
+#   blast that follows) · open -> Attack
+FIGHT_TELLS = {
+    "quick":   {"icon": "⚡", "name": "Quick strike",  "power": 0.9, "best": "defend",
+                "tells": ["It darts in low and fast.", "It feints left, right, then lunges.", "It springs at you."],
+                "hint": "**Defend** blocks it and hits back."},
+    "heavy":   {"icon": "💥", "name": "Crushing blow", "power": 1.9, "best": "dodge",
+                "tells": ["It rears back to its full height.", "It plants its weight and winds up.", "It raises everything it has over you."],
+                "hint": "**Dodge** it and it's left wide open."},
+    "guard":   {"icon": "🛡️", "name": "On guard",      "power": 0.6, "best": "power",
+                "tells": ["It hunkers down and dares you to swing.", "It curls behind its thickest hide.", "It backs up, watching your hands."],
+                "hint": "Normal hits bounce off and it bites back. **Power Attack** breaks the guard."},
+    "charge":  {"icon": "🌀", "name": "Gathering power", "power": 0.0, "best": "power",
+                "tells": ["It goes still and draws a deep, deep breath.", "The air tightens around it."],
+                "hint": "Something huge comes next round. **Power Attack** can stop it."},
+    "unleash": {"icon": "🔥", "name": "Full power",    "power": 2.7, "best": "defend",
+                "tells": ["Here it comes, everything at once!"],
+                "hint": "Too big to dodge. **Defend!** It will be worn out afterwards."},
+    "open":    {"icon": "🎯", "name": "Wide open",     "power": 0.0, "best": "attack",
+                "tells": ["It stumbles, off balance.", "It's catching its breath."],
+                "hint": "**Attack** now: you can't miss and hit much harder."},
+}
+FIGHT_BLUR_HINT = "Not sure which? **Defend** softens both."
+# (creature's move, your action) -> what happens. Missing keys mean: no change.
+#   acc   = your hit chance, + percentage points      dmg    = your damage multiplier (attack / power only)
+#   taken = how much of the creature's move reaches you     counter = free hit back, share of a normal hit
+#   opens = "always" / "hit": leaves it wide open next round   rest = nothing to block: catch your breath instead
+FIGHT_REPLIES = {
+    ("quick", "power"):    {"acc": -25, "taken": 1.2},
+    ("quick", "defend"):   {"taken": 0.35, "counter": 0.6},
+    ("quick", "dodge"):    {"taken": 0.65},
+    ("heavy", "defend"):   {"taken": 0.55},
+    ("heavy", "dodge"):    {"taken": 0.0, "opens": "always"},
+    ("guard", "attack"):   {"dmg": 0.3},
+    ("guard", "power"):    {"acc": 35, "taken": 0.0, "opens": "hit"},
+    ("guard", "defend"):   {"taken": 0.0, "rest": True},
+    ("guard", "dodge"):    {"taken": 0.0},
+    ("guard", "heal"):     {"taken": 0.0},
+    ("charge", "power"):   {"acc": 15, "opens": "hit"},
+    ("charge", "defend"):  {"rest": True},
+    ("unleash", "defend"): {"taken": 0.3, "opens": "always"},
+    ("unleash", "dodge"):  {"taken": 0.65, "opens": "always"},
+    ("unleash", "attack"): {"opens": "always"},
+    ("unleash", "power"):  {"opens": "always"},
+    ("unleash", "heal"):   {"opens": "always"},
+    ("open", "attack"):    {"acc": 100, "dmg": 1.6},
+    ("open", "power"):     {"dmg": 1.6},
+    ("open", "defend"):    {"rest": True},
+}
+# How a creature likes to fight: the odds of each move. A handful of temperaments cover everything.
+# `blur` = chance its next move can't be read for sure (the panel names two and it is one of them).
+FIGHT_STYLES = {
+    "brute":     {"label": "Brute",     "blurb": "slow, crushing blows",         "moves": {"quick": 2, "heavy": 5, "guard": 1, "charge": 1}, "blur": 0.2},
+    "swift":     {"label": "Swift",     "blurb": "strikes fast and often",       "moves": {"quick": 6, "heavy": 3, "guard": 1, "charge": 0}, "blur": 0.2},
+    "armoured":  {"label": "Armoured",  "blurb": "hides behind its guard",       "moves": {"quick": 2, "heavy": 3, "guard": 4, "charge": 0}, "blur": 0.2},
+    "trickster": {"label": "Trickster", "blurb": "hard to read",                 "moves": {"quick": 4, "heavy": 4, "guard": 1, "charge": 0}, "blur": 0.45},
+    "caster":    {"label": "Channeler", "blurb": "gathers power, then unleashes", "moves": {"quick": 3, "heavy": 2, "guard": 1, "charge": 3}, "blur": 0.15},
+    # ordinary dangerous animals: simpler, and calmer ones pause more often
+    "predator":  {"label": "Predator",  "blurb": "",  "moves": {"quick": 4, "heavy": 3, "guard": 1, "open": 1}},
+    "aggressive": {"label": "Aggressive", "blurb": "", "moves": {"quick": 2, "heavy": 4, "guard": 1, "open": 2}},
+    "defensive": {"label": "Defensive", "blurb": "",  "moves": {"quick": 2, "heavy": 0, "guard": 4, "open": 3}},
+    "timid":     {"label": "Timid",     "blurb": "",  "moves": {"guard": 2, "open": 3}},
+}
+CREATURE_FIGHT_STYLE = {
+    "Bigfoot": "brute", "Bogeyman": "trickster", "Black Dog": "swift", "Grindylow": "swift",
+    "Loch Ness Monster": "armoured", "Kelpie": "trickster", "Troll": "brute", "Garm": "swift",
+    "Ammut": "armoured", "Roc": "swift", "Sea Serpent of Cape Ann": "armoured", "Kraken": "caster",
+    "Vampires": "trickster", "Werewolf": "swift", "Manticore": "caster", "Nue": "trickster",
+    "Bunyip": "brute", "Yowie": "brute", "Chimera": "caster", "Cockatrice": "caster",
+    "Minotaur": "brute", "Hydra": "armoured", "Cerberus": "swift", "Gorgon": "caster", "Harpies": "swift",
+    "Scylla": "brute", "Sirens": "caster", "Yeti": "brute", "Dragon": "caster", "Phoenix": "caster",
+    "Griffin": "swift", "Hippogriff": "swift", "Zombie": "armoured", "Chupacabra": "swift",
+}
+# Below this share of its HP a mythic is cornered: it hits harder, stops hiding, and overreaches.
+FIGHT_CORNERED_BELOW  = 0.50
+FIGHT_CORNERED_DMG    = 1.25
+FIGHT_CORNERED_OPENS  = 0.30     # chance one of its attacks leaves it open while cornered
+FIGHT_CORNERED_BLUR   = 0.12     # and it gets a little harder to read
+FIGHT_RHYTHM_MULT     = 0.3      # do the same thing twice running and it avoids the moves that suits
+FIGHT_HINTS_UNTIL     = 2        # the panel names the best answer to a move until you've got it right this often
+
+
+def fight_next_tell(style: str, prev: list, actions: list, cornered: bool = False, blur: float = 0.0) -> dict:
+    """The creature's next move: {"m": move} or, when it can't be read, {"m": move, "alt": other}.
+    `prev` = its recent moves, `actions` = your recent actions (newest last)."""
+    spec = FIGHT_STYLES.get(style, FIGHT_STYLES["brute"])
+    w = dict(spec["moves"])
+    if cornered:
+        w["heavy"] = w.get("heavy", 0) + w.pop("guard", 0)
+    if len(prev) >= 2 and prev[-1] == prev[-2] and len(w) > 1:
+        w.pop(prev[-1], None)                                   # never the same move three times running
+    if len(actions) >= 2 and actions[-1] == actions[-2]:
+        for m in w:
+            if FIGHT_TELLS[m]["best"] == actions[-1]:
+                w[m] *= FIGHT_RHYTHM_MULT
+    pool = {m: v for m, v in w.items() if v > 0} or {"heavy": 1}
+    m = random.choices(list(pool), list(pool.values()))[0]
+    out = {"m": m}
+    if m in ("quick", "heavy") and "quick" in pool and "heavy" in pool and random.random() < spec.get("blur", 0) + blur:
+        out["alt"] = "heavy" if m == "quick" else "quick"
+    return out
 
 # Hand-authored overrides for animals that should feel distinctly themselves.
 # Anything not listed here derives hp/damage/behavior from its rarity via

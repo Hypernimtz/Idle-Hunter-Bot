@@ -96,6 +96,8 @@ from game_data import (
     TRACK_MIN_PROGRESS_FRAC, TRACK_EXTRA_STEPS,
     TRACK_FAV_RISK, TRACK_FAV_PROGRESS, TRACK_BAD_RISK, TRACK_BAD_PROGRESS, TRACK_CLUE_RELIABILITY,
     TRACK_DOUBT_IF_MISLED, TRACK_DOUBT_IF_TRUE, TRACK_DOUBT_LINES, TRACK_SQUALL_RISK,
+    FIGHT_TELLS, FIGHT_REPLIES, FIGHT_STYLES, CREATURE_FIGHT_STYLE, FIGHT_BLUR_HINT, FIGHT_HINTS_UNTIL,
+    FIGHT_CORNERED_BELOW, FIGHT_CORNERED_DMG, FIGHT_CORNERED_OPENS, FIGHT_CORNERED_BLUR, fight_next_tell,
     BIOME_RULES, biome_rule, biome_rule_line, ROLE_INFO, tool_role, tool_role_info, EXPLORE_ART,
     EXPLORE_PROPS, EXPLORE_BIOME_PROPS, EXPLORE_BIG_ALWAYS, EXPLORE_BIG_SOMETIMES, EXPLORE_KIND_ART, EXPLORE_STAMPS,
     EXPLORE_GROUND, EXPLORE_GROUND_LAVA, EXPLORE_GROUND_WATER, EXPLORE_REALM_GROUND, EXPLORE_LANDMARK_PERMILLE_BY,
@@ -299,34 +301,27 @@ MYTH_DEATH_LOSS_CASH  = 0.02    # losing the fight costs min(2% of cash, 3% of t
 MYTH_DEATH_LOSS_VALUE = 0.03
 
 # ── Mythic boss fight (turn-based) ──────────────────────────
-# 2026-10-04 "make it hard": kick/punch-spamming used to win ~90% of fights and a
-# shooter won ~100%. Tuned with a Monte-Carlo of this exact turn loop (full-HP player,
-# tool tier == biome tier): shooting wins ~90% in the village falling to ~40% in the
-# deepest biome, arriving hurt (60 HP) cuts that to ~40% / ~4%, and spamming kick or
-# punch wins ~1-2%. Change these together, not one at a time.
+# The creature shows its next move and the right answer changes every round (FIGHT_TELLS /
+# FIGHT_REPLIES in game_data.py hold the rules, the styles and the odds). Tuned with a
+# simulation of this exact loop, tool tier == biome tier, full HP: reading the panel wins about as
+# often as a careful player did before; pressing any one button over and over mostly loses.
+# Change these together, not one at a time.
 FIGHT_PLAYER_HP        = 100
-FIGHT_MONSTER_HP_BASE  = 200     # + biome tool-tier * FIGHT_MONSTER_HP_TIER
-FIGHT_MONSTER_HP_TIER  = 5
-FIGHT_SHOOT_AMMO       = 10      # rounds burned per Shoot (needs this many to fire). Was 100: a
-                                     # Silver Bullet volley cost ◈40,000 and one fight ate ~◈300K of ammo.
-FIGHT_PUNCH_ACC        = 84      # % to land a punch (was 92)
-FIGHT_KICK_ACC         = 52      # % to land a kick (was 64)
-FIGHT_SHOOT_ACC        = 82      # % for a volley to land (was 88)
-FIGHT_KICK_FALL        = 50      # % a MISSED kick leaves you on the ground (was 35)
-FIGHT_KICK_RECOIL      = (5, 10) # HP you lose on EVERY missed kick, + tier // 2
-FIGHT_SHOOT_EXPOSED    = 6       # monster accuracy bonus after you shoot (no guard, in the open)
-FIGHT_DEFEND_HEAL      = (6, 12) # HP recovered by Defend ...
-FIGHT_DEFEND_HEAL_CAP  = 3       # ... but only for the first N defends of a fight (no stalling)
-FIGHT_GUARD_MULT       = 0.4     # damage taken through a guard
-FIGHT_MONSTER_ACC      = 84      # base monster hit % (- tier // 3)
-FIGHT_MONSTER_SPECIAL  = 0.18    # chance a hit is a 1.6x special
-FIGHT_DESPERATE_BELOW  = 0.30    # monster below this HP fraction hits harder ...
-FIGHT_DESPERATE_MULT   = 1.2     # ... by this much
-
-# Bounties scale with the creature's own `value` (village ~22.5K … celestial
-# 10M), so a kill is worth a few minutes of hunting in THAT biome. 2026-09-27:
-# the old flat 100M/1000-gem first kill and 15–25M/100–250-gem repeats made
-# myth kills the #1 gem source and ~1,000× a village cryptid's worth.
+FIGHT_MONSTER_HP_BASE  = 115     # + biome tool-tier * FIGHT_MONSTER_HP_TIER
+FIGHT_MONSTER_HP_TIER  = 12
+FIGHT_OLD_HP           = (200, 5)  # the same two numbers before the 2026-12 rework (fights in progress are converted)
+FIGHT_SHOOT_AMMO       = 10      # rounds burned per attack with a loaded ranged weapon (needs this many to fire)
+FIGHT_SHOOT_DMG        = (24, 42)  # + tool tier: an attack with a loaded ranged weapon
+FIGHT_STRIKE_DMG       = (17, 27)  # + tool tier: an attack without ammo ...
+FIGHT_CLOSE_DMG        = 1.5       # ... and up close, everything it does to you hurts this much more
+FIGHT_ATTACK_ACC       = 85      # % to land an Attack
+FIGHT_POWER_ACC        = 60      # % to land a Power Attack (guards and wind-ups are easier, see FIGHT_REPLIES)
+FIGHT_POWER_DMG        = 1.4     # Power Attack damage, times a normal attack
+FIGHT_MONSTER_DMG      = 2.0     # one normal hit = this x (9 + tier/4 .. 15 + tier/2); each move then has its own power
+FIGHT_LUCK_ACC_CAP     = 8       # luck adds 1% to hit per 25 luck, up to this much (prestige luck has no limit)
+FIGHT_POWER_TIRED      = 30      # a second Power Attack in a row is this much less likely to land
+FIGHT_REST_HEAL        = (6, 12) # HP recovered by Defend when there is nothing to block ...
+FIGHT_REST_HEAL_CAP    = 3       # ... but only this many times a fight (no stalling)
 MYTH_FIRST_KILL_VALUE_MULT = 5          # first mythic kill ever: 5× the creature's value
 MYTH_FIRST_KILL_GEMS       = 100
 MYTH_REPEAT_VALUE_RANGE    = (1.6, 2.4) # every later kill: 1.6–2.4× its value (was 0.8–1.2 before the fights got hard)
@@ -7848,7 +7843,6 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
             analytics(user_id, "myth_encounter", creature=creature, biome=biome)
             data[user_id]["stats"]["myth_encounters"] = data[user_id]["stats"].get("myth_encounters", 0) + 1
             _sighting_add_clues(user_id, biome)
-            _mhp = FIGHT_MONSTER_HP_BASE + BIOME_TOOL_TIER.get(biome, 1) * FIGHT_MONSTER_HP_TIER
             if FEATURE_TRACKING:
                 _tracking_start(user_id, creature, biome)
                 analytics(user_id, "myth_tracking_started", creature=creature, biome=biome)
@@ -7857,9 +7851,8 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
                 data[user_id]["_boss"] = {
                     "creature": creature, "biome": biome,
                     "ts": int(now), "eid": secrets.token_hex(4),
-                    "mhp": _mhp, "mhp_max": _mhp, "turn": 1,
-                    "fallen": False, "guard": False, "enrage": False, "mdebuff": False, "log": [],
                 }
+                _myth_fight_ensure(user_id)
             return {
                 "ok": True,
                 "biome": biome, "biome_name": BIOME_NAMES[biome], "biome_emoji": BIOME_EMOJIS[biome],
@@ -8290,7 +8283,7 @@ def _tracking_locate(user_id: str, tr: dict) -> dict:
     enough  = tr["progress"] >= tr["goal"]
     bonus = "ambush" if (perfect and enough) else ("careful" if perfect else
             ("shaken" if tr["mistakes"] >= 1 else ""))
-    base_mhp = FIGHT_MONSTER_HP_BASE + BIOME_TOOL_TIER.get(biome, 1) * FIGHT_MONSTER_HP_TIER
+    base_mhp = _myth_monster_hp(biome)
     mhp0 = max(1, int(base_mhp * TRACK_BONUS_HP_MULT.get(bonus, 1.0)))
     refresh_health(user_id)   # HP is persistent — a bad track costs a chunk of your CURRENT HP
     if bonus == "shaken":
@@ -8300,8 +8293,8 @@ def _tracking_locate(user_id: str, tr: dict) -> dict:
         "creature": creature, "biome": biome,
         "ts": int(time.time()), "eid": secrets.token_hex(4),
         "mhp": mhp0, "mhp_max": base_mhp, "turn": 1,
-        "fallen": False, "guard": False, "enrage": False,
-        "mdebuff": bonus in ("ambush", "careful"),   # monster off-balance turn 1
+        "tell": ({"m": "open"} if bonus in ("ambush", "careful")          # it never saw you coming: a free opening
+                 else fight_next_tell(_myth_style(creature), [], [])),
         "log": [], "tracking_bonus": bonus,
     }
     data[user_id]["tracking"] = None
@@ -12081,17 +12074,16 @@ def build_hunters_path_components(user_id: str) -> list:
 # ═══════════════════════════════════════════════════════════════
 # MYTHIC BOSS FIGHT — turn-based brawl (player HP vs monster HP)
 # ═══════════════════════════════════════════════════════════════
-# `_boss` gains combat fields on first render/turn:
-#   php, mhp, mhp_max, turn, fallen, guard, enrage, mdebuff, log[]
+# `_boss` holds: mhp, mhp_max, turn, tell {m[, alt]}, moves[] / acts[] (recent creature moves and
+# player actions), rests, cornered, log[] (what happened last round).
 
 FIGHT_ACTIONS = {
-    "punch":  {"label": "Punch",  "uni": "👊", "key": "fight_punch"},
-    "kick":   {"label": "Kick",   "uni": "🦵", "key": "fight_kick"},
-    "defend": {"label": "Defend", "uni": "🛡️", "key": "fight_defend"},
-    "shoot":  {"label": "Shoot",  "uni": "🔫", "key": "fight_shoot"},
-    "taunt":  {"label": "Taunt",  "uni": "😤", "key": "fight_taunt"},
-    "flee":   {"label": "Flee",   "uni": "🏃", "key": "fight_flee"},
-    "heal":   {"label": "Heal",   "uni": "🩹", "key": "adhesive_bandage"},
+    "attack": {"label": "Attack",       "uni": "🏹", "key": "bow"},
+    "power":  {"label": "Power Attack", "uni": "💥", "key": "impact"},
+    "defend": {"label": "Defend",       "uni": "🛡️", "key": "shield"},
+    "dodge":  {"label": "Dodge",        "uni": "💨", "key": "dash"},
+    "flee":   {"label": "Flee",         "uni": "🏃", "key": "fight_flee"},
+    "heal":   {"label": "Heal",         "uni": "🩹", "key": "adhesive_bandage"},
 }
 
 def _fa_icon(a: str) -> str:
@@ -12106,8 +12098,55 @@ def _fa_partial(a: str) -> dict:
         return p
     return {"name": d["uni"]}
 
+def _fight_ref(st: dict) -> str:
+    """The encounter id + round number a fight button carries, so a double click or an old
+    message can't spend a second turn."""
+    return f"{st.get('eid', '')}.{st.get('turn', 1)}"
+
+def _fight_reply(st: dict, action: str) -> dict:
+    return FIGHT_REPLIES.get((st["tell"]["m"], action), {})
+
+def _fight_learn(user_id: str, st: dict, action: str) -> None:
+    """Remember a move answered well: its hint disappears after FIGHT_HINTS_UNTIL good answers."""
+    m = st["tell"]["m"]
+    if "alt" not in st["tell"] and action == FIGHT_TELLS[m]["best"]:
+        seen = data[user_id].setdefault("fight_learned", {})
+        if seen.get(m, 0) < FIGHT_HINTS_UNTIL:
+            seen[m] = seen.get(m, 0) + 1
+
+def _fight_advance(st: dict, action: str, style: str, opens: bool, blur: float = 0.0) -> None:
+    """End of a round: remember it and pick what the creature does next."""
+    m = st["tell"]["m"]
+    st["moves"] = (st.get("moves", []) + [m])[-3:]
+    st["acts"]  = (st.get("acts", []) + [action])[-3:]
+    st["turn"]  = st.get("turn", 1) + 1
+    if opens:
+        st["tell"] = {"m": "open"}
+    elif m == "charge":
+        st["tell"] = {"m": "unleash"}
+    else:
+        st["tell"] = fight_next_tell(style, st["moves"], st["acts"], bool(st.get("cornered")), blur)
+
+def _fight_tell_text(user_id: str, st: dict) -> str:
+    """The big "what is it about to do?" line, plus the best answer while the player is learning it."""
+    tell = st["tell"]
+    m, alt = tell["m"], tell.get("alt")
+    if alt:
+        a, b_ = sorted((m, alt), key=list(FIGHT_TELLS).index)
+        return (f"### ❓ {FIGHT_TELLS[a]['name']} or {FIGHT_TELLS[b_]['name'].lower()}?\n"
+                f"It circles you. You can't tell which is coming.\n-# {FIGHT_BLUR_HINT}")
+    t = FIGHT_TELLS[m]
+    line = t["tells"][(sum(map(ord, st.get("eid", ""))) + st.get("turn", 1)) % len(t["tells"])]
+    out = f"### {t['icon']} {t['name']}\n{line}"
+    if data[user_id].get("fight_learned", {}).get(m, 0) < FIGHT_HINTS_UNTIL:
+        out += f"\n-# {t['hint']}"
+    return out
+
 def _myth_monster_hp(biome: str) -> int:
     return FIGHT_MONSTER_HP_BASE + BIOME_TOOL_TIER.get(biome, 1) * FIGHT_MONSTER_HP_TIER
+
+def _myth_style(name: str) -> str:
+    return CREATURE_FIGHT_STYLE.get(name, "brute")
 
 def _myth_can_shoot(user_id: str) -> bool:
     tool = data[user_id].get("tool", "Bare Hands")
@@ -12128,11 +12167,22 @@ def _myth_fight_ensure(user_id: str) -> dict | None:
         # legacy row from before HP became persistent — drop the stale field
         mark_user_dirty(user_id)
     refresh_health(user_id)
+    biome = b.get("biome", data[user_id].get("biome", "village"))
     if "mhp" not in b:
-        mhp = _myth_monster_hp(b.get("biome", data[user_id].get("biome", "village")))
-        b.update({"mhp": mhp, "mhp_max": mhp, "turn": 1,
-                  "fallen": False, "guard": False, "enrage": False,
-                  "mdebuff": False, "log": []})
+        mhp = _myth_monster_hp(biome)
+        b.update({"mhp": mhp, "mhp_max": mhp, "turn": 1, "log": []})
+        mark_user_dirty(user_id)
+    if "tell" not in b:
+        # a fresh encounter, or one that was already running when the fight rules changed: keep the
+        # share of its HP the player had left it with, and turn an advantage they had into an opening
+        old_max = FIGHT_OLD_HP[0] + BIOME_TOOL_TIER.get(biome, 1) * FIGHT_OLD_HP[1]
+        if "guard" in b and b.get("mhp_max") == old_max:
+            new_max = _myth_monster_hp(biome)
+            b["mhp"], b["mhp_max"] = max(1, int(b["mhp"] / old_max * new_max)), new_max
+        edge = b.get("mdebuff") or b.get("enrage")
+        for k in ("fallen", "guard", "enrage", "mdebuff", "exposed", "heals"):
+            b.pop(k, None)
+        b["tell"] = {"m": "open"} if edge else fight_next_tell(_myth_style(b.get("creature", "")), [], [])
         mark_user_dirty(user_id)
     return b
 
@@ -12243,13 +12293,16 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
     tier  = get_tool_tier(tool)
     luck  = max(0, get_total_boosts(user_id).get("luck", 0))
     diff  = BIOME_TOOL_TIER.get(biome, 1)
-    acc_b = luck // 25 + trophy_effect_value(user_id, "combat_accuracy_pct")          # Roc: Grapnel Talon
+    acc_b = min(FIGHT_LUCK_ACC_CAP, luck // 25) + trophy_effect_value(user_id, "combat_accuracy_pct")          # Roc: Grapnel Talon
     pk_acc_b = trophy_effect_value(user_id, "punch_kick_accuracy_pct")                # Manticore: Barbed Tail-Spine
     dmg_mult = 1 + trophy_effect_value(user_id, "myth_dmg_pct") / 100                 # Werewolf: Silver-Burned Fang
     dmg_mult *= 1 + item_buff_value(user_id, "hunters_stim") / 100                    # Hunter's Stim
     dmg_mult *= _gear(user_id)["dmg"] * _gear(user_id)["myth_dmg"]                     # role: power hits harder, slayers far harder vs mythicals
     R     = random.randint
     log: list[str] = []
+    action = {"punch": "attack", "shoot": "attack", "kick": "power"}.get(action, action)   # pre-rework names
+    if action not in FIGHT_ACTIONS:
+        return {"kind": "none"}
     b["ts"] = time.time()
 
     # ── FLEE ──
@@ -12272,7 +12325,6 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
         b["burn_turns"] -= 1
         log.append(f"{emoji('fire')} The burn sears it for **{bd}** ({b['burn_turns']} turn(s) left).")
         if b["mhp"] <= 0:
-            b["log"] = (b.get("log", []) + log)[-4:]
             return _myth_fight_win(user_id, name, c, biome, b)
 
     def _land_hit(dealt: int) -> int:
@@ -12291,118 +12343,106 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
             dealt *= 2
         if trophy_proc(user_id, "enemy_skip_pct"):                                    # Cockatrice: Petrifying Eye
             b["stun"] = True
-            log.append(f"`👁️` It staggers — its next attack will miss.")
+            log.append("`👁️` It staggers and loses its chance to strike.")
         return dealt
 
+    move  = b["tell"]["m"]
+    rep   = _fight_reply(b, action)
+    opens = rep.get("opens") == "always"
+    if "alt" in b["tell"]:
+        log.append(f"{FIGHT_TELLS[move]['icon']} It was a **{FIGHT_TELLS[move]['name'].lower()}**!")
+    _fight_learn(user_id, b, action)
+
+    # ── YOUR MOVE ──
+    shoots = _myth_can_shoot(user_id)
+    def _raw() -> int:
+        return R(*(FIGHT_SHOOT_DMG if shoots else FIGHT_STRIKE_DMG)) + tier
+
     dealt = 0
-    if b.get("fallen"):
-        b["fallen"] = False
-        log.append("You're still scrambling up — no attack this turn.")
-    elif action == "punch":
-        if R(1, 100) <= FIGHT_PUNCH_ACC + acc_b + pk_acc_b:
-            dealt = R(7, 13) + tier // 2
-            if b.pop("enrage", False):
-                dealt = int(dealt * 1.5); log.append(f"{emoji('anger')} Opening exploited!")
-            dealt = _land_hit(dealt)
-            log.append(f"{_fa_icon('punch')} You hammer the {name} for **{dealt}**.")
-        else:
-            log.append(f"{_fa_icon('punch')} Your jab glances off.")
-    elif action == "kick":
-        if R(1, 100) <= FIGHT_KICK_ACC + acc_b + pk_acc_b:
-            dealt = R(17, 27) + tier
-            if b.pop("enrage", False):
-                dealt = int(dealt * 1.5); log.append(f"{emoji('anger')} Opening exploited!")
-            dealt = _land_hit(dealt)
-            log.append(f"{_fa_icon('kick')} A crushing kick lands — **{dealt}**!")
-        else:
-            # A whiffed kick throws your whole body — it always costs HP, and
-            # half the time it also puts you on the ground.
-            recoil = R(*FIGHT_KICK_RECOIL) + diff // 2
-            h["hp"] = max(0, h["hp"] - recoil)
-            if R(1, 100) <= FIGHT_KICK_FALL:
-                b["fallen"] = True
-                log.append(f"{_fa_icon('kick')} You overreach, slip, and go down hard — **-{recoil} HP**.")
-            else:
-                log.append(f"{_fa_icon('kick')} The {name} reads the kick and steps clear; you wrench "
-                           f"something swinging at air — **-{recoil} HP**.")
-    elif action == "defend":
-        b["guard"] = True
-        if b.get("heals", 0) < FIGHT_DEFEND_HEAL_CAP:
-            b["heals"] = b.get("heals", 0) + 1
-            heal = R(*FIGHT_DEFEND_HEAL)
-            h["hp"] = min(effective_max_hp(user_id), h["hp"] + heal)
-            log.append(f"{_fa_icon('defend')} You plant your feet and steady up (+{heal} HP).")
-        else:
-            log.append(f"{_fa_icon('defend')} You brace, but you're too winded to recover anything more.")
-    elif action == "shoot":
-        if not tool_needs_ammo(tool):
-            log.append(f"{_fa_icon('shoot')} Your {tool} takes no ammo — close the distance instead.")
-        elif not _myth_can_shoot(user_id):
-            _at = AMMO_TYPE_LABELS.get(get_tool_ammo_type(tool), "ammo")
-            log.append(f"{_fa_icon('shoot')} *click* — you need **{FIGHT_SHOOT_AMMO}** {_at} to lay down fire.")
-        else:
+    if action in ("attack", "power"):
+        if shoots and not ev_ammo_free():
             an = get_equipped_ammo(user_id)
-            if not ev_ammo_free():
-                consume_ammo(user_id, an, FIGHT_SHOOT_AMMO)
-                if get_ammo_count(user_id, an) == 0:
-                    data[user_id]["equipped_ammo"] = None
-            b["exposed"] = True    # firing from the open: it's harder to dodge what comes back
-            if R(1, 100) <= FIGHT_SHOOT_ACC + acc_b:
-                dealt = R(24, 42) + tier
-                if b.pop("enrage", False):
-                    dealt = int(dealt * 1.5); log.append(f"{emoji('anger')} Opening exploited!")
-                dealt = _land_hit(dealt)
-                log.append(f"{_fa_icon('shoot')} You unload {FIGHT_SHOOT_AMMO} rounds into it — **{dealt}** damage!")
+            consume_ammo(user_id, an, FIGHT_SHOOT_AMMO)
+            if get_ammo_count(user_id, an) == 0:
+                data[user_id]["equipped_ammo"] = None
+        acc = (FIGHT_ATTACK_ACC if action == "attack" else FIGHT_POWER_ACC + pk_acc_b) + acc_b + rep.get("acc", 0)
+        if action == "power" and b.get("acts", [""])[-1] == "power":
+            acc -= FIGHT_POWER_TIRED
+        if R(1, 100) <= acc:
+            dealt = _land_hit(max(1, int(_raw() * (FIGHT_POWER_DMG if action == "power" else 1) * rep.get("dmg", 1))))
+            opens = opens or rep.get("opens") == "hit"
+            if move == "guard":
+                log.append(f"{_fa_icon('power')} You smash its guard for **{dealt}**! It reels." if action == "power"
+                           else f"{_fa_icon('attack')} It glances off its guard: only **{dealt}**. A **Power Attack** gets through.")
+            elif move == "charge" and action == "power":
+                log.append(f"{_fa_icon('power')} **Interrupted!** You break its focus for **{dealt}**.")
+            elif move == "open":
+                log.append(f"{_fa_icon(action)} Right in the opening: **{dealt}**!")
             else:
-                log.append(f"{_fa_icon('shoot')} {FIGHT_SHOOT_AMMO} rounds spent, the volley goes wide.")
-    elif action == "taunt":
-        b["enrage"]  = True
-        b["mdebuff"] = True
-        log.append(f"{_fa_icon('taunt')} You taunt the {name} — it lunges, wild and off-balance.")
+                log.append(f"{_fa_icon(action)} You hit it for **{dealt}**.")
+        else:
+            log.append(f"{_fa_icon(action)} You swing hard and miss." if action == "power" else f"{_fa_icon(action)} You miss.")
+    elif action == "defend":
+        if rep.get("rest"):
+            if b.get("rests", 0) < FIGHT_REST_HEAL_CAP:
+                b["rests"] = b.get("rests", 0) + 1
+                heal = min(R(*FIGHT_REST_HEAL), effective_max_hp(user_id) - h["hp"])
+                h["hp"] += max(0, heal)
+                log.append(f"{_fa_icon('defend')} Nothing to block. You catch your breath (+{max(0, heal)} HP).")
+            else:
+                log.append(f"{_fa_icon('defend')} Nothing to block, and you're too winded to recover more.")
+        elif rep.get("counter"):
+            dealt = _land_hit(max(1, int(_raw() * rep["counter"])))
+            log.append(f"{_fa_icon('defend')} Blocked! You hit back for **{dealt}**.")
+    elif action == "dodge" and move in ("guard", "charge", "open"):
+        log.append(f"{_fa_icon('dodge')} You dive aside. Nothing was coming.")
     elif action == "heal":
         log.append(combat_heal(user_id))      # a real turn: the creature still gets to act
-    else:
-        return {"kind": "none"}
 
     if dealt:
         b["mhp"] = max(0, b["mhp"] - dealt)
     if b["mhp"] <= 0:
-        b["log"] = (b.get("log", []) + log)[-4:]
         return _myth_fight_win(user_id, name, c, biome, b)
 
-    # ── MONSTER TURN ──
+    # ── ITS MOVE ──
+    share = FIGHT_TELLS[move]["power"] * rep.get("taken", 1.0)
     if b.pop("stun", False):
-        b.pop("guard", False)   # a skipped attack still "used up" this round's defend
-        b.pop("mdebuff", False)
-        b.pop("exposed", None)
-        log.append(f"{ico} Still reeling — it can't attack this turn.")
-    else:
-        macc = (FIGHT_MONSTER_ACC - diff // 3 - (25 if b.pop("mdebuff", False) else 0)
-                + (FIGHT_SHOOT_EXPOSED if b.pop("exposed", False) else 0))
-        if b.get("fallen") or R(1, 100) <= macc:
-            base    = R(6 + diff // 3, 13 + int(0.6 * diff))
-            special = random.random() < FIGHT_MONSTER_SPECIAL
-            mdmg    = int(base * 1.6) if special else base
-            if b["mhp"] < b.get("mhp_max", b["mhp"]) * FIGHT_DESPERATE_BELOW:
-                mdmg = int(mdmg * FIGHT_DESPERATE_MULT)     # cornered and desperate
-            mdmg    = int(mdmg * (1 - trophy_effect_value(user_id, "incoming_dmg_pct") / 100))  # Sea Serpent
-            mdmg    = max(1, int(mdmg * (1 - item_buff_value(user_id, "iron_plating") / 100)))  # Iron Plating
-            if not b.get("first_enemy_hit_done"):
-                red = trophy_effect_value(user_id, "first_enemy_hit_reduction_pct")   # Yeti: Frost-Matted Pelt
-                if red:
-                    mdmg = max(1, int(mdmg * (1 - red / 100)))
-                b["first_enemy_hit_done"] = True
-            if b.pop("guard", False):
-                mdmg = max(1, int(mdmg * FIGHT_GUARD_MULT))
-                log.append(f"{ico} It slams into your guard — you eat **{mdmg}**.")
-            elif special:
-                log.append(f"{ico} **{name}** — *{c.get('call', 'a savage strike')}* — **{mdmg}**!")
-            else:
-                log.append(f"{ico} The {name} tears back for **{mdmg}**.")
-            h["hp"] = max(0, h["hp"] - mdmg)
+        opens = True
+    elif move == "charge":
+        if not opens:
+            log.append(f"{ico} It keeps gathering power. **Brace yourself!**")
+    elif move != "open":
+        if share <= 0:
+            log.append(f"{_fa_icon('dodge')} You slip past the blow. **It crashes down, wide open!**" if move == "heavy" else f"{ico} It holds its ground.")
         else:
-            b.pop("guard", False)
-            log.append(f"{ico} The {name} lunges and misses.")
+            mdmg = R(9 + diff // 4, 15 + diff // 2) * FIGHT_MONSTER_DMG * share
+            if b.get("cornered"):
+                mdmg *= FIGHT_CORNERED_DMG
+            if not shoots:
+                mdmg *= FIGHT_CLOSE_DMG
+            mdmg *= 1 - trophy_effect_value(user_id, "incoming_dmg_pct") / 100      # Sea Serpent
+            mdmg *= 1 - item_buff_value(user_id, "iron_plating") / 100              # Iron Plating
+            if not b.get("first_enemy_hit_done"):
+                mdmg *= 1 - trophy_effect_value(user_id, "first_enemy_hit_reduction_pct") / 100   # Yeti: Frost-Matted Pelt
+                b["first_enemy_hit_done"] = True
+            mdmg = max(1, int(mdmg))
+            h["hp"] = max(0, h["hp"] - mdmg)
+            if move == "unleash":
+                log.append(f"{ico} *{c.get('call', 'A savage roar')}*: **-{mdmg} HP**" + (" through your guard." if action == "defend" else "!"))
+            elif action == "defend":
+                log.append(f"{ico} Your guard takes most of it: **-{mdmg} HP**.")
+            elif action == "dodge":
+                log.append(f"{ico} Too quick to dodge cleanly: **-{mdmg} HP**.")
+            elif move == "guard":
+                log.append(f"{ico} It snaps back at you: **-{mdmg} HP**.")
+            else:
+                log.append(f"{ico} {FIGHT_TELLS[move]['name']}: **-{mdmg} HP**.")
+        if b.get("cornered") and not opens and move in ("quick", "heavy") and random.random() < FIGHT_CORNERED_OPENS:
+            opens = True
+            log.append(f"{ico} Desperate, it overreaches!")
+    if not b.get("cornered") and b["mhp"] < b.get("mhp_max", b["mhp"]) * FIGHT_CORNERED_BELOW:
+        b["cornered"] = True
+        log.append(f"{emoji('anger')} **The {name} is cornered!** It hits harder now, and gets careless.")
 
     if h["hp"] <= 0:
         if trophy_has_effect(user_id, "phoenix_revive_daily") and _trophy_daily_use(user_id, "phoenix"):
@@ -12412,11 +12452,10 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
             h["hp"] = 1
             log.append(f"`🐍` **Immortal Head Tooth** flickers — you survive at **1 HP**.")
         else:
-            b["log"] = (b.get("log", []) + log)[-4:]
             return _myth_fight_lose(user_id, name, c)
 
-    b["turn"] = b.get("turn", 1) + 1
-    b["log"] = (b.get("log", []) + log)[-4:]
+    _fight_advance(b, action, _myth_style(name), opens, FIGHT_CORNERED_BLUR if b.get("cornered") else 0.0)
+    b["log"] = log[-6:]
     mark_user_dirty(user_id)
     return {"kind": "ongoing"}
 
@@ -13683,6 +13722,7 @@ def build_myth_fight_components(user_id: str, intro: bool = False) -> list:
                    + _item_line)
     else:
         log_txt = "\n".join(f"-# {ln}" for ln in b.get("log", []))
+    style = FIGHT_STYLES[_myth_style(name)]
 
     # Mythics get the hardest visual break from normal browsing screens in
     # the whole bot — a boxed banner and a distinct dark accent, not just
@@ -13692,30 +13732,40 @@ def build_myth_fight_components(user_id: str, intro: bool = False) -> list:
     head = (
         f"## {'' if has_art else ico + ' '}{name.upper()}\n"
         f"▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬\n"
-        f"**MYTHICAL ENCOUNTER** · Round {b.get('turn', 1)}\n"
+        f"**{style['label'].upper()}** · {style['blurb']} · Round {b.get('turn', 1)}\n"
         f"▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬\n"
         f"-# {c.get('aka', '')} · {c.get('behavior', '')}\n\n"
-        f"### {'ITS HP' if has_art else ico + ' ' + name.upper()}\n{mhp}/{mmax}\n{_hp_bar(mhp, mmax)}"
+        f"### {'ITS HP' if has_art else ico + ' ' + name.upper()}"
+        f"{' · ' + emoji('anger') + ' CORNERED' if b.get('cornered') else ''}\n{mhp}/{mmax}\n{_hp_bar(mhp, mmax)}"
     )
     body = (
         f"{hp_ico} **YOU**\n{php}/{pmax}\n{_hp_bar(php, pmax)}\n\n"
         f"{log_txt}"
     )
 
-    def _btn(a, style, disabled=False):
-        return {"type": 2, "style": style, "label": FIGHT_ACTIONS[a]["label"],
+    def _btn(a, color, disabled=False):
+        return {"type": 2, "style": color, "label": FIGHT_ACTIONS[a]["label"],
                 "emoji": _fa_partial(a), "disabled": disabled,
-                "custom_id": f"hunt:fight:{a}:{eid}:{user_id}"}
+                "custom_id": f"hunt:fight:{a}:{_fight_ref(b)}:{user_id}"}
 
+    no_ammo = "" if _myth_can_shoot(user_id) else (
+        f"\n-# {emoji('warning')} You're fighting up close, so it hurts you more. "
+        + (f"Load {FIGHT_SHOOT_AMMO}+ ammo to keep your distance." if tool_needs_ammo(data[user_id].get("tool", "Bare Hands"))
+           else "A bow or gun with ammo keeps your distance."))
+    tired = ("\n-# You're still off balance: another Power Attack right away will probably miss."
+             if b.get("acts", [""])[-1] == "power" else "")
+    gear = _gear(user_id)
+    mult = gear["dmg"] * gear["myth_dmg"]
+    weapon = (f"\n-# {tool_emoji(data[user_id].get('tool', 'Bare Hands'))} **{data[user_id].get('tool', 'Bare Hands')}** hits Mythicals for ×{mult:.2g}."
+              + (" **Slayer** weapons hit them hardest (×1.7)." if mult < 1.5 else "")) if FEATURE_GEAR_ROLES else ""
     return [{"type": 17, "accent_color": 0x4B0082, "spoiler": False, "components": [
         _myth_art_block(head, name),
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [_btn("punch", 2), _btn("kick", 4), _btn("defend", 3)]},
+        {"type": 10, "content": _fight_tell_text(user_id, b) + tired + no_ammo + weapon},
+        {"type": 1, "components": [_btn("attack", 1), _btn("power", 1), _btn("defend", 1), _btn("dodge", 1)]},
         {"type": 1, "components": [
-            _btn("shoot", 1, disabled=not _myth_can_shoot(user_id)),
-            _btn("taunt", 2),
-            _btn("heal", 3, disabled=not any(data[user_id].get("healing_inv", {}).get(n, 0) > 0
+            _btn("heal", 2, disabled=not any(data[user_id].get("healing_inv", {}).get(n, 0) > 0
                                              for n in HEALING_ITEMS)),
             _btn("flee", 2)]},
         *([_ar] if (_ar := _gear_select_row(user_id, "myth", eid)) else []),
@@ -14023,7 +14073,7 @@ def _onb_tour_pages() -> list[str]:
          "Some animals fight back. You have **100 HP** that carries across every fight, "
          "regenerates over time, and heals with Bandages and Medkits.\n\n"
          f"Deep in each region lurk **{n_myth} Mythical creatures** — Bigfoot, the Kraken, Hydra, Dragons. "
-         "You track one down, then fight it turn by turn: **Punch, Kick, Shoot, Defend, Taunt** or **Flee**. "
+         "You track one down, then fight it turn by turn: it shows its next move, you pick the answer. "
          "They hit back hard, so arrive healthy.\n\n"
          "A kill pays a big bounty and XP, and drops a **trophy** with a timed power-up you can use or sell on `/market`.\n\n"
          "-# Global sightings and world conditions temporarily boost certain regions — check `/world`."),
@@ -21197,19 +21247,18 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
         if parts[1] == "fight":
             init_user(owner_id)
-            # custom_id: hunt:fight:<action>:<eid>:<user_id> — the encounter id ties
-            # the button to this specific boss; a stale button is rejected.
+            # custom_id: hunt:fight:<action>:<eid>.<round>:<user_id> — ties the button to this boss
+            # AND this round. A double click or an old message just redraws the current round.
             action = parts[2] if len(parts) >= 5 else ""
-            eid    = parts[3] if len(parts) >= 5 else None
-            boss   = data[owner_id].get("_boss")
-            if not boss or boss.get("eid") != eid or action not in FIGHT_ACTIONS:
-                await smart_update_v2(interaction,
-                    build_menu_components(owner_id, interaction.user.display_name))
-                return
+            ref    = parts[3] if len(parts) >= 5 else ""
             async with user_transaction(owner_id):
-                boss = data[owner_id].get("_boss")
-                outcome = (myth_fight_turn(owner_id, action)
-                           if boss and boss.get("eid") == eid else {"kind": "none"})
+                boss = _myth_fight_ensure(owner_id)
+                if not boss or boss.get("eid") != ref.split(".")[0]:
+                    outcome = {"kind": "none"}
+                elif ref != _fight_ref(boss) or action not in FIGHT_ACTIONS:
+                    outcome = {"kind": "ongoing"}
+                else:
+                    outcome = myth_fight_turn(owner_id, action)
             if outcome.get("kind") == "none":
                 await smart_update_v2(interaction,
                     build_menu_components(owner_id, interaction.user.display_name))
@@ -27155,11 +27204,9 @@ def _info_render_myth(key: str):
         f"{emoji('gem')} {MYTH_REPEAT_GEMS_RANGE[0]}–{MYTH_REPEAT_GEMS_RANGE[1]} · {int(c['xp']*MYTH_XP_MULT):,} XP",
         f"-# **Drops:** {c['drop']} — trophy, use for {trophy_duration_hours(c['drop'])}h: "
         f"{TROPHY_EFFECTS.get(c['drop'], {}).get('desc', '')} (tradeable on `/market`)",
-        f"-# **The fight:** turn-based brawl — you at {FIGHT_PLAYER_HP} HP vs it at "
-        f"{FIGHT_MONSTER_HP_BASE + BIOME_TOOL_TIER.get(biome,1)*FIGHT_MONSTER_HP_TIER} HP. "
-        f"Punch, Kick (big, but a miss costs you HP), Defend (only the first {FIGHT_DEFEND_HEAL_CAP} heal), "
-        f"Shoot (**{FIGHT_SHOOT_AMMO} rounds** a volley — still no guarantee, and it leaves you exposed), "
-        f"Taunt, or Flee. It hits harder once it's cornered. "
+        f"-# **The fight:** {FIGHT_STYLES[_myth_style(key)]['label']} — {FIGHT_STYLES[_myth_style(key)]['blurb']}. "
+        f"{_myth_monster_hp(biome)} HP. It shows its next move: answer with Attack, Power Attack, Defend or Dodge. "
+        f"With a loaded ranged weapon each attack uses **{FIGHT_SHOOT_AMMO} rounds**. At half HP it is cornered and hits harder. "
         f"Lose and it costs at most **{int(MYTH_DEATH_LOSS_CASH*100)}%** of your cash.",
     ]
     return (f"# {ico} {key}", f"-# {c['blurb']}", "\n".join(lines),
