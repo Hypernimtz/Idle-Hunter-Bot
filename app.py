@@ -1061,8 +1061,8 @@ def hunt_income_per_min(user_id: str) -> float:
                  BIOME_LEVELS[0][0])
     tool  = max([t for t in d.get("owned_tools", []) if t in TOOLS] + [d.get("tool", "Bare Hands")], key=get_tool_tier)
     b     = get_total_boosts(user_id)
-    sell  = b["p_sell"] + b["t_sell"] + b["prestige_b"]
-    luck  = b["p_luck"] + b["t_luck"] + b["prestige_b"] + TOOLS.get(tool, {}).get("boost_luck", 0)
+    sell  = b.get("p_sell", 0) + b.get("t_sell", 0) + b.get("prestige_b", 0)
+    luck  = b.get("p_luck", 0) + b.get("t_luck", 0) + b.get("prestige_b", 0) + TOOLS.get(tool, {}).get("boost_luck", 0)
     cd    = max(1.0, HUNT_COOLDOWN - VEHICLES.get(d.get("vehicle"), {}).get("boost_cd", 0))
     return (biome_catch_value(biome) * TOOLS.get(tool, {}).get("multi_catch", 1) * ACTIVE_HUNT_SELL_MULT
             * (1 + sell / 100) * (1 + 2 * rare_catch_chance(luck)) * 60 / (cd + HUNT_CLICK_SEC))
@@ -6317,6 +6317,10 @@ IDLE_CAPACITY_PER_UPGRADE  = 12
 IDLE_MAX_CAPACITY_UPGRADES = 15     # -> up to 195 slots
 IDLE_MAX_HUNTERS           = 12
 IDLE_BASE_CATCH_RATE       = 4.0    # catches / hour / hunter in a tier-1 biome
+IDLE_HAUL_VALUE_X          = 11     # ◈ (not XP) per camp animal, in ordinary catches: a full haul is worth about 10 minutes of the
+                                    # player's own hunting at every stage, because storage grows along with catches per hunt
+IDLE_STORAGE_COST          = 25_000 # first storage upgrade; each next one costs IDLE_STORAGE_COST_GROWTH times more
+IDLE_STORAGE_COST_GROWTH   = 1.65
 
 def biome_level(biome: str) -> int:
     return next((lvl for k, lvl in BIOME_LEVELS if k == biome), 1)
@@ -6330,7 +6334,7 @@ def idle_capacity(user_id: str) -> int:
     return int((IDLE_BASE_CAPACITY + up * IDLE_CAPACITY_PER_UPGRADE) * ev_idle_cap_mult() * troph_mult)
 
 def idle_capacity_upgrade_cost(current_upgrades: int) -> int:
-    return 25_000 * (2 ** current_upgrades)
+    return int(round(IDLE_STORAGE_COST * IDLE_STORAGE_COST_GROWTH ** current_upgrades, -3))
 
 def best_tool_tier(user_id: str) -> int:
     """The highest tool tier you own (or hold): the camp uses this, so swapping weapons never changes camp output."""
@@ -6480,7 +6484,7 @@ def idle_haul_sell_value(user_id: str) -> int:
     """Approximate ◈ value of the current haul (before rare rolls)."""
     b = get_total_boosts(user_id)
     sell_boost = b["sell"] - b["ammo_sell"]
-    return sum(int(ANIMAL_DATA.get(a, {}).get("value", 0) * (1 + sell_boost / 100))
+    return sum(int(ANIMAL_DATA.get(a, {}).get("value", 0) * (1 + sell_boost / 100)) * IDLE_HAUL_VALUE_X
               for a in data[user_id]["idle"].get("haul", []))
 
 def idle_seconds_until_full(user_id: str) -> float:
@@ -6544,9 +6548,10 @@ def collect_idle_haul(user_id: str) -> dict:
             trophy_heal(user_id, "perfect_catch_hp_restore")   # Chupacabra: Hollow Fang (rate-limited)
         sell_value = int(sell_value * _sell_ev)
         xp_earned  = int(xp_earned * _xp_ev)
-        total_val += sell_value; total_xp += xp_earned
         data[user_id]["inv"].append(animal)
-        record_catch(user_id, animal, "Idle Camp", sell_value)
+        record_catch(user_id, animal, "Idle Camp", sell_value)     # records keep the ordinary catch value
+        sell_value *= IDLE_HAUL_VALUE_X
+        total_val += sell_value; total_xp += xp_earned
         e = per_animal.setdefault(animal, {"count": 0, "rare": 0, "value": 0, "xp": 0})
         e["count"] += 1; e["value"] += sell_value; e["xp"] += xp_earned
         if is_rare:
