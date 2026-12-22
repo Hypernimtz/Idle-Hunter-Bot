@@ -25077,8 +25077,17 @@ def season_level(xp: int) -> int:
     return min(SEASON_PASS["levels"], max(0, int(xp)) // SEASON_PASS["xp_per_level"])
 
 
+def _season_newcomer(user_id: str) -> bool:
+    d = data[user_id]
+    return d.get("level", 1) < 10 and not d.get("prestige", 0)
+
+
 def _season_eligible(user_id: str, t: dict) -> bool:
     need = t.get("need")
+    if t.get("days", 0) > 8 - datetime.now(timezone.utc).isoweekday():      # days left this week, today included
+        return False
+    if need == "grown":
+        return not _season_newcomer(user_id)
     if need == "ammo":
         return tool_needs_ammo(data[user_id].get("tool", "Bare Hands"))
     if need == "camp":
@@ -25093,7 +25102,13 @@ def _season_pick(user_id: str, pool: list, k: int, salt: str) -> list:
     ok = [t for t in pool if _season_eligible(user_id, t)]
     rng = random.Random(_zlib.crc32(f"{user_id}:{salt}".encode()))
     rng.shuffle(ok)
-    return [dict(t, progress=0, done=False) for t in ok[:k]]
+    picks = [dict(t, progress=0, done=False) for t in ok[:k]]
+    if _season_newcomer(user_id):
+        for t in picks:
+            if t.get("new_target"):
+                t["desc"] = t["desc"].replace(f"**{t['target']}**", f"**{t['new_target']}**")
+                t["target"] = t["new_target"]
+    return picks
 
 
 def _week_key() -> str:

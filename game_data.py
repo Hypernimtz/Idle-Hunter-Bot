@@ -5919,12 +5919,15 @@ SEASON_PASS = {
     "levels": 50, "xp_per_level": 250, "per_page": 10,
 }
 # need: "ammo" (your tool uses ammo) · "camp" (you have hunters) · "explore" (Explore Mode is on)
+# need="grown": not given to a newcomer (below level 10, never prestiged), who can't expect to finish it.
+# new_target: what a newcomer is asked for instead, for the same Season XP. days: only given while that many days of the
+# week are left (you can't claim 5 dailies from a Friday).
 SEASON_DAILY_TASKS = [
     dict(id="d_hunts",   stat="hunts_done",             target=20, xp=60, desc="Go on **20** hunts"),
     dict(id="d_catch",   stat="animals_caught",         target=40, xp=60, desc="Catch **40** animals"),
     dict(id="d_sell",    stat="animals_sold_quest",     target=30, xp=50, desc="Sell **30** animals"),
-    dict(id="d_perfect", stat="perfect_catches",        target=2,  xp=70, desc="Land **2** Perfect Catches"),
-    dict(id="d_crates",  stat="crates_opened_quest",    target=3,  xp=60, desc="Open **3** crates"),
+    dict(id="d_perfect", stat="perfect_catches",        target=2,  xp=70, desc="Land **2** Perfect Catches", need="grown"),
+    dict(id="d_crates",  stat="crates_opened_quest",    target=3,  xp=60, desc="Open **3** crates", need="grown"),
     dict(id="d_daily",   stat="dailies_claimed_quest",  target=1,  xp=40, desc="Claim your **/daily** reward"),
     dict(id="d_ammo",    stat="ammo_used_quest",        target=25, xp=40, desc="Use **25** rounds of ammo", need="ammo"),
     dict(id="d_camp",    stat="idle_collections_quest", target=1,  xp=40, desc="Collect your **camp haul**", need="camp"),
@@ -5932,14 +5935,14 @@ SEASON_DAILY_TASKS = [
     dict(id="d_explore", stat="explore_catches",        target=5,  xp=80, desc="Catch **5** animals on the **Explore map**", need="explore"),
 ]
 SEASON_WEEKLY_TASKS = [
-    dict(id="w_hunts",   stat="hunts_done",             target=150, xp=250, desc="Go on **150** hunts"),
-    dict(id="w_catch",   stat="animals_caught",         target=300, xp=250, desc="Catch **300** animals"),
-    dict(id="w_sell",    stat="animals_sold_quest",     target=200, xp=200, desc="Sell **200** animals"),
-    dict(id="w_perfect", stat="perfect_catches",        target=12,  xp=300, desc="Land **12** Perfect Catches"),
-    dict(id="w_crates",  stat="crates_opened_quest",    target=15,  xp=250, desc="Open **15** crates"),
-    dict(id="w_daily",   stat="dailies_claimed_quest",  target=5,   xp=200, desc="Claim your **/daily** reward **5** times"),
-    dict(id="w_quests",  stat="quests_completed_today", target=8,   xp=250, desc="Claim **8** daily quests"),
-    dict(id="w_myth",    stat="rarity_caught",          target=1,   xp=400, desc="Defeat a **Mythical** creature", req={"rarity": "mythic"}),
+    dict(id="w_hunts",   stat="hunts_done",             target=150, xp=250, desc="Go on **150** hunts", new_target=50),
+    dict(id="w_catch",   stat="animals_caught",         target=300, xp=250, desc="Catch **300** animals", new_target=60),
+    dict(id="w_sell",    stat="animals_sold_quest",     target=200, xp=200, desc="Sell **200** animals", new_target=50),
+    dict(id="w_perfect", stat="perfect_catches",        target=12,  xp=300, desc="Land **12** Perfect Catches", need="grown"),
+    dict(id="w_crates",  stat="crates_opened_quest",    target=15,  xp=250, desc="Open **15** crates", need="grown"),
+    dict(id="w_daily",   stat="dailies_claimed_quest",  target=5,   xp=200, desc="Claim your **/daily** reward **5** times", days=5),
+    dict(id="w_quests",  stat="quests_completed_today", target=8,   xp=250, desc="Claim **8** daily quests", days=3),
+    dict(id="w_myth",    stat="rarity_caught",          target=1,   xp=400, desc="Defeat a **Mythical** creature", req={"rarity": "mythic"}, need="grown"),
     dict(id="w_explore", stat="explore_catches",        target=25,  xp=300, desc="Catch **25** animals on the **Explore map**", need="explore"),
 ]
 

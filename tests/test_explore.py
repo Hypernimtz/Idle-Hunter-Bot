@@ -2504,6 +2504,43 @@ def test_season_cards_use_the_bots_own_emoji():
     assert plain != with_icons
 
 
+def test_a_newcomers_season_tasks_are_ones_they_can_finish():
+    blocked = {"d_perfect", "d_crates", "w_crates", "w_perfect", "w_myth"}
+    base = {t["id"]: t for t in gd.SEASON_WEEKLY_TASKS + gd.SEASON_DAILY_TASKS}
+
+    class Day(app.datetime):
+        now_ = None
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.now_
+    real = app.datetime
+    app.datetime = Day
+    try:
+        for day in range(21, 28):                                     # Monday 21 .. Sunday 27 December 2026
+            Day.now_ = real(2026, 12, day, 12, tzinfo=app.timezone.utc)
+            left = 28 - day
+            for level, prestige in ((1, 0), (9, 0), (10, 0), (1, 2)):
+                d = _sx()
+                d["level"], d["prestige"], d["explore_mode"] = level, prestige, False
+                newcomer = level < 10 and not prestige
+                ids = set()
+                for n in range(40):
+                    week = app._season_pick(U, gd.SEASON_WEEKLY_TASKS, 3, f"w{day}{n}")
+                    today = app._season_pick(U, gd.SEASON_DAILY_TASKS, 3, f"d{day}{n}")
+                    assert len(week) == 3 and len(today) == 3
+                    for t in week + today:
+                        ids.add(t["id"])
+                        assert t["xp"] == base[t["id"]]["xp"] and f"**{t['target']}" in t["desc"] or "/daily" in t["desc"] \
+                            or t["id"] == "w_myth" or t["id"] == "d_camp", t
+                        assert t["target"] == (base[t["id"]].get("new_target") if newcomer else None) or \
+                            t["target"] == base[t["id"]]["target"] and not (newcomer and base[t["id"]].get("new_target"))
+                assert bool(ids & blocked) != newcomer, (day, level, prestige, ids)
+                assert ("w_daily" in ids) == (left >= 5) and ("w_quests" in ids) == (left >= 3), (day, ids)
+    finally:
+        app.datetime = real
+
+
 def test_the_first_season_is_the_season_of_the_newborn_with_fifty_free_rewards():
     S = gd.SEASON_PASS
     assert S["id"] == 1 and S["name"] == "Season of the Newborn" and S["emoji"] == "🐣" and S["levels"] == 50 and S["per_page"] == 10
