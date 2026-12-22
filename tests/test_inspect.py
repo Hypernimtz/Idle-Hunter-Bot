@@ -40,6 +40,8 @@ def _reset():
     backend._item_buffer.clear()
     run(backend._pool.execute("DELETE FROM item_log"))
     run(backend._pool.execute("DELETE FROM economy_log"))
+    run(backend._pool.execute("DELETE FROM economy_daily"))
+    run(backend._pool.execute("DELETE FROM economy_user_totals"))
     run(backend._pool.commit())
     if ADMIN not in app.BOT_ADMIN_ID:
         app.BOT_ADMIN_ID.append(ADMIN) if isinstance(app.BOT_ADMIN_ID, list) else app.BOT_ADMIN_ID.add(ADMIN)
@@ -411,6 +413,143 @@ def test_the_daily_item_log_prune_uses_an_index():
         async with backend._pool.execute("EXPLAIN QUERY PLAN DELETE FROM item_log WHERE created_at < datetime('now', '-45 days')") as c:
             return " ".join(str(r[3]) for r in await c.fetchall())
     assert "idx_item_log_created" in run(plan())
+
+
+def _sql(q, *a):
+    async def go():
+        async with backend._pool.execute(q, a) as c:
+            return [tuple(r) for r in await c.fetchall()]
+    return run(go())
+
+
+def _old_economy_rows(n=1200):
+    """Rows from 0 to 200 days old, two currencies, admin sources, a tester (user 7). Returns the ids older than 90 days."""
+    import random
+    r = random.Random(5)
+    rows = [(str(r.randrange(1, 9)), r.choice(["hunt sale", "bet", "admin grant", "daily", "shop"]), r.randrange(-500, 900) or 1,
+             r.choice(["money", "money", "gems"]), f"-{r.randrange(0, 200 * 86400)} seconds") for _ in range(n)]
+    # right at the edge, on both sides, and one source whose every row is old
+    rows += [("1", "edge", 11, "money", "-90 days", ), ("1", "edge", 13, "money", "-89 days"), ("2", "retired", 10 ** 15, "money", "-120 days")]
+    run(backend._pool.executemany("INSERT INTO economy_log (user_id, source, delta, balance_after, currency, created_at) "
+                                  "VALUES (?, ?, ?, 0, ?, datetime('now', ?, '-1 minutes'))", rows))
+    run(backend._pool.commit())
+    return [i for i, in _sql("SELECT id FROM economy_log WHERE created_at < datetime('now', '-90 days') ORDER BY id")]
+
+
+def _figures():
+    return [run(backend.economy_summary(c, top_n=99, exclude_users=x, exclude_admin=a))
+            for c in ("money", "gems") for x in ((), ("7",), ("1", "2")) for a in (True, False)]
+
+
+def _no_backups():
+    d = backend._backup_dir()
+    for f in d.glob("*.db") if d.exists() else ():
+        f.unlink()
+    return d
+
+
+def test_trimming_the_money_log_keeps_every_all_time_figure():
+    _reset()
+    d = _no_backups()
+    tr._mk_user("1", money=12345)
+    old = _old_economy_rows()
+    young = _sql("SELECT * FROM economy_log WHERE created_at >= datetime('now', '-90 days') ORDER BY id")
+    per_day = _sql("SELECT substr(created_at, 1, 10), currency, source, SUM(MAX(delta, 0)), SUM(MAX(-delta, 0)) FROM economy_log "
+                   "WHERE created_at < datetime('now', '-90 days') GROUP BY 1, 2, 3 ORDER BY 1, 2, 3")
+    before, players = _figures(), json.dumps(app.data)
+    assert len(old) > 400 and run(backend.economy_log_trim(batch=50, pause=0)) == len(old)
+    assert _figures() == before, "same totals, same top lists, whoever is left out as a tester"
+    assert _sql("SELECT * FROM economy_log ORDER BY id") == young, "nothing newer than 90 days is touched"
+    assert _sql("SELECT day, currency, source, earned, spent FROM economy_daily ORDER BY 1, 2, 3") == per_day
+    assert json.dumps(app.data) == players
+    backups = list(d.glob("idle_hunter-*.db"))
+    assert len(backups) == 1, "made before the first deletion"
+    import sqlite3
+    con = sqlite3.connect(backups[0])
+    assert con.execute("SELECT COUNT(*) FROM economy_log WHERE id <= ?", (max(old),)).fetchone()[0] >= len(old)
+    con.close()
+    # a second run finds nothing to do and changes nothing
+    totals = _sql("SELECT * FROM economy_user_totals ORDER BY 1, 2, 3")
+    assert run(backend.economy_log_trim(pause=0)) == 0
+    assert _sql("SELECT * FROM economy_user_totals ORDER BY 1, 2, 3") == totals and len(list(d.glob("*.db"))) == 1
+    # more rows grow old later: they are added to the same totals
+    _old_economy_rows(300)
+    before = _figures()
+    assert run(backend.economy_log_trim(batch=7, pause=0)) > 100
+    assert _figures() == before
+
+
+def test_a_crash_while_trimming_neither_loses_nor_counts_twice():
+    _reset()
+    _no_backups()
+    old = _old_economy_rows()
+    before = _figures()
+    real, calls = backend._pool._execute, []
+
+    async def dies(fn, *a, **k):
+        if getattr(fn, "__qualname__", "").startswith("economy_log_trim"):
+            calls.append(1)
+            if len(calls) == 4:
+                raise SystemError("power cut between two batches")
+        return await real(fn, *a, **k)
+    backend._pool._execute = dies
+    try:
+        run(backend.economy_log_trim(batch=50, pause=0))
+        raise AssertionError("should have crashed")
+    except SystemError:
+        pass
+    finally:
+        del backend._pool._execute
+    left = _sql("SELECT COUNT(*) FROM economy_log WHERE created_at < datetime('now', '-90 days')")[0][0]
+    assert left == len(old) - 150 and _figures() == before
+    # a crash INSIDE a batch, after the totals were added but before the delete is through: that batch is undone whole
+    run(backend._pool.execute("CREATE TRIGGER boom BEFORE DELETE ON economy_log WHEN OLD.id % 7 = 0 BEGIN SELECT RAISE(ABORT, 'disk error'); END"))
+    totals = _sql("SELECT * FROM economy_user_totals ORDER BY 1, 2, 3")
+    try:
+        run(backend.economy_log_trim(batch=50, pause=0))
+        raise AssertionError("should have failed")
+    except backend.sqlite3.Error:
+        pass
+    finally:
+        run(backend._pool.execute("DROP TRIGGER boom"))
+        run(backend._pool.commit())
+    assert _sql("SELECT * FROM economy_user_totals ORDER BY 1, 2, 3") == totals and _figures() == before
+    assert run(backend.economy_log_trim(batch=50, pause=0)) == left
+    assert _figures() == before
+
+
+def test_no_backup_means_no_trimming_and_an_empty_log_needs_neither():
+    _reset()
+    d = _no_backups()
+    assert run(backend.economy_log_trim(pause=0)) == 0 and not list(d.glob("*.db")), "empty table: nothing to do"
+    old = _old_economy_rows(200)
+    count = _sql("SELECT COUNT(*) FROM economy_log")
+    real = backend._backup_database
+
+    async def broken(*a):
+        raise OSError("no space left on the SD card")
+    backend._backup_database = broken
+    try:
+        run(app.analytics_prune_task.coro())                  # the daily job reports it and carries on
+    finally:
+        backend._backup_database = real
+    assert _sql("SELECT COUNT(*) FROM economy_log") == count and _sql("SELECT * FROM economy_daily") == []
+    d.mkdir(exist_ok=True)
+    today = f"{app.datetime.now(app.timezone.utc):%Y%m%d}"
+    (d / f"idle_hunter-{today}-000000.db").write_bytes(b"cut off halfway")          # unreadable: does not count as a backup
+    backend.disable_saves()
+    assert run(backend.economy_log_trim(pause=0)) == 0, "not while another instance owns the database"
+    backend.SAVES_DISABLED = False
+    assert run(backend.economy_log_trim(pause=0)) == len(old)
+    assert len(list(d.glob("*.db"))) == 2
+
+
+def test_inspect_log_says_how_long_details_are_kept():
+    _reset()
+    tr._mk_user("1")
+    for days, said in ((None, True), (120, True), (30, False)):
+        app._insp_state[ADMIN] = {"target": "1", "page": 0, "kinds": None, "search": "", "days": days}
+        assert ("kept for 90 days" in json.dumps(run(app.build_inspect_log_components(ADMIN)))) is said, days
 
 
 def _all_tests():

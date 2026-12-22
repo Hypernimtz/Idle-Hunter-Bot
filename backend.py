@@ -58,13 +58,22 @@ async def init_databases():
     await _pool.execute("PRAGMA busy_timeout=5000")
     await init_schema()
 
+def _backup_dir(backup_dir: str | None = None) -> Path:
+    return Path(backup_dir or os.getenv("BACKUP_DIR", "") or (Path(_db_path).resolve().parent / "backups"))
+
+_backup_lock = asyncio.Lock()              # one backup at a time: the names only differ by the second
+
 async def backup_database(backup_dir: str | None = None, keep: int = 7) -> str | None:
+    async with _backup_lock:
+        return await _backup_database(backup_dir, keep)
+
+async def _backup_database(backup_dir: str | None, keep: int) -> str | None:
     """Write a consistent snapshot of the live DB (online backup API — safe while the
     bot is running, unlike copying the file) and prune to the newest ``keep``.
     Returns the new backup's path, or None if there is no open DB."""
     if _pool is None:
         return None
-    dest_dir = Path(backup_dir or os.getenv("BACKUP_DIR", "") or (Path(_db_path).resolve().parent / "backups"))
+    dest_dir = _backup_dir(backup_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / f"idle_hunter-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.db"
     # Copy from a SEPARATE read-only connection, in a worker thread. Both obvious
@@ -152,6 +161,23 @@ async def init_schema():
     await _pool.execute("""
         CREATE INDEX IF NOT EXISTS idx_economy_log_currency_created
         ON economy_log(currency, created_at)
+    """)
+
+    # What is left of economy_log rows older than ECONOMY_LOG_DAYS once economy_log_trim deletes them: permanent
+    # totals per day, and the same amounts per player, because the all-time figures leave out whoever is a tester now.
+    await _pool.execute("""
+        CREATE TABLE IF NOT EXISTS economy_daily (
+            day TEXT NOT NULL, currency TEXT NOT NULL, source TEXT NOT NULL,
+            earned INTEGER NOT NULL, spent INTEGER NOT NULL,
+            PRIMARY KEY (day, currency, source)
+        ) WITHOUT ROWID
+    """)
+    await _pool.execute("""
+        CREATE TABLE IF NOT EXISTS economy_user_totals (
+            currency TEXT NOT NULL, source TEXT NOT NULL, user_id TEXT NOT NULL,
+            earned INTEGER NOT NULL, spent INTEGER NOT NULL, last_at TEXT,
+            PRIMARY KEY (currency, source, user_id)
+        ) WITHOUT ROWID
     """)
 
     # Product analytics — funnel + retention events (Idle Hunter V2). Never
@@ -811,6 +837,7 @@ async def economy_summary(currency: str = "money", top_n: int = 5,
              SUM(CASE WHEN delta > 0 AND created_at >= datetime('now', '-7 days') THEN delta ELSE 0 END),
              MAX(created_at)
            FROM economy_log WHERE {where} GROUP BY source"""
+    old_sql = f"SELECT source, SUM(earned), SUM(spent), MAX(last_at) FROM economy_user_totals WHERE {where} GROUP BY source"
     # On a SEPARATE read-only connection in a worker thread (as backup_database does): on the bot's only
     # connection, every player save would queue behind this scan.
     src_path = Path(_db_path).resolve().as_posix()
@@ -818,14 +845,21 @@ async def economy_summary(currency: str = "money", top_n: int = 5,
     def _read() -> list:
         conn = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True, timeout=30)
         try:
-            return conn.execute(sql, params).fetchall()
+            conn.execute("BEGIN")          # both reads see the same moment, even while old rows are being trimmed
+            by_source = {r[0]: list(r) for r in conn.execute(sql, params)}
+            for source, earned, spent, last_at in conn.execute(old_sql, params):    # already trimmed into totals
+                r = by_source.setdefault(source, [source, 0, 0, 0, 0, 0, None])
+                r[1] += earned
+                r[2] += spent
+                r[6] = max(r[6] or "", last_at or "") or None
+            return list(by_source.values())
         finally:
             conn.close()
 
     rows = await asyncio.to_thread(_read)
 
     def _top(col: int) -> list:
-        return sorted(((r[0], r[col]) for r in rows if r[col] > 0), key=lambda r: -r[1])[:top_n]
+        return sorted(((r[0], r[col]) for r in rows if r[col] > 0), key=lambda r: (-r[1], r[0]))[:top_n]
 
     minted_all, burned_all, minted_24h, burned_24h = (sum(r[c] for r in rows) for c in (1, 2, 3, 4))
     last_event_at = max((r[6] for r in rows if r[6]), default=None)
@@ -839,6 +873,101 @@ async def economy_summary(currency: str = "money", top_n: int = 5,
         "top_earn_7d": list(top_earn_7d),
         "last_event_at": last_event_at,
     }
+
+
+ECONOMY_LOG_DAYS = 90                      # how long single money / gem events are kept
+
+async def _backup_covers_trim(cutoff: str) -> bool:
+    """True once a readable backup from today holds every row the trim is about to delete (made now if need be)."""
+    where = "SELECT COUNT(*) FROM economy_log WHERE created_at < ?"
+
+    def _count(path) -> int:
+        conn = sqlite3.connect(f"file:{Path(path).resolve().as_posix()}?mode=ro", uri=True, timeout=30)
+        try:
+            return conn.execute(where, (cutoff,)).fetchone()[0]
+        except sqlite3.Error:
+            return -1
+        finally:
+            conn.close()
+
+    async with _backup_lock:               # the daily backup may be writing its file right now
+        found = sorted(_backup_dir().glob(f"idle_hunter-{datetime.now(timezone.utc):%Y%m%d}-*.db"))
+    need = await asyncio.to_thread(_count, _db_path)
+    if found and need >= 0 and await asyncio.to_thread(_count, found[-1]) >= need:
+        return True
+    path = await backup_database()
+    return bool(path) and need >= 0 and await asyncio.to_thread(_count, path) >= need
+
+async def economy_log_trim(days: int = ECONOMY_LOG_DAYS, batch: int = 200, pause: float = 0.25) -> int:
+    """Turn economy_log rows older than ``days`` into permanent totals and delete them. Returns rows removed.
+    Each small batch adds its totals and deletes its rows in ONE transaction, so whatever happens in between, a row
+    is counted exactly once: in the log or in the totals. Player balances are not involved."""
+    if _pool is None or SAVES_DISABLED:
+        return 0
+    async with _pool.execute("SELECT datetime('now', ?)", (f"-{int(days)} days",)) as cur:
+        cutoff = (await cur.fetchone())[0]
+    pick = "SELECT id, user_id, currency, source, delta, created_at FROM economy_log WHERE currency = ? AND created_at < ? LIMIT ?"
+
+    def work(conn, currency):
+        rows = conn.execute(pick, (currency, cutoff, batch)).fetchall()
+        if not rows:
+            return 0
+        daily, users = {}, {}
+        for _, uid, cur_, source, delta, at in rows:
+            for totals, key in ((daily, (at[:10], cur_, source)), (users, (cur_, source, uid))):
+                t = totals.setdefault(key, [0, 0, at])
+                t[0 if delta > 0 else 1] += abs(delta)
+                t[2] = max(t[2], at)
+        conn.execute("SAVEPOINT economy_trim")
+        try:
+            # Added up in Python: SQLite would silently turn a sum past 2^63 into an inexact number, this raises.
+            for (day, cur_, source), (earned, spent, _) in daily.items():
+                old = conn.execute("SELECT earned, spent FROM economy_daily WHERE day = ? AND currency = ? AND source = ?",
+                                   (day, cur_, source)).fetchone() or (0, 0)
+                conn.execute("INSERT OR REPLACE INTO economy_daily (day, currency, source, earned, spent) VALUES (?, ?, ?, ?, ?)",
+                             (day, cur_, source, old[0] + earned, old[1] + spent))
+            for (cur_, source, uid), (earned, spent, at) in users.items():
+                old = conn.execute("SELECT earned, spent, last_at FROM economy_user_totals WHERE currency = ? AND source = ? "
+                                   "AND user_id = ?", (cur_, source, uid)).fetchone() or (0, 0, "")
+                conn.execute("INSERT OR REPLACE INTO economy_user_totals (currency, source, user_id, earned, spent, last_at) "
+                             "VALUES (?, ?, ?, ?, ?, ?)",
+                             (cur_, source, uid, old[0] + earned, old[1] + spent, max(old[2] or "", at)))
+            gone = conn.executemany("DELETE FROM economy_log WHERE id = ?", [(r[0],) for r in rows]).rowcount
+            if gone != len(rows):
+                raise RuntimeError(f"trim expected to delete {len(rows)} rows, deleted {gone}")
+            conn.execute("RELEASE economy_trim")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK TO economy_trim")
+                conn.execute("RELEASE economy_trim")
+            except sqlite3.Error:
+                pass                                  # the first error is the one to report
+            raise
+        conn.commit()
+        return len(rows)
+
+    removed, currency, checked = 0, "", False
+    while True:
+        # Walk the currencies through the (currency, created_at) index instead of reading the table.
+        async with _pool.execute("SELECT MIN(currency) FROM economy_log WHERE currency > ?", (currency,)) as cur:
+            currency = (await cur.fetchone())[0]
+        if currency is None:
+            return removed
+        while not SAVES_DISABLED:
+            async with _pool.execute(pick, (currency, cutoff, 1)) as cur:
+                if await cur.fetchone() is None:
+                    break
+            if not checked:
+                # The first deletion on this database needs a backup from today; no backup, no deletion.
+                async with _pool.execute("SELECT 1 FROM economy_user_totals LIMIT 1") as cur:
+                    first = await cur.fetchone() is None
+                if first and not await _backup_covers_trim(cutoff):
+                    raise RuntimeError("no usable backup from today, so no old economy rows were deleted")
+                checked = True
+            removed += await _pool._execute(work, _pool._conn, currency)
+            await asyncio.sleep(pause)     # player saves go first
+        if SAVES_DISABLED:
+            return removed
 
 
 # ─────────────────────────────────────────────

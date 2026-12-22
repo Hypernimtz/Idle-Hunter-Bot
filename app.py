@@ -29447,6 +29447,8 @@ async def build_inspect_log_components(admin_id: str) -> list:
         f"last {st['days']}d" if st["days"] else "") if x) or "no filters"
     lines = "\n".join(_insp_line(r) for r in rows) or "-# No matching log entries."
     body = (f"### 📜 {get_username(uid)} — log\n-# `{uid}` · {total:,} entries · {filt} · page {page + 1}/{pages}\n\n{lines}")
+    if not st["days"] or st["days"] > backend.ECONOMY_LOG_DAYS:
+        body = body[:3700] + f"\n\n-# Money and gem details are kept for {backend.ECONOMY_LOG_DAYS} days (item changes for 45)."
     nav = {"type": 1, "components": [
         {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": f"insp:log:prev:{uid}:{admin_id}", "disabled": page == 0},
         {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"insp:log:noop:{uid}:{admin_id}", "disabled": True},
@@ -32517,7 +32519,7 @@ async def on_app_command_completion(interaction, command):
 
 @tasks.loop(hours=24)
 async def analytics_prune_task():
-    """Keep the analytics table bounded — drop rows older than 120 days."""
+    """Keep the log tables bounded: analytics 120 days, item ledger 45, money log 90 (older = permanent totals)."""
     try:
         removed = await backend.item_log_prune(45)
         if removed:
@@ -32527,6 +32529,12 @@ async def analytics_prune_task():
             print(f"🧹 Pruned {removed} old analytics rows.")
     except Exception as e:
         print("analytics prune error:", e)
+    try:
+        removed = await backend.economy_log_trim()
+        if removed:
+            print(f"🧹 Moved {removed} old money-log rows into the permanent totals.")
+    except Exception as e:
+        print("money log trim skipped, will try again tomorrow:", e)
 
 @analytics_prune_task.error
 async def _apte(error): print("Analytics prune task error:", error)
