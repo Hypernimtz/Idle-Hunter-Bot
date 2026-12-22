@@ -177,6 +177,8 @@ import os, sys, re, io
 from types import SimpleNamespace
 import functools
 import heapq
+import itertools
+import threading
 load_dotenv("token.env")
 
 def ph(e: str) -> str:
@@ -3851,26 +3853,37 @@ async def load_all_data():
 
 _file_write_lock: asyncio.Lock | None = None
 
-def _write_text(path: str, text: str) -> None:
-    # Write to a sibling temp file, then swap it in: a crash mid-write leaves
-    # the old file intact instead of a truncated/empty one.
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+_write_order = itertools.count(1)               # every save gets a number when its content is taken
+_write_done: dict[str, int] = {}                 # path -> number of the newest save that is on disk
+_write_locks: dict[str, threading.Lock] = {}
+
+def _write_text(path: str, text: str, order: int | None = None) -> None:
+    """Durable when it returns. Direct saves and background ones (`_write_json_bg`, on a worker thread) of the same file
+    take turns, and a save older than what is already on disk is skipped instead of undoing it."""
+    order = order or next(_write_order)
+    with _write_locks.setdefault(path, threading.Lock()):
+        if order < _write_done.get(path, 0):
+            return
+        # Write to a sibling temp file, then swap it in: a crash mid-write leaves
+        # the old file intact instead of a truncated/empty one.
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        _write_done[path] = order
 
 def _append_line(path: str, line: str) -> None:
     with open(path, "a", encoding="utf-8") as f:
         f.write(line + "\n")
 
-async def _locked_write(path: str, text: str) -> None:
+async def _locked_write(path: str, text: str, order: int | None = None) -> None:
     global _file_write_lock
     if _file_write_lock is None:
         _file_write_lock = asyncio.Lock()
     async with _file_write_lock:
-        await asyncio.to_thread(_write_text, path, text)
+        await asyncio.to_thread(_write_text, path, text, order)
 
 def _write_json_bg(path: str, obj) -> None:
     """Serialize now (consistent snapshot), write to disk off the event loop.
@@ -3882,7 +3895,7 @@ def _write_json_bg(path: str, obj) -> None:
     except RuntimeError:
         _write_text(path, text)
         return
-    loop.create_task(_locked_write(path, text))
+    loop.create_task(_locked_write(path, text, next(_write_order)))
 
 def _append_line_bg(path: str, line: str) -> None:
     try:
