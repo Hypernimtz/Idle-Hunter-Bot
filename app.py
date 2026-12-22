@@ -17669,16 +17669,69 @@ def build_rps_panel(user_id: str, state: str = "pick", result: dict = None) -> l
 
 HELP_PER_PAGE = 12
 
-def build_help_components(user_id: str, page: int = 0) -> list:
-    cmds  = sorted(bot.tree.get_commands(), key=lambda c: c.name)
-    rows  = []
-    for c in cmds:
-        if isinstance(c, app_commands.Group):
-            for sub in sorted(c.commands, key=lambda s: s.name):
-                rows.append(f"`/{c.name} {sub.name}` — {sub.description or 'No description'}")
-        else:
-            rows.append(f"</{c.name}:{COMMAND_ID.get(c.name,'0')}> — {c.description or 'No description'}")
+# The categories on the first /help page: (name, emoji, commands). A command that isn't registered is simply left out,
+# and everything else is still under "All commands".
+HELP_CATEGORIES = [
+    ("Hunting",          "🏹", ["hunt", "equip", "world", "idle", "guide", "record", "log", "session start"]),
+    ("Money & items",    "💰", ["inventory", "shop", "balance", "craft", "use", "market browse", "market sell", "gift"]),
+    ("Daily & goals",    "🎯", ["daily", "quests daily", "quests weekly", "season view", "events", "vote", "progression", "prestige"]),
+    ("Tribe & friends",  "🤝", ["tribe menu", "tribe create", "expedition", "servergoal", "fight challenge", "leaderboard", "refer"]),
+    ("Games of chance",  "🎲", ["gamble menu", "lottery"]),
+    ("You & support",    "⚙️", ["profile", "settings", "tutorial", "info", "rules", "report", "suggest", "invite"]),
+]
+_STAFF_COMMAND_NAMES = {"bot", "giveaway", "inspect", "updates", "showcmd"}
 
+
+def _help_commands() -> list[tuple[str, str]]:
+    """(full name, description) of every command, the staff ones last."""
+    out = []
+    for c in sorted(bot.tree.get_commands(), key=lambda c: (c.name in _STAFF_COMMAND_NAMES, c.name)):
+        subs = sorted(c.commands, key=lambda s: s.name) if isinstance(c, app_commands.Group) else [None]
+        for s in subs:
+            out.append((f"{c.name} {s.name}" if s else c.name, (s or c).description or "No description"))
+    return out
+
+
+def _help_category_row(user_id: str, chosen: int | None = None) -> dict:
+    return {"type": 1, "components": [{"type": 3, "custom_id": f"help:cat:{user_id}", "min_values": 1, "max_values": 1,
+        "placeholder": "What do you want to know about?",
+        "options": [{"label": name, "value": str(i), "emoji": {"name": e}, "default": i == chosen}
+                    for i, (name, e, _) in enumerate(HELP_CATEGORIES)]}]}
+
+
+def build_help_start_components(user_id: str, cat: int | None = None) -> list:
+    """/help: where to start, plus one category at a time. The full list is one button away."""
+    if cat is not None and 0 <= cat < len(HELP_CATEGORIES):
+        name, icon, names = HELP_CATEGORIES[cat]
+        desc = dict(_help_commands())
+        body = f"### {icon} {name}\n" + "\n".join(f"`/{n}` — {desc[n]}" for n in names if n in desc)
+        first = {"type": 2, "style": 2, "label": "◀ Start here", "custom_id": f"help:start:{user_id}"}
+    else:
+        cat = None
+        body = (f"### {emoji('book')} Start here\n"
+                "Hunt animals, sell them, buy a better tool, repeat. Everything else opens up as you level.")
+        first = None
+    go = [{"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
+          {"type": 2, "style": 1, "label": "Daily Reward", "emoji": emoji_partial("gift"), "custom_id": f"nav:daily:{user_id}"},
+          {"type": 2, "style": 1, "label": "Quests", "emoji": emoji_partial("quests"), "custom_id": f"nav:quests:{user_id}"}]
+    if hunters_path_active(user_id):
+        go.append({"type": 2, "style": 1, "label": "Beginner Track", "emoji": emoji_partial("world_map"),
+                   "custom_id": f"nav:hpath:{user_id}"})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": body},
+        *([] if first else [{"type": 1, "components": go}]),
+        {"type": 14, "divider": True, "spacing": 1},
+        _help_category_row(user_id, cat),
+        {"type": 1, "components": [
+            *([first] if first else []),
+            {"type": 2, "style": 2, "label": "All commands", "custom_id": f"help:all:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]},
+    ]}]
+
+
+def build_help_components(user_id: str, page: int = 0) -> list:
+    """The full command list, a page at a time."""
+    rows = [f"`/{n}` — {d}" for n, d in _help_commands()]
     total_pages = max(1, (len(rows) + HELP_PER_PAGE - 1) // HELP_PER_PAGE)
     page        = max(0, min(page, total_pages - 1))
     page_rows   = rows[page * HELP_PER_PAGE:(page + 1) * HELP_PER_PAGE]
@@ -17701,7 +17754,7 @@ def build_help_components(user_id: str, page: int = 0) -> list:
         {"type": 10, "content": content},
         {"type": 14, "divider": True, "spacing": 1},
         nav_row,
-        _back_row(user_id),
+        {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Start here", "custom_id": f"help:start:{user_id}"}]},
     ]}]
 
 # ─────────────────────────────────────────────
@@ -19257,8 +19310,7 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
     elif panel == "mail":
         await smart_update_v2(interaction, build_mail_components(user_id, "tribe"))
     elif panel == "help":
-        _help_page[user_id] = 0
-        await smart_update_v2(interaction, build_help_components(user_id, 0))
+        await smart_update_v2(interaction, build_help_start_components(user_id))
     elif panel in ("crates", "craft"):
         await smart_update_v2(interaction, build_craft_components(user_id))
     elif panel == "update":
@@ -20281,7 +20333,7 @@ _CROSS_USER_PANELS = {
     "mail":           lambda uid, it: build_mail_components(uid),
     "lb":             lambda uid, it: build_leaderboard_v2_components(uid, it.guild),
     "rules":          lambda uid, it: build_rules_components(uid, 0),
-    "help":           lambda uid, it: build_help_components(uid, 0),
+    "help":           lambda uid, it: build_help_start_components(uid),
     "update":         lambda uid, it: build_update_components(uid),
     "tutorial_guide": lambda uid, it: build_tutorial_guide_components(uid, 0),
     "record_cmd":     lambda uid, it: build_record_standalone_v2_components(uid, uid, 0),
@@ -20587,7 +20639,14 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
-        if parts[1] == "prev":
+        if parts[1] in ("start", "cat"):
+            vals = (interaction.data or {}).get("values") or []
+            cat = int(vals[0]) if parts[1] == "cat" and vals and str(vals[0]).isdigit() else None
+            await smart_update_v2(interaction, build_help_start_components(owner_id, cat))
+            return
+        if parts[1] == "all":
+            _help_page[owner_id] = 0
+        elif parts[1] == "prev":
             _help_page[owner_id] = max(0, _help_page.get(owner_id, 0) - 1)
         elif parts[1] == "next":
             _help_page[owner_id] = _help_page.get(owner_id, 0) + 1
@@ -21595,8 +21654,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 return
 
         if parts[1] == "help":
-            _help_page[owner_id] = 0
-            await smart_update_v2(interaction, build_help_components(owner_id, 0))
+            await smart_update_v2(interaction, build_help_start_components(owner_id))
             return
         return
 
@@ -27633,15 +27691,14 @@ async def info_cmd(interaction: discord.Interaction,
     await check_everything(interaction, user_id)
 
 
-@bot.tree.command(name="help", description="View all available commands")
+@bot.tree.command(name="help", description="Where to start, and every command by topic")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def help_cmd(interaction: discord.Interaction):
     user_id = str(interaction.user.id)
     init_user(user_id)
-    _help_page[user_id] = 0
     await interaction.response.defer()
-    await send_v2_followup(interaction, build_help_components(user_id, 0))
+    await send_v2_followup(interaction, build_help_start_components(user_id))
     await check_everything(interaction, user_id)
 
 @bot.tree.command(name="craft", description="Fuse shards into crystals and buy Hunting Crates")

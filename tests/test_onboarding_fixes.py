@@ -417,6 +417,41 @@ def test_explore_mode_is_offered_once_after_ten_hunts():
         assert app.next_feature_note(U, {}) is None, skip
 
 
+def test_help_opens_on_start_here_and_every_command_is_still_reachable():
+    d = tt._mk_user(U, level=2, money=0)
+    d["hunters_path"] = {"completed": False, "rewarded": []}
+    start = app.build_help_start_components(U)
+    assert "Start here" in _text(start) and len(_text(start)) < 300
+    ids = _ids(start)
+    assert ids[:4] == [f"hunt:again:{U}", f"nav:daily:{U}", f"nav:quests:{U}", f"nav:hpath:{U}"] and f"help:all:{U}" in ids
+    d["hunters_path"] = {"completed": True}
+    assert f"nav:hpath:{U}" not in _ids(app.build_help_start_components(U))
+    everything = [n for n, _ in app._help_commands()]
+    assert len(app.HELP_CATEGORIES) == 6
+    for i, (name, _, cmds) in enumerate(app.HELP_CATEGORIES):
+        txt = _text(app.build_help_start_components(U, i))
+        for c in cmds:
+            assert c in everything, c                                                # no typo, no command that's gone
+            assert f"`/{c}`" in txt and len(txt) < 1200
+    pages = "".join(_text(app.build_help_components(U, p)) for p in range(20))
+    assert all(f"`/{n}`" in pages for n in everything)
+    first = _text(app.build_help_components(U, 0))
+    assert "`/bot" not in first and "`/inspect" not in first                         # staff commands come last
+    seen, real = [], app.smart_update_v2
+
+    async def fake(interaction, comps, *a, **k):
+        seen.append(_text(comps))
+    app.smart_update_v2 = fake
+    try:
+        for cid, vals in ((f"help:cat:{U}", ["3"]), (f"help:all:{U}", []), (f"help:next:{U}", []), (f"help:start:{U}", [])):
+            it = tr.FakeInteraction(U, cid)
+            it.data["values"] = vals
+            run(app._dispatch_component(it))
+    finally:
+        app.smart_update_v2 = real
+    assert "Tribe & friends" in seen[0] and "Page 1/" in seen[1] and "Page 2/" in seen[2] and "Start here" in seen[3]
+
+
 def test_the_menu_shows_a_single_objective_and_the_full_list_is_behind_a_button():
     d = tt._mk_user(U, level=1, money=0)
     d["hunters_path"] = {"completed": False, "rewarded": []}
