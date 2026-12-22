@@ -589,6 +589,7 @@ def test_ammo_is_only_mentioned_for_tools_that_use_it():
     assert "No ammo" in _text(app.build_menu_components(U, "T"))
     app._ammo_shop_page.pop(U, None)
     assert "## Arrows" in _text(app.build_shop_components(U, "ammo"))                # opens on your own tool's ammo
+    app._tool_shop_page[U] = [n for n, _t in app.get_all_tools_sorted()].index("Shortbow") // app.SHOP_PER_PAGE
     assert "needs **Arrows**" in _text(app.build_shop_components(U, "tools"))        # said before you buy
 
 
@@ -620,6 +621,42 @@ def test_the_inventory_shows_sell_all_first_and_every_animal_is_one_press_away()
     assert _md(app.build_inventory_all_components(U, 999)) == _md(app.build_inventory_all_components(U, page))
     d["inv"] = animals[:1]
     assert f"nav:invall:{U}" not in _ids(app.build_inventory_components(U, "T", standalone=True))
+
+
+def test_the_shop_shows_four_tools_or_items_per_page_and_pages_stop_at_both_ends():
+    tt._mk_user(U, level=50, money=10 ** 9)
+    app._item_shop_page.pop(U, None)
+
+    def press(sub):
+        with tr.Harness():
+            run(app._dispatch_component(tr.FakeInteraction(U, f"shop:{sub}:{U}")))
+
+    def names(tab):
+        panel = app.build_shop_components(U, tab)
+        assert len(_md(panel)) < 4000
+        buys = [c["accessory"]["custom_id"].split(":")[2] for c in panel[0]["components"] if c["type"] == 9]
+        assert 0 < len(buys) <= app.SHOP_PER_PAGE
+        return buys
+
+    everything = [*gd.ITEM_GOLD_SHOP, *gd.ITEM_GEM_SHOP]
+    got = names("items")
+    press("item_prev")
+    assert names("items") == got                                                   # already on the first page
+    for _ in range(9):
+        press("item_next")
+    got += names("items")
+    assert got == everything                                                       # nothing is lost, and the last page is the end
+    press("item_prev")
+    assert names("items") == everything[:app.SHOP_PER_PAGE]
+    assert all(len(app._SHOP_ITEM_SHORT[n]) <= 50 for n in everything)
+    app._tool_shop_page[U] = 0
+    tools = []
+    for page in range((len(gd.TOOLS) - 1) // app.SHOP_PER_PAGE + 1):
+        app._tool_shop_page[U] = page
+        tools += names("tools")
+    assert sorted(tools) == sorted(gd.TOOLS)
+    app._onb_focus_tool_page(U)
+    assert app.ONBOARDING_TOOL in names("tools")
 
 
 def _all_tests():

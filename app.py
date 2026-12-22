@@ -6142,6 +6142,18 @@ _profile_record_page:  dict[str, int]  = {}
 _ammo_shop_page:       dict[str, int]  = {}
 _vehicle_shop_page:    dict[str, int]  = {}
 _tool_shop_page:       dict[str, int]  = {}
+_item_shop_page:       dict[str, int]  = {}
+SHOP_PER_PAGE = 4       # tools / items on one shop page (a phone screen's worth)
+# What an item does in under ~50 characters, for the shop list; /info has the full text.
+_SHOP_ITEM_SHORT = {
+    "Smoke Bomb":   "Escape a danger encounter with no HP lost",
+    "Ammo Pouch":   "20 basic ammo for your weapon type",
+    "Camp Rations": "Next 15 camp animals: +25% money and XP",
+    "Gift Box":     "Opens into a small random reward",
+    "Haul Wagon":   "A few extra hours of camp haul right away",
+    "Trail Map":    "Finishes the trip you're on instantly",
+    "Forge Coal":   "Finishes the crystal at the front of your queue",
+}
 _ach_page:             dict[str, int]  = {}
 _badge_page:           dict[str, int]  = {}
 _tribe_sort:           dict[str, str]  = {}
@@ -14233,7 +14245,7 @@ def _onb_focus_tool_page(user_id: str) -> None:
     """Open the shop's Tools tab on the page that holds the first upgrade."""
     names = [n for n, _t in get_all_tools_sorted()]
     if ONBOARDING_TOOL in names:
-        _tool_shop_page[user_id] = names.index(ONBOARDING_TOOL) // 5
+        _tool_shop_page[user_id] = names.index(ONBOARDING_TOOL) // SHOP_PER_PAGE
 
 def _onb_shop_banner(user_id: str) -> str:
     """The tutorial line shown on top of the Shop while the player is on the
@@ -15111,7 +15123,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
         equipped_t = d.get("tool", "Bare Hands")
         all_tools  = get_all_tools_sorted()
         page       = _tool_shop_page.get(user_id, 0)
-        per_page   = 5
+        per_page   = SHOP_PER_PAGE
         total_pages = max(1, (len(all_tools) + per_page - 1) // per_page)
         page       = max(0, min(page, total_pages - 1))
         page_tools = all_tools[page * per_page:(page + 1) * per_page]
@@ -15149,9 +15161,8 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                     acc_emoji = emoji_partial("lock")
             _role_tag = (f" · {tool_role_info(name)['emoji']} {tool_role_info(name)['label']}"
                          if FEATURE_GEAR_ROLES else "")
-            content = (f"### {t['emoji']} {name}\n"
-                       f"Tier {t['tier']}{_role_tag} · {status_line}\n"
-                       f"-# {detail_line}"
+            content = (f"{t['emoji']} **{name}** · {status_line}\n"
+                       f"-# Tier {t['tier']}{_role_tag} · {detail_line}"
                        + (f"\n-# {tool_role_info(name)['blurb']}" if FEATURE_GEAR_ROLES else ""))
             accessory = {"type": 2, "style": acc_style,
                 "label": acc_label,
@@ -15261,27 +15272,16 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
 
     elif tab == "items":
         level = d.get("level", 1)
+        wares = [(n, f"◈ {_shop_price_str(ev_price(item_shop_price(s['price_x'], level)))}") for n, s in ITEM_GOLD_SHOP.items()]
+        wares += [(n, f"{emoji('gem')} {_shop_price_str(ev_price(s['price'], currency='gems'))}") for n, s in ITEM_GEM_SHOP.items()]
+        total_pages = max(1, (len(wares) + SHOP_PER_PAGE - 1) // SHOP_PER_PAGE)
+        page = max(0, min(_item_shop_page.get(user_id, 0), total_pages - 1))
         item_sections = []
-        for name, spec in ITEM_GOLD_SHOP.items():
+        for name, price in wares[page * SHOP_PER_PAGE:(page + 1) * SHOP_PER_PAGE]:
             it = ITEMS[name]
             owned_qty = item_count(user_id, name)
-            _pr = ev_price(item_shop_price(spec["price_x"], level))
-            content = (f"### {it['emoji']} {name}\n"
-                      f"Owned: **{owned_qty}/{ITEM_STACK_CAP}** · ◈ {_shop_price_str(_pr)}\n"
-                      f"-# {it['description']}")
-            item_sections.append({
-                "type": 9,
-                "components": [{"type": 10, "content": content}],
-                "accessory": {"type": 2, "style": 1, "label": "Buy", "disabled": owned_qty >= ITEM_STACK_CAP,
-                    "custom_id": f"shop:item_buy:{name}:{user_id}"},
-            })
-        for name, spec in ITEM_GEM_SHOP.items():
-            it = ITEMS[name]
-            owned_qty = item_count(user_id, name)
-            _pr = ev_price(spec["price"], currency="gems")
-            content = (f"### {it['emoji']} {name}\n"
-                      f"Owned: **{owned_qty}/{ITEM_STACK_CAP}** · {emoji('gem')} {_shop_price_str(_pr)}\n"
-                      f"-# {it['description']}")
+            content = (f"{it['emoji']} **{name}** · {price}\n"
+                       f"-# {_SHOP_ITEM_SHORT.get(name) or _clip(it['description'], 50)} · owned {owned_qty}/{ITEM_STACK_CAP}")
             item_sections.append({
                 "type": 9,
                 "components": [{"type": 10, "content": content}],
@@ -15293,6 +15293,15 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                  tab_dropdown,
                  {"type": 14, "divider": True, "spacing": 1},
                  *item_sections,
+                 {"type": 14, "divider": True, "spacing": 1},
+                 {"type": 1, "components": [
+                     {"type": 2, "style": 2, "label": "◀ Prev",
+                      "custom_id": f"shop:item_prev:{user_id}", "disabled": page == 0},
+                     {"type": 2, "style": 2, "label": f"Page {page + 1}/{total_pages}",
+                      "custom_id": f"shop:tool_noop:{user_id}", "disabled": True},
+                     {"type": 2, "style": 2, "label": "Next ▶",
+                      "custom_id": f"shop:item_next:{user_id}", "disabled": page >= total_pages - 1},
+                 ]},
                  _back_row(user_id)]
 
     else:  # vehicles
@@ -22210,6 +22219,13 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             if not ok:
                 await send_ephemeral_v2(interaction, err, 0xE74C3C)
                 return
+            await smart_update_v2(interaction, build_shop_components(owner_id, "items"))
+            return
+
+        if parts[1] in ("item_prev", "item_next"):
+            last = (len(ITEM_GOLD_SHOP) + len(ITEM_GEM_SHOP) - 1) // SHOP_PER_PAGE
+            step = 1 if parts[1] == "item_next" else -1
+            _item_shop_page[owner_id] = max(0, min(_item_shop_page.get(owner_id, 0) + step, last))
             await smart_update_v2(interaction, build_shop_components(owner_id, "items"))
             return
 
