@@ -49,7 +49,7 @@ from game_data import (
     MYTHIC_CREATURES, MYTH_DROPS, creature_emoji,
     TROPHY_EFFECTS, TROPHY_SLOT_THRESHOLDS, trophy_emoji,
     TROPHY_MAX_ACTIVE_HOURS, trophy_duration_hours,
-    MARKET_TAX, MARKET_MAX_LISTINGS, MARKET_LISTING_HOURS, MARKET_MAX_PRICE,
+    MARKET_TAX, MARKET_MAX_LISTINGS, MARKET_LISTING_HOURS, MARKET_PRICE_CAP_X, crate_average_money,
     MARKET_MIN_LEVEL, MARKET_MIN_AGE_DAYS,
     # Tools
     TOOLS, get_tool_tier, can_hunt_biome, get_all_tools_sorted,
@@ -26408,10 +26408,29 @@ def _market_icon(item: str, kind: str) -> str:
         return ITEMS.get(item, {}).get("emoji", "")
     return trophy_emoji(item)
 
+def market_price_cap(lst: dict) -> int:
+    """The highest price each for a listing, so the market can't be used to hand a fortune to another account:
+    MARKET_PRICE_CAP_X × what one is worth. A crate is worth its average money at the level it was earned (the lowest in
+    the listing, which sells first), a trophy what its creature is worth, an item the dearest thing in the gold shop at
+    the seller's level (none of the tradable items has a ◈ price of its own)."""
+    if lst["kind"] == "crate":
+        worth = crate_average_money(lst["item"], (listing_levels(lst) or [1])[0])
+    elif lst["kind"] == "trophy":
+        worth = MYTHIC_CREATURES[TROPHY_EFFECTS[lst["item"]]["creature"]]["value"]
+    else:
+        worth = item_shop_price(max(i["price_x"] for i in ITEM_GOLD_SHOP.values()), data[lst["seller"]].get("level", 1))
+    return MARKET_PRICE_CAP_X * max(1, worth)
+
+
+def _market_overpriced(lst: dict) -> bool:
+    return lst["seller"] in data and lst["price"] > market_price_cap(lst)
+
+
 def _market_live(kind: str = "all") -> list[dict]:
     now = time.time()
     return sorted((l for l in _market.values()
-                   if l["expires_ts"] > now and not l.get("pending") and kind in ("all", l["kind"])),
+                   if l["expires_ts"] > now and not l.get("pending") and kind in ("all", l["kind"])
+                   and not _market_overpriced(l)),
                   key=lambda l: (l["price"], l["created_ts"]))
 
 def _market_account_block(user_id: str, selling: bool) -> str | None:
@@ -26449,8 +26468,8 @@ async def market_create_listing(user_id: str, item: str, qty: int, price: int) -
         return False, block
     if qty <= 0:
         return False, "Quantity must be at least 1."
-    if not 1 <= price <= MARKET_MAX_PRICE:
-        return False, f"Price must be between ◈ 1 and ◈ {MARKET_MAX_PRICE:,} each."
+    if price < 1:
+        return False, "Price must be at least ◈ 1 each."
     listing = None
     async with user_transaction(user_id):
         if sum(1 for l in _market.values() if l["seller"] == user_id) >= MARKET_MAX_LISTINGS:
@@ -26459,16 +26478,22 @@ async def market_create_listing(user_id: str, item: str, qty: int, price: int) -
         have = int(inv.get(name, 0))
         if have < qty:
             return False, f"You only have **{have}× {name}**."
+        had    = dict((data[user_id].get("crate_lv") or {}).get(name, {}))
         levels = take_crate_levels(user_id, name, qty) if kind == "crate" else []     # these exact crates are for sale
-        inv[name] = have - qty
-        if kind == "crate" and inv[name] <= 0:
-            del inv[name]                  # trophies keep their key: it marks them "collected"
         now = time.time()
         listing = {"id": secrets.token_hex(5), "seller": user_id, "kind": kind, "item": name,
                    "qty": int(qty), "price": int(price), "created_ts": now,
                    "expires_ts": now + MARKET_LISTING_HOURS * 3600,
                    **({"lv": {str(lv): n for lv, n in Counter(levels).items()}} if kind == "crate" else {}),
                    "pending": True}      # not buyable / cancellable / shown until it is saved (below)
+        if price > (cap := market_price_cap(listing)):
+            if kind == "crate":
+                data[user_id]["crate_lv"][name] = had
+            why = f" ({listing_level_text(listing)})" if kind == "crate" else ""
+            return False, f"The highest price for **{name}**{why} is **◈ {cap:,}** each."
+        inv[name] = have - qty
+        if kind == "crate" and inv[name] <= 0:
+            del inv[name]                  # trophies keep their key: it marks them "collected"
         _market[listing["id"]] = listing
     # Written only after the seller's inventory change is flushed: a crash in
     # between loses the escrowed items instead of duplicating them. While the save is
@@ -26508,6 +26533,9 @@ async def market_buy(buyer_id: str, listing_id: str, qty: int | None) -> tuple[b
         lst = _market.get(listing_id)
         if not lst or lst["expires_ts"] <= time.time() or lst.get("pending"):
             return False, "That listing is gone — someone beat you to it, or it expired."
+        if _market_overpriced(lst):         # listed before there was a highest price
+            return False, (f"That listing asks more than the highest price for **{lst['item']}** "
+                           f"(**◈ {market_price_cap(lst):,}** each), so it can't be bought.")
         n     = lst["qty"] if qty is None else max(1, min(int(qty), lst["qty"]))
         if lst["kind"] == "item":
             room = ITEM_STACK_CAP - int(data[buyer_id].get("items", {}).get(lst["item"], 0))
@@ -26659,6 +26687,8 @@ def build_market_buy_components(user_id: str, listing_id: str) -> list:
     l = _market.get(listing_id)
     if not l or l["expires_ts"] <= time.time():
         return build_market_components(user_id, f"{emoji('cross_mark')} That listing is gone.")
+    if _market_overpriced(l):
+        return build_market_components(user_id, f"{emoji('cross_mark')} That listing asks more than the highest price, so it can't be bought.")
     icon = _market_icon(l["item"], l["kind"])
     body = (f"### {icon} {l['item']}\n"
             f"**◈ {l['price']:,}** each · **{l['qty']}** available · sold by `{get_username(l['seller'])}`\n")
@@ -26700,7 +26730,9 @@ def build_market_mine_components(user_id: str, note: str = "") -> list:
         comps.append({"type": 9, "components": [{"type": 10, "content":
             f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']} — ◈ {l['price']:,} each\n"
             f"-# returns <t:{int(l['expires_ts'])}:R> if unsold"
-            + (f" · {listing_level_text(l)}" if l["kind"] == "crate" else "")}],
+            + (f" · {listing_level_text(l)}" if l["kind"] == "crate" else "")
+            + (f"\n{emoji('warning')} Above the highest price (◈ {market_price_cap(l):,} each), so nobody can buy it. "
+               f"Cancel it and list it again." if _market_overpriced(l) else "")}],
             "accessory": {"type": 2, "style": 4, "label": "Cancel",
                           "custom_id": f"market:cancel:{l['id']}:{user_id}"}})
     comps.append({"type": 1, "components": [
