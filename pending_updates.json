@@ -315,8 +315,8 @@
     "message": "When you claim a **Daily Theme** reward (Friday's call, Saturday's claim or Sunday's free heal), the result now comes as a private message only you can see."
   },
   {
-    "key": "2026-12-21-explore-sell-all",
-    "title": "Sell All on the Explore map",
-    "message": "Explore Mode now has a **Sell All** button, so you can sell your bag without leaving the map."
+    "key": "2026-12-21-explore-numbers",
+    "title": "Your numbers on the Explore map",
+    "message": "The Explore map now shows your **level**, **money**, what your **bag** would sell for and how much **ammo** you have left."
   }
 ]

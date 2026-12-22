@@ -10765,6 +10765,22 @@ def _ex_blocked_dirs(st: dict) -> set:
     return out
 
 
+def _ex_wallet_line(user_id: str, tool: str) -> str:
+    """Level, money, what the bag would sell for, and shots left (only for tools that use ammo)."""
+    d = data[user_id]
+    n = len(d.get("inv", []))
+    parts = [f"{emoji('levels')} Level **{d.get('level', 1):,}**",
+             f"{emoji('coin_sample')} **{ui_money(d.get('money', 0))}**",
+             f"{emoji('inventory')} Bag **{ui_money(inv_sell_value(user_id))}** ({n:,})"]
+    if tool_needs_ammo(tool):
+        name = get_equipped_ammo(user_id)
+        if name and ammo_compatible_with_tool(name, tool):
+            parts.append(f"🔸 **{get_ammo_count(user_id, name):,}** {name}")
+        else:
+            parts.append("🔸 **0** ammo")
+    return "  ·  ".join(parts)
+
+
 def build_explore_components(user_id: str, image: bool = True) -> list:
     st = _ex_state(user_id)
     d = data[user_id]
@@ -10835,7 +10851,8 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
         status.append(f"-# {goal}")
     if status:
         blocks += [{"type": 10, "content": "\n".join(status)}]
-    blocks += [{"type": 14, "divider": True, "spacing": 2}, {"type": 10, "content": f"-# {foot}"}]
+    blocks += [{"type": 14, "divider": True, "spacing": 2},
+               {"type": 10, "content": f"{_ex_wallet_line(user_id, tool)}\n-# {foot}"}]
 
     def _b(label, sub, style=2, emj=None, disabled=False):
         b = {"type": 2, "style": style, "label": label, "disabled": disabled, "custom_id": f"explore:{sub}:{user_id}"}
@@ -10867,9 +10884,7 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
         {"type": 1, "components": [_b("Fire", "fire", 4, "target", disabled=tgt is None or over or bool(ammo_why)),
                                    _b("Target", "target", disabled=len(in_reach) < 2 or over),
                                    _b("Wait", "wait", disabled=over),
-                                   _b("ℹ Info", "info"),
-                                   _b(f"Sell All ({len(d.get('inv', []))})", "sell", 3, "money_bag",
-                                      disabled=not d.get("inv"))]},
+                                   _b("ℹ Info", "info")]},
         {"type": 1, "components": last_row[:5]},
         *realm_row,
     ]}]
@@ -20971,15 +20986,6 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 out = {"kind": "ammo" if ok_ else "none"}
             elif sub == "new":
                 out = explore_new(owner_id)
-            elif sub == "sell":                                # sell the bag without leaving the map
-                sold = sell_all_inv(owner_id)
-                n = sold.get("count", 0)
-                _ex_state(owner_id)["msg"] = (
-                    f"{emoji('money_bag')} Sold **{n:,}** animal{'s' if n != 1 else ''} for **{ui_money(sold['total'])}**."
-                    if n else "Your bag is empty — nothing to sell.")
-                if n:
-                    analytics(owner_id, "sell", count=n, total=sold["total"])
-                out = {"kind": "sold" if n else "none"}
             elif sub in _EX_DIRS or sub == "wait":
                 out = explore_move(owner_id, sub)
             else:
