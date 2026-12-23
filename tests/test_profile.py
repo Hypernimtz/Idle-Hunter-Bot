@@ -352,7 +352,7 @@ def test_a_full_gift_mailbox_is_paged_and_only_shown_gifts_are_marked_read():
     d["gift_mails"] = [{"sender_name": "S" * 32, "amt_str": "◈ 1,000,000,000,000", "message": f"gift{i} " + "m" * 190, "ts": i, "read": False}
                        for i in range(20)]
     blob = _fits(app.build_mail_components("1", "gifts"))
-    assert "Delete All" in blob and "gift4 " in blob and "gift5 " not in blob
+    assert "Delete all" in blob and "gift4 " in blob and "gift5 " not in blob
     assert [g["read"] for g in d["gift_mails"]] == [True] * 5 + [False] * 15
     with tr.Harness() as h:
         run(app._dispatch_component(tr.FakeInteraction("1", "mail:gifts_page:3:1")))

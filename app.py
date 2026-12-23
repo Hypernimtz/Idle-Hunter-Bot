@@ -16291,6 +16291,7 @@ _HOWTO = {
     "daily": ("Daily reward", "daily", lambda uid: _howto_daily(uid)),
     "vote": ("Voting", "vote", lambda uid: _howto_vote(uid)),
     "prestige": ("Prestige", "prestige", lambda uid: _howto_prestige(uid)),
+    "lottery": ("Lottery", "lottery", lambda uid: _howto_lottery(uid)),
 }
 
 
@@ -16827,68 +16828,75 @@ def build_prestige_done_components(user_id: str, new_prestige: int) -> list:
                                    _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
     ]}]
 
+LOTTERY_QUICK = (1, 10)          # the quick-buy buttons; any other amount goes through the form
+
+
 def build_lottery_components(user_id: str) -> list:
-    ld = lottery_data
-    tickets = ld.get("tickets", {})
-    my_tickets = tickets.get(user_id, 0)
-    next_ts = ld.get("next_ts", 0)
-    last_w = ld.get("last_winner")
-    
-    # Calculate ticket change from previous lottery
-    last_total = ld.get("last_total_tickets", 0)
-    current_total = sum(tickets.values())
-    if last_total == 0:
-        keyword = "no previous data of"
-    elif current_total > last_total:
-        increase = ((current_total - last_total) / last_total) * 100
-        if increase <= 30:
-            keyword = "more"
-        elif increase <= 60:
-            keyword = "some more"
-        elif increase <= 90:
-            keyword = "a lot more"
-        else:
-            keyword = "a GIGANTIC more (buyers says help) of"
-    elif current_total < last_total:
-        decrease = ((last_total - current_total) / last_total) * 100
-        if decrease <= 30:
-            keyword = "a bit fewer"
-        elif decrease <= 60:
-            keyword = "fewer to some degree"
-        elif decrease <= 90:
-            keyword = "a lot fewer"
-        else:
-            keyword = f"a GIGANTIC fewer (economy says help) of"
+    """/lottery: the prize, your tickets and chance, when the draw is, and buying tickets."""
+    tickets = lottery_data.get("tickets", {})
+    mine, total = tickets.get(user_id, 0), sum(tickets.values())
+    players = sum(1 for n in tickets.values() if n > 0)
+    prize, last = round(lottery_data.get("pool", 0) * 0.8), lottery_data.get("last_winner")
+    money = data[user_id].get("money", 0)
+    lines = [f"### {emoji('lottery_ticket')} Lottery",
+             f"**Prize now: ◈ {prize:,}**" if prize else "**No tickets sold yet today.** Every ticket makes the prize bigger.",
+             f"You have **{mine:,}** ticket{'s' if mine != 1 else ''}" + (f" ({100 * mine / total:.1f}% chance to win)" if mine else ""),
+             f"Draw <t:{int(lottery_data.get('next_ts', 0))}:R>"]
+    if players < LOTTERY_MIN_PLAYERS:
+        lines.append(f"-# {players} of {LOTTERY_MIN_PLAYERS} players needed. With fewer, everyone gets their money back.")
+    if last:
+        lines.append(f"-# Last winner: **{_clip(str(last['username']), 40)}** won ◈ {last['won']:,}")
+    if money >= LOTTERY_TICKET_COST:
+        lines.append(f"A ticket costs **◈ {LOTTERY_TICKET_COST:,}**.")
+        btns = [_mbtn("Buy tickets", f"lottery:buy:{user_id}", "lottery_ticket", 3)] + [
+            _mbtn(f"Buy {n}", f"lottery:q:{n}:{mine}:{user_id}", disabled=money < n * LOTTERY_TICKET_COST) for n in LOTTERY_QUICK]
     else:
-        keyword = "the same number of"
-    
-    last_line = (f"Last win: **◈ {last_w['won']:,}** by `{last_w['username']}`"
-                  if last_w else "Last win: *None yet*")
-    
-    # Store for next comparison
-    ld["last_total_tickets"] = current_total
-    save_lottery(ld)
-    
-    content = (
-        f"### {emoji('lottery_ticket')} Lottery\n{last_line}\n\n"
-        f"Your tickets: **{my_tickets}**\n\n"
-        f"Tickets cost: **◈ {LOTTERY_TICKET_COST:,}** each\n\n"
-        f"There are currently {keyword} tickets compared to the previous lottery.\n\n"
-        f"-# More tickets = better chance\n"
-        f"-# Needs at least **{LOTTERY_MIN_PLAYERS}** players ({len({u for u, n in tickets.items() if n > 0})} so far) — otherwise everyone is refunded.\n\n"
-        f"-# Next lottery <t:{next_ts}:R>\n"
-        f"-# Join the server in /invite to know more information about the winners!"
-    )
+        lines.append(f"A ticket costs **◈ {LOTTERY_TICKET_COST:,}** and you have ◈ {money:,}. Hunt and sell first.")
+        btns = [_mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3)]
     return [{"type": 17, "accent_color": 0xF1C40F, "spoiler": False, "components": [
-        {"type": 10, "content": content},
+        {"type": 10, "content": "\n".join(lines)},
         {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Buy Tickets", "emoji": emoji_partial("lottery_ticket"),
-             "custom_id": f"lottery:buy:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back",
-             "custom_id": f"nav:menu:{user_id}"},
-        ]},
+        {"type": 1, "components": btns},
+        {"type": 1, "components": [_how_btn("lottery", user_id), _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
     ]}]
+
+
+def _howto_lottery(uid: str) -> str:
+    return (f"- A ticket costs **◈ {LOTTERY_TICKET_COST:,}**. Buy as many as you like.\n"
+            "- Every day at midnight UTC one ticket is drawn. Its owner wins the prize.\n"
+            "- The prize is 80% of the money paid for tickets. The rest leaves the game.\n"
+            "- More tickets means a better chance, never a sure win.\n"
+            f"- A draw needs **{LOTTERY_MIN_PLAYERS}** different players. With fewer, everyone gets all their money back.\n"
+            "- Winners are posted in our server. Join it with `/invite`.")
+
+
+async def lottery_purchase(user_id: str, qty: int, have: int | None = None) -> str | None:
+    """Buy ``qty`` tickets. Returns None when it worked, else why not. ``have`` = the tickets a quick button was drawn with:
+    a second click on the same button finds another number and buys nothing."""
+    total_cost = qty * LOTTERY_TICKET_COST
+    broke = f"{emoji('cross_mark')} You need **◈ {total_cost:,}** for {qty:,} ticket{'s' if qty != 1 else ''}."
+    if data[user_id]["money"] < total_cost:
+        return broke
+    paid, stale, ld = False, False, lottery_data
+    try:
+        async with user_transaction(user_id):
+            stale = have is not None and ld["tickets"].get(user_id, 0) != have
+            if not stale and data[user_id]["money"] >= total_cost:          # re-check under lock
+                paid = spend_money(user_id, total_cost, "lottery tickets")
+                if paid:
+                    ld["tickets"][user_id] = ld["tickets"].get(user_id, 0) + qty
+                    ld["pool"] = ld.get("pool", 0) + total_cost
+                    # Durable BEFORE the money flush: a crash can give a free ticket, never take coins for nothing.
+                    _write_text("lottery.json", json.dumps(ld, indent=4, default=str))
+    except Exception:
+        if paid:                                                   # the purchase didn't stick: undo the tickets
+            ld["tickets"][user_id] = max(0, ld["tickets"].get(user_id, 0) - qty)
+            if ld["tickets"][user_id] <= 0:
+                ld["tickets"].pop(user_id, None)
+            ld["pool"] = max(0, ld.get("pool", 0) - total_cost)
+            save_lottery(ld)
+        raise
+    return None if paid or stale else broke
 
 # ─────────────────────────────────────────────
 # CRATE PANEL
@@ -18208,148 +18216,60 @@ def build_help_components(user_id: str, page: int = 0) -> list:
 
 _GIFTS_PER_PAGE = 5      # the inbox keeps 20 gifts and a message holds 40 components
 
-def build_mail_components(user_id: str, tab: str = "tribe", mark_read: bool = True, page: int = 0) -> list:
-    d = data[user_id]
-    tribe_unread = bool(d.get("tribe_inv") and not d.get("tribe_inv_read", False))
-    gifts_unread = any(not g.get("read", False) for g in d.get("gift_mails", []))
-    dev_unread   = bool(DEV_MAIL and d.get("mail_dev_content_read", "") != DEV_MAIL)
-    tab_options  = [
-        {"label": f"{'🔴 ' if tribe_unread else ''}Tribe Invites", "emoji": emoji_partial("tribe"), "value": "tribe",  "default": tab == "tribe"},
-        {"label": f"{'🔴 ' if gifts_unread else ''}Gifts", "emoji": emoji_partial("gift"),          "value": "gifts",  "default": tab == "gifts"},
-        {"label": f"{'🔴 ' if dev_unread   else ''}Dev Mail", "emoji": emoji_partial("announcement"),       "value": "dev",    "default": tab == "dev"},
-    ]
-    tab_dd = {"type": 1, "components": [{"type": 3,
-        "custom_id": f"mail:tab_dd:{user_id}",
-        "placeholder": "📬 Select mailbox...", "min_values": 1, "max_values": 1,
-        "flows": {}, "options": tab_options,
-    }]}
-    back_btn = {"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}
-    ]}
-
-    if tab == "tribe":
-        tribe_inv = d.get("tribe_inv")
-        if tribe_inv and tribe_inv in tribe_data:
-            td    = tribe_data[tribe_inv]
-            total = 1 + len(td["roles"]["officer"]) + len(td["roles"]["members"])
-            unread_tag = "" if d.get("tribe_inv_read", False) else f" {emoji('new_notif')}"
-            content = (
-                f"### {emoji('tribe')} Tribe Invites{unread_tag}\n\n"
-                f"Pending invite to **{tribe_inv}**!\n\n"
-                f"-# {TRIBE_EMOJIS['members']} {total}/{td['max_members']} members\n"
-                f"-# {TRIBE_EMOJIS['luck_boost']} {td['luck_boost']}% · "
-                f"{TRIBE_EMOJIS['sell_boost']} {td['sell_price_boost']}% · "
-                f"{TRIBE_EMOJIS['xp_boost']} {td['xp_boost']}%"
-            )
-            d["tribe_inv_read"] = True
-            action_btns = {"type": 1, "components": [
-                {"type": 2, "style": 3, "label": "Accept", "emoji": emoji_partial('check_mark'),
-                 "custom_id": f"mail:tribe:accept:{user_id}"},
-                {"type": 2, "style": 4, "label": "Decline", "emoji": emoji_partial('cross_mark'),
-                 "custom_id": f"mail:tribe:decline:{user_id}"},
-            ]}
-            return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-                {"type": 10, "content": content},
-                {"type": 14, "divider": True, "spacing": 1},
-                tab_dd,
-                {"type": 14, "divider": True, "spacing": 1},
-                action_btns, back_btn,
-            ]}]
-        else:
-            return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-                {"type": 10, "content": f"### {emoji('tribe')} Tribe Invites\n\n-# No pending tribe invites."},
-                {"type": 14, "divider": True, "spacing": 1},
-                tab_dd,
-                {"type": 14, "divider": True, "spacing": 1},
-                back_btn,
-            ]}]
-
-    elif tab == "gifts":
-        gifts = d.get("gift_mails", [])
-        if not gifts:
-            return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-                {"type": 10, "content": f"### {emoji('gift')} Gift Mail\n\n-# No gift mail."},
-                {"type": 14, "divider": True, "spacing": 1},
-                tab_dd,
-                {"type": 14, "divider": True, "spacing": 1},
-                back_btn,
-            ]}]
-        mail_sections = []
-        pages = (len(gifts) + _GIFTS_PER_PAGE - 1) // _GIFTS_PER_PAGE
-        page  = max(0, min(page, pages - 1))
-        first = page * _GIFTS_PER_PAGE
-        for i, g in enumerate(gifts[first:first + _GIFTS_PER_PAGE], first):
-            read       = g.get("read", False)
-            sender     = g.get("sender_name", "Unknown")
-            amt_str    = g.get("amt_str", "")
-            msg        = g.get("message", "")
-            ts         = g.get("ts", 0)
-            unread_dot = "" if read else f" {emoji('new_notif')}"
-            content    = (
-                f"**Gift from {sender}{unread_dot}**\n"
-                f"-# {amt_str} · <t:{ts}:R>\n"
-                f"-# _{_clip(msg, 500)}_"
-            )
-            mail_sections.append({
-                "type": 9,
-                "components": [{"type": 10, "content": content}],
-                "accessory": {"type": 2, "style": 2 if read else 3,
-                    "label": "Mark Unread" if read else "Mark Read",
-                    "custom_id": f"mail:gift_toggle:{i}:{user_id}"},
-            })
-            if mark_read and not read:
+def build_mail_components(user_id: str, tab: str = "", mark_read: bool = True, page: int = 0) -> list:
+    """/mail: one inbox. A tribe invite first (the only thing to answer), then news from the developers, then your gifts.
+    Whatever is on screen is marked as read. ``tab`` is only what buttons on old messages still send."""
+    d, blocks, new = data[user_id], [], f"{emoji('new_notif')} "
+    gifts = d.get("gift_mails", [])
+    unread = sum(1 for g in gifts if not g.get("read", False))
+    tribe = d.get("tribe_inv") if d.get("tribe_inv") in tribe_data else None
+    dev_new = bool(DEV_MAIL) and d.get("mail_dev_content_read", "") != DEV_MAIL
+    unread += int(dev_new) + int(bool(tribe) and not d.get("tribe_inv_read", False))
+    if tribe:
+        td = tribe_data[tribe]
+        mine = d.get("tribe")
+        blocks.append([
+            {"type": 10, "content": f"{TRIBE_EMOJIS['tribe']} **{tribe}** wants you in their tribe\n"
+             f"{TRIBE_EMOJIS['members']} {len(tribe_roster(tribe))}/{td['max_members']} members · +{td['luck_boost']}% luck · "
+             f"+{td['sell_price_boost']}% sell · +{td['xp_boost']}% XP"
+             + (f"\n-# Leave **{mine}** first if you want to join." if mine else "")},
+            {"type": 1, "components": ([] if mine else [_mbtn("Join tribe", f"mail:tribe:accept:{user_id}", "check_mark", 3)])
+             + [_mbtn("Decline", f"mail:tribe:decline:{user_id}")]}])
+    if DEV_MAIL:
+        blocks.append([{"type": 10, "content": f"{new if dev_new else ''}{emoji('announcement')} **From the developers**\n{_clip(DEV_MAIL, 3900)}"}])
+        dev_text = blocks[-1][0]
+    pages = max(1, -(-len(gifts) // _GIFTS_PER_PAGE))
+    page = max(0, min(page, pages - 1))
+    if gifts:
+        rows = []
+        for g in gifts[page * _GIFTS_PER_PAGE:(page + 1) * _GIFTS_PER_PAGE]:
+            msg = " ".join(str(g.get("message") or "").split())
+            rows.append(f"{'' if g.get('read', False) else new}**{g.get('sender_name', 'Someone')}** sent you **{g.get('amt_str', 'a gift')}** "
+                        f"<t:{int(g.get('ts', 0))}:R>" + (f"\n-# {_clip(msg, 200)}" if msg else ""))
+            if mark_read and not g.get("read", False):
                 g["read"] = True
                 mark_user_dirty(user_id)
-        pager = [{"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "◀ Prev", "disabled": page == 0,
-             "custom_id": f"mail:gifts_page:{page - 1}:{user_id}"},
-            {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "disabled": True,
-             "custom_id": f"mail:noop:{user_id}"},
-            {"type": 2, "style": 2, "label": "Next ▶", "disabled": page >= pages - 1,
-             "custom_id": f"mail:gifts_page:{page + 1}:{user_id}"},
-        ]}] if pages > 1 else []
-        delete_btn = {"type": 1, "components": [
-            {"type": 2, "style": 4, "label": "Delete All", "emoji": emoji_partial("trash"),
-             "custom_id": f"mail:gifts:clear:{user_id}"},
-        ]}
-        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content": f"### {emoji('gift')} Gift Mail" + (f" ({len(gifts)})" if pages > 1 else "")},
-            {"type": 14, "divider": True, "spacing": 1},
-            tab_dd,
-            {"type": 14, "divider": True, "spacing": 1},
-            *mail_sections,
-            {"type": 14, "divider": True, "spacing": 1},
-            *pager, delete_btn, back_btn,
-        ]}]
-
-    else:  # dev
-        is_read = d.get("mail_dev_content_read", "") == DEV_MAIL
-        if not DEV_MAIL:
-            return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-                {"type": 10, "content": f"### {emoji('announcement')} Dev Mail\n\n-# No messages from the dev team."},
-                {"type": 14, "divider": True, "spacing": 1},
-                tab_dd,
-                {"type": 14, "divider": True, "spacing": 1},
-                back_btn,
-            ]}]
-        unread_tag  = "" if is_read else f" {emoji('new_notif')}"
-        dev_section = {
-            "type": 9,
-            "components": [{"type": 10, "content": f"### {emoji('announcement')} Dev Mail{unread_tag}\n\n{DEV_MAIL}"}],
-            "accessory": {"type": 2, "style": 3 if not is_read else 2,
-                "label": "Mark as Read" if not is_read else "Read",
-                "emoji": emoji_partial('check_mark') if not is_read else {},
-                "custom_id": f"mail:dev:read:{user_id}",
-                "disabled": is_read},
-        }
-        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 14, "divider": True, "spacing": 1},
-            tab_dd,
-            {"type": 14, "divider": True, "spacing": 1},
-            dev_section,
-            {"type": 14, "divider": True, "spacing": 1},
-            back_btn,
-        ]}]
+        btns = [_mbtn("◀", f"mail:gifts_page:{page - 1}:{user_id}", disabled=page == 0),
+                _mbtn(f"{page + 1}/{pages}", f"mail:noop:{user_id}", disabled=True),
+                _mbtn("▶", f"mail:gifts_page:{page + 1}:{user_id}", disabled=page >= pages - 1)] if pages > 1 else []
+        blocks.append([{"type": 10, "content": f"{emoji('gift')} **Gifts ({len(gifts)})** · already added to your account\n" + "\n".join(rows)},
+                       {"type": 1, "components": [*btns, _mbtn("Delete all", f"mail:gifts:clear:{user_id}", "trash")]}])
+    if DEV_MAIL and _panel_text_len(blocks) > 3600:                      # Discord takes 4,000 characters in all
+        dev_text["content"] = _clip(dev_text["content"], max(300, 3600 - _panel_text_len(blocks) + len(dev_text["content"])))
+    if mark_read and (tribe or dev_new):
+        if tribe:
+            d["tribe_inv_read"] = True
+        if dev_new:
+            d["mail_dev_content_read"] = DEV_MAIL
+        mark_user_dirty(user_id)
+    head = f"### {emoji('mail')} Mail\n" + (f"**{unread}** new" if unread else "Nothing new." if blocks else
+                                           "Your mailbox is empty. Gifts, tribe invites and news land here.")
+    comps = [{"type": 10, "content": head}]
+    for b in blocks:
+        comps += [{"type": 14, "divider": True, "spacing": 1}, *b]
+    comps.append({"type": 14, "divider": True, "spacing": 1})
+    comps.append({"type": 1, "components": ([] if tribe else [_next_thing_btn(user_id)]) + [_mbtn("Menu", f"nav:menu:{user_id}", "home")]})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
 # ─────────────────────────────────────────────
 # BAN PANEL
@@ -23099,18 +23019,31 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if parts[1] == "tribe":
             sub = parts[2]
             tribe_inv = data[owner_id].get("tribe_inv")
+            if sub == "decline":
+                async with user_transaction(owner_id):
+                    gone = data[owner_id].get("tribe_inv")
+                    data[owner_id]["tribe_inv"], data[owner_id]["tribe_inv_read"] = None, False
+                if gone in tribe_data and owner_id in tribe_data[gone].get("invites", []):
+                    async with user_tribe_transaction(owner_id, gone):
+                        if owner_id in tribe_data[gone].get("invites", []):
+                            tribe_data[gone]["invites"].remove(owner_id)
+                await smart_update_v2(interaction, build_mail_components(owner_id))
+                if gone:
+                    await send_ephemeral_v2(interaction, f"{emoji('check_mark')} You declined the invite from **{gone}**.", 0x95A5A6)
+                return
             if sub == "accept":
                 if not tribe_inv or tribe_inv not in tribe_data:
-                    await send_ephemeral_v2(interaction, "Tribe no longer exists.", 0xE74C3C)
+                    await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That invite is gone.", 0xE74C3C)
+                    await smart_update_v2(interaction, build_mail_components(owner_id))
                     return
                 if data[owner_id].get("tribe"):
-                    await send_ephemeral_v2(interaction, "Already in a tribe.", 0xE74C3C)
+                    await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You are already in a tribe. Leave it first.", 0xE74C3C)
                     return
                 
                 td = tribe_data[tribe_inv]  # FIXED: Define td here
                 _ensure_tribe_fields(td)
                 if len(tribe_roster(tribe_inv)) >= td["max_members"]:
-                    await send_ephemeral_v2(interaction, "Tribe is full.", 0xE74C3C)
+                    await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That tribe is full. Ask them to make room and try again.", 0xE74C3C)
                     return
                 _ok, _wait = _tribe_rejoin_ok(owner_id)
                 if not _ok:
@@ -23138,7 +23071,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {_err}", 0xE74C3C)
                     return
 
-                await smart_update_v2(interaction, build_mail_components(owner_id, "tribe"))
+                await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_inv, "main"))
+                await send_ephemeral_v2(interaction, f"{emoji('check_mark')} You joined **{tribe_inv}** as a Recruit!", 0x2ECC71)
                 return
 
         if parts[1] == "gifts" and parts[2] == "clear":
@@ -24260,6 +24194,11 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if parts[1] == "buy":
             await interaction.response.send_modal(LotteryBuyModal(owner_id))
             return
+
+        if parts[1] == "q" and len(parts) == 5 and parts[2].isdigit() and parts[3].isdigit() and int(parts[2]) in LOTTERY_QUICK:
+            why = await lottery_purchase(owner_id, int(parts[2]), int(parts[3]))
+            if why:
+                await send_ephemeral_v2(interaction, why, 0xE74C3C)
         
         await smart_update_v2(interaction, build_lottery_components(owner_id))
         return
@@ -24790,38 +24729,13 @@ class LotteryBuyModal(_V2Modal, title="Buy Lottery Tickets"):
     async def on_submit(self, interaction: discord.Interaction):
         if not await _modal_gate(interaction, self.user_id):
             return
-        raw = self.qty_input.value.strip()
-        qty = parse_amount(raw)
+        qty = parse_amount(self.qty_input.value.strip())
         if not qty or qty <= 0:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Invalid amount.", 0xE74C3C)
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That isn't a number of tickets. Try 5 or 1k.", 0xE74C3C)
             return
-        total_cost = qty * LOTTERY_TICKET_COST
-        if data[self.user_id]["money"] < total_cost:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Need **◈ {total_cost:,}** for {qty:,} ticket(s).", 0xE74C3C)
-            return
-        paid = False
-        ld = lottery_data
-        try:
-            async with user_transaction(self.user_id):
-                if data[self.user_id]["money"] >= total_cost:          # re-check under lock
-                    paid = spend_money(self.user_id, total_cost, "lottery tickets")
-                    if paid:
-                        ld["tickets"][self.user_id] = ld["tickets"].get(self.user_id, 0) + qty
-                        ld["pool"]                  = ld.get("pool", 0) + total_cost
-                        # Durable BEFORE the money flush: a crash can give a free ticket, never take coins for nothing.
-                        _write_text("lottery.json", json.dumps(ld, indent=4, default=str))
-        except Exception:
-            if paid:                                                   # the purchase didn't stick: undo the tickets
-                ld["tickets"][self.user_id] = max(0, ld["tickets"].get(self.user_id, 0) - qty)
-                if ld["tickets"][self.user_id] <= 0:
-                    ld["tickets"].pop(self.user_id, None)
-                ld["pool"] = max(0, ld.get("pool", 0) - total_cost)
-                save_lottery(ld)
-            raise
-        if not paid:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Need **◈ {total_cost:,}** for {qty:,} ticket(s).", 0xE74C3C)
+        why = await lottery_purchase(self.user_id, qty)
+        if why:
+            await send_ephemeral_v2(interaction, why, 0xE74C3C)
             return
         await smart_update_v2(interaction, build_lottery_components(self.user_id))
 
@@ -26799,13 +26713,13 @@ async def prestige_cmd(interaction: discord.Interaction):
     await send_v2_followup(interaction, build_prestige_components(user_id))
     await check_everything(interaction, user_id)
 
-@bot.tree.command(name="mail", description="Check your mailbox")
+@bot.tree.command(name="mail", description="Read your gifts, tribe invites and news")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def mail_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id: return
-    await send_v2_followup(interaction, build_mail_components(user_id, "tribe"))
+    await send_v2_followup(interaction, build_mail_components(user_id))
 
 @bot.tree.command(name="quests", description="See your daily and weekly quests and claim rewards")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -28721,7 +28635,7 @@ async def rules_cmd(interaction: discord.Interaction):
         "allowed_mentions": {"parse": []},
     })
 
-@bot.tree.command(name="lottery", description="Buy tickets for the daily lottery draw")
+@bot.tree.command(name="lottery", description="Buy tickets for today's big prize")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def lottery_cmd(interaction: discord.Interaction):
