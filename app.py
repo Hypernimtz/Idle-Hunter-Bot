@@ -18208,8 +18208,8 @@ def build_mail_components(user_id: str, tab: str = "tribe", mark_read: bool = Tr
             unread_dot = "" if read else f" {emoji('new_notif')}"
             content    = (
                 f"**Gift from {sender}{unread_dot}**\n"
-                f"-# {amt_str} · <t:{ts}:R>\n"
-                f"-# _{_clip(msg, 500)}_"
+                f"-# {amt_str} · <t:{ts}:R>"
+                + (f"\n-# {_clip(' '.join(msg.split()), 500)}" if msg and msg != "No message." else "")
             )
             mail_sections.append({
                 "type": 9,
@@ -18309,46 +18309,84 @@ def build_ban_components(user_id: str) -> list:
 # GIFT PANELS
 # ─────────────────────────────────────────────
 
-def build_gift_confirm_components(sender_id: str, recipient: discord.User,
+GIFT_MESSAGE_MAX = 300
+
+def _gift_amt(fmt: str, amount: int) -> str:
+    return f"◈ {amount:,}" if fmt == "money" else f"{emoji('gem')} {amount:,} gem{'' if amount == 1 else 's'}"
+
+def _gift_quote(message: str) -> str:
+    message = (message or "").strip()
+    return "\n\n> " + message.replace("\n", "\n> ") if message and message != "No message." else ""
+
+def _gift_top(sender_id: str, recipient_id: str, fmt: str) -> int:
+    """The most this player can still give this hunter today (0 = nothing: too new, a limit, or no money)."""
+    if _gift_block(sender_id, recipient_id, fmt, 0):
+        return 0
+    s, r = data[sender_id], data[recipient_id]
+    if fmt == "money":
+        sent, scap, rcap = _gift_day(s, "money_gift_day", {"sent": 0}), _gift_money_cap(sender_id), _gift_money_cap(recipient_id)
+    else:
+        sent, scap, rcap = _gift_day(s, "gem_gift_day", {"sent": 0}), GIFT_GEMS_DAILY_CAP, GIFT_GEMS_DAILY_CAP
+    got = _gift_day(r, "gift_recv_day", {"money": 0, "gems": 0}).get(fmt, 0)
+    return max(0, min(int(s[fmt]), scap - sent.get("sent", 0), rcap - got))
+
+def build_gift_new_components(sender_id: str, recipient_id: str, note: str = "") -> list:
+    """/gift with only a name: money or gems. The button opens the form for the amount."""
+    d    = data[sender_id]
+    tops = {f: _gift_top(sender_id, recipient_id, f) for f in ("money", "gems")}
+    text = (f"### {emoji('gift')} A gift for {get_username(recipient_id)}\n" + (f"{note}\n\n" if note else "")
+            + f"You have **◈ {d['money']:,}** and **{_gift_amt('gems', int(d['gems']))}**.\n")
+    why = _gift_block(sender_id, recipient_id, "money", 1)
+    if why and not any(tops.values()):
+        text += f"{emoji('warning')} {why}" if why not in note else ""
+    else:
+        text += f"You can give this hunter up to **◈ {tops['money']:,}** and **{_gift_amt('gems', tops['gems'])}** today."
+    return [{"type": 17, "accent_color": _accent(sender_id), "spoiler": False, "components": [
+        {"type": 10, "content": text},
+        {"type": 1, "components": [
+            {"type": 2, "style": 3 if f == "money" else 1, "label": f"Give {f}", "disabled": not tops[f],
+             "emoji": emoji_partial("money_bag" if f == "money" else "gem"), "custom_id": f"gift:new:{f}:{recipient_id}:{sender_id}"}
+            for f in ("money", "gems")] + [
+            {"type": 2, "style": 2, "label": "Menu", "custom_id": f"nav:menu:{sender_id}"}]},
+    ]}]
+
+def build_gift_confirm_components(sender_id: str, recipient_id: str,
                                    format: str, parsed: int, message: str) -> list:
     gift_id = secrets.token_hex(4)
-    amt_str = f"◈ {parsed:,}" if format == "money" else f"{emoji('gem')} {parsed:,}"
     gift_cache[gift_id] = {
-        "sender_id": sender_id, "recipient_id": recipient.id,
+        "sender_id": sender_id, "recipient_id": recipient_id,
         "format": format, "parsed": parsed, "message": message, "ts": time.time(),
     }
     for _gid in [g for g, v in gift_cache.items() if time.time() - v.get("ts", 0) > GIFT_CONFIRM_TTL_S]:
         gift_cache.pop(_gid, None)       # prune stale confirmations
     content = (
-        f"### {emoji('gift')} Confirm Gift\n"
-        f"Send **{amt_str}** to {recipient.mention}?\n\n"
-        f"> {message}\n\n"
-        f"-# This action cannot be undone."
+        f"### {emoji('gift')} Send this gift?\n"
+        f"**{_gift_amt(format, parsed)}** to <@{recipient_id}>{_gift_quote(message)}\n\n"
+        f"-# You can't take a gift back."
     )
     return [{"type": 17, "accent_color": _accent(sender_id), "spoiler": False, "components": [
         {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Confirm", "emoji": emoji_partial('check_mark'),
+            {"type": 2, "style": 3, "label": "Send gift", "emoji": emoji_partial('check_mark'),
              "custom_id": f"gift:confirm:{gift_id}"},
-            {"type": 2, "style": 4, "label": "Cancel", "emoji": emoji_partial('cross_mark'),
+            {"type": 2, "style": 2, "label": "Change",
+             "custom_id": f"gift:new:{format}:{recipient_id}:{sender_id}"},
+            {"type": 2, "style": 4, "label": "Cancel",
              "custom_id": f"gift:cancel:{gift_id}"},
         ]},
     ]}]
 
-def build_gift_sent_components(sender_id: str, recipient: discord.User,
+def build_gift_sent_components(sender_id: str, recipient_id: str,
                                 amt_str: str, bal_str: str, sent_message: str) -> list:
     content = (
-        f"### {emoji('gift')} Gift Sent!\n"
-        f"**{recipient.mention}** received **{amt_str}**!\n"
-        f"Your balance: **{bal_str}**\n\n"
-        f"> {sent_message}"
+        f"### {emoji('gift')} Gift sent!\n"
+        f"<@{recipient_id}> got **{amt_str}**.{_gift_quote(sent_message)}\n\n"
+        f"You have **{bal_str}** left."
     )
     return [{"type": 17, "accent_color": _accent(sender_id), "spoiler": False, "components": [
         {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "◀ Menu",
+            {"type": 2, "style": 2, "label": "Menu",
              "custom_id": f"nav:menu:{sender_id}"},
         ]},
     ]}]
@@ -20654,6 +20692,8 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
     if a == "market" and b in ("form", "some"):
         return True
     if a == "fight" and b == "custom":
+        return True
+    if a == "gift" and b == "new":
         return True
     if a == "tribe" and b == "deposit":
         return True
@@ -23101,6 +23141,16 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         return
 
     # ── GIFT CONFIRM ──────────────────────────
+    if parts[0] == "gift" and parts[1] == "new":              # gift:new:<money|gems>:<to>:<uid>
+        fmt, to, owner_id = parts[2], parts[3], parts[4]
+        if str(interaction.user.id) != owner_id:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+        elif to in data and fmt in ("money", "gems"):
+            await interaction.response.send_modal(GiftModal(owner_id, to, fmt))
+        else:
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That player hasn't started Idle Hunter yet.", 0xE74C3C)
+        return
+
     if parts[0] == "gift":
         action  = parts[1]
         gift_id = parts[2]
@@ -23110,7 +23160,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             gift_cache.pop(gift_id, None)
             gdata = None
         if not gdata:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} This gift confirmation expired.", 0xE74C3C)
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} This gift was already sent, or it has expired. Use `/gift` for a new one.", 0xE74C3C)
             return
 
         owner_id = str(gdata["sender_id"])
@@ -23131,7 +23181,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             init_user(recipient_id)
             
             # Define these BEFORE using them
-            amt_str = f"◈ {parsed:,}" if fmt == "money" else f"{emoji('gem')} {parsed:,}"
+            amt_str = _gift_amt(fmt, parsed)
             icon = "◈" if fmt == "money" else emoji("gem")
 
             # Pre-check without locks (fast path for obvious failures)
@@ -23187,9 +23237,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     }
                     data[recipient_id].setdefault("gift_mails", []).insert(0, gift_entry)
                     data[recipient_id]["gift_mails"] = data[recipient_id]["gift_mails"][:20]
-                    _gift_what = f"◈ {parsed:,}" if fmt == "money" else f"{emoji('gem')} {parsed:,} gems"
-                    notify_player(recipient_id, f"{emoji('gift')} **{interaction.user.display_name}** sent you **{_gift_what}**"
-                                                + (f" — _{message[:120]}_" if message else "") + " (it's in `/mail` too).")
+                    notify_player(recipient_id, f"{emoji('gift')} **{interaction.user.display_name}** sent you **{amt_str}**"
+                                                + (f": _{' '.join(message.split())[:120]}_" if message else "") + " (it's in `/mail` too).")
                     data[recipient_id]["gift_mail_notice_seen"] = str(gift_entry["ts"])      # no second "new mail" card
 
             if already:
@@ -23202,7 +23251,6 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 return
 
             try:
-                recipient_user = await bot.fetch_user(int(recipient_id))
                 try:
                     route = Route("POST", "/users/@me/channels")
                     dm_ch = await bot.http.request(route, json={"recipient_id": recipient_id})
@@ -23216,8 +23264,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                             "type": 17, "accent_color": 0x2ECC71, "spoiler": False,
                             "components": [{"type": 10, "content":
                                 f"### {emoji('gift')} You received a gift!\n"
-                                f"**{interaction.user.display_name}** sent you **{amt_str}**!\n\n"
-                                f"> {message}\n\n"
+                                f"**{interaction.user.display_name}** sent you **{amt_str}**!{_gift_quote(message)}\n\n"
                                 f"-# Use </mail:{COMMAND_ID.get('mail','0')}> to view your gift mail."
                             }]
                         }],
@@ -23227,7 +23274,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     pass
                 await smart_update_v2(
                     interaction,
-                    build_gift_sent_components(owner_id, recipient_user, amt_str, bal_str, message),
+                    build_gift_sent_components(owner_id, recipient_id, amt_str, bal_str, message),
                 )
             except Exception:
                 await send_ephemeral_v2(interaction, f"{emoji('check_mark')} Gift sent! ({amt_str})", 0x2ECC71)
@@ -27662,13 +27709,13 @@ def _gift_block(sender_id: str, recipient_id: str, fmt: str, amount: int) -> str
         cap  = _gift_money_cap(sender_id)
         sent = _gift_day(d, "money_gift_day", {"sent": 0}).get("sent", 0)
         if sent + amount > cap:
-            return f"You can gift at most **◈ {cap:,}** per day (◈ {max(0, cap - sent):,} left today)."
+            return f"You can give at most **◈ {cap:,}** per day (**◈ {max(0, cap - sent):,}** left today)."
     r = data.get(recipient_id) or {}
     rec = _gift_day(r, "gift_recv_day", {"money": 0, "gems": 0})
     rcap = _gift_money_cap(recipient_id) if fmt == "money" else GIFT_GEMS_DAILY_CAP
     if rec.get(fmt, 0) + amount > rcap:
-        unit = "◈ " if fmt == "money" else "gems "
-        return f"They can only receive about **{unit}{rcap:,}** a day from gifts (their level sets the limit)."
+        most, left = (f"◈ {n:,}" if fmt == "money" else f"{n:,} gems" for n in (rcap, max(0, rcap - rec.get(fmt, 0))))
+        return f"They can only receive **{most}** a day from gifts (**{left}** left today)."
     return None
 
 def _account_age_days(d: dict) -> int:
@@ -27691,51 +27738,68 @@ def _gem_gift_block(sender_id: str, amount: int) -> str | None:
     sent = gd.get("sent", 0) if gd.get("tag") == today_utc() else 0
     if sent + amount > GIFT_GEMS_DAILY_CAP:
         left = max(0, GIFT_GEMS_DAILY_CAP - sent)
-        return f"You can gift at most **{GIFT_GEMS_DAILY_CAP:,}** gems per day ({left:,} left today)."
+        return f"You can give at most **{GIFT_GEMS_DAILY_CAP:,}** gems per day (**{left:,}** left today)."
     return None
 
-@bot.tree.command(name="gift", description="Gift money or gems to another player")
+def _gift_problem(sender_id: str, recipient_id: str, fmt: str, amount: int | None) -> str:
+    """'' when this gift may go to the confirm step, else the reason."""
+    if not amount or amount <= 0:
+        return "That's not an amount. Try `5000`, `250K` or `2.5M`."
+    if data[sender_id][fmt] < amount:
+        return f"You only have {_gift_amt(fmt, int(data[sender_id][fmt]))}."
+    return _gift_block(sender_id, recipient_id, fmt, amount) or ""
+
+
+class GiftModal(_V2Modal, title="Your gift"):
+    def __init__(self, sender_id: str, recipient_id: str, fmt: str):
+        super().__init__(title=_clip(f"A gift for {get_username(recipient_id)}", 45))
+        self.sender_id, self.recipient_id, self.fmt = sender_id, recipient_id, fmt
+        top = _gift_top(sender_id, recipient_id, fmt)
+        self.amount = discord.ui.TextInput(label=(f"Money, up to ◈ {top:,}" if fmt == "money" else f"Gems, up to {top:,}")[:45],
+                                           placeholder="e.g. 5000, 250K, 2.5M" if fmt == "money" else "e.g. 25", max_length=20)
+        self.message = discord.ui.TextInput(label="Message (you can leave this empty)", required=False,
+                                            style=discord.TextStyle.paragraph, max_length=GIFT_MESSAGE_MAX)
+        self.add_item(self.amount)
+        self.add_item(self.message)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.sender_id):
+            return
+        amount = parse_amount(self.amount.value)
+        why = _gift_problem(self.sender_id, self.recipient_id, self.fmt, amount)
+        await smart_update_v2(interaction,
+            build_gift_new_components(self.sender_id, self.recipient_id, f"{emoji('cross_mark')} {why}") if why else
+            build_gift_confirm_components(self.sender_id, self.recipient_id, self.fmt, amount, self.message.value or ""))
+
+
+@bot.tree.command(name="gift", description="Give money or gems to another player")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.describe(
-    user="Who to gift",
-    format="money or gems",
-    amount="Amount (e.g. 1000, 2.5M, 1B)",
-    sent_message="Message to include with the gift",
+    user="Who gets the gift",
+    amount="How much, like 5000 or 2.5M. Leave out to choose with buttons",
+    what="Money (normal) or gems",
+    message="A message to go with it",
 )
-@app_commands.choices(format=[
-    app_commands.Choice(name="Money (◈)", value="money"),
-    app_commands.Choice(name="Gems (`💎`)", value="gems"),
+@app_commands.choices(what=[
+    app_commands.Choice(name="Money", value="money"),
+    app_commands.Choice(name="Gems", value="gems"),
 ])
-async def gift_cmd(interaction: discord.Interaction,
-                   user: discord.User, format: str,
-                   amount: str, sent_message: str = "No message."):
+async def gift_cmd(interaction: discord.Interaction, user: discord.User, amount: str = "",
+                   what: str = "money", message: app_commands.Range[str, 0, GIFT_MESSAGE_MAX] = ""):
     sender_id = await _common_init(interaction)
     if not sender_id: return
-    parsed = parse_amount(amount)
-    if parsed is None or parsed <= 0:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Invalid amount.", 0xE74C3C)
-        return
-    receiver_id = str(user.id)
-    if receiver_id == sender_id:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You can't gift yourself.", 0xE74C3C)
-        return
+    to = str(user.id)
     # Only existing players can receive gifts — init_user() here used to mint a
     # full account (leaderboard row, analytics, starter gems) for any @mention.
-    if receiver_id not in data:
-        await send_ephemeral_v2(interaction,
-            f"{emoji('cross_mark')} That player hasn't started Idle Hunter yet.", 0xE74C3C)
+    why = ("You can't give yourself a gift." if to == sender_id else
+           "That player hasn't started Idle Hunter yet." if to not in data else
+           _gift_problem(sender_id, to, what, parse_amount(amount)) if amount.strip() else "")
+    if why:
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
         return
-    icon = "◈" if format == "money" else emoji("gem")
-    if data[sender_id][format] < parsed:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Not enough {icon}!", 0xE74C3C)
-        return
-    _block = _gift_block(sender_id, receiver_id, format, parsed)
-    if _block:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {_block}", 0xE74C3C)
-        return
-    await send_v2_followup(interaction,
-        build_gift_confirm_components(sender_id, user, format, parsed, sent_message))
+    await send_v2_followup(interaction, build_gift_confirm_components(sender_id, to, what, parse_amount(amount), message)
+                           if amount.strip() else build_gift_new_components(sender_id, to))
 
 @bot.tree.command(name="verify", description="Verify you're not an autoclicker!")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)

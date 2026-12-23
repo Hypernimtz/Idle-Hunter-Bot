@@ -53,7 +53,7 @@ Invite the bot to your server or install it as a user app, then run any command 
 | `/leaderboard` | View global rankings |
 | `/gamble` | Coinflip, slots, blackjack, roulette, dice, high-low and rock paper scissors. `game:` opens one directly |
 | `/lottery` | Buy tickets for the daily draw |
-| `/gift` | Send money or gems to another player |
+| `/gift` | Give money or gems to another player; leave the amount out to choose with buttons |
 | `/record` | View your catch record book |
 | `/log` | View your recent hunt history |
 | `/progression` | View your achievements, badges, and titles |

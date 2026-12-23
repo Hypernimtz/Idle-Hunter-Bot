@@ -250,15 +250,11 @@ def test_unconfirmed_gifts_expire():
     tt._reset()
     tt._mk_user(S, level=300, joined_date="2020-01-01", money=10 ** 9)
     tt._mk_user(B, level=300, joined_date="2020-01-01")
-
-    class _U:
-        id = int(B)
-        mention = "<@x>"
     app.gift_cache.clear()
-    app.build_gift_confirm_components(S, _U(), "money", 100, "hi")
+    app.build_gift_confirm_components(S, B, "money", 100, "hi")
     (gid, g), = app.gift_cache.items()
     g["ts"] -= app.GIFT_CONFIRM_TTL_S + 5
-    app.build_gift_confirm_components(S, _U(), "money", 100, "hi")      # next gift prunes the stale one
+    app.build_gift_confirm_components(S, B, "money", 100, "hi")      # next gift prunes the stale one
     assert gid not in app.gift_cache and len(app.gift_cache) == 1
     cid = f"gift:confirm:{next(iter(app.gift_cache))}"
     app.gift_cache[next(iter(app.gift_cache))]["ts"] -= app.GIFT_CONFIRM_TTL_S + 5
