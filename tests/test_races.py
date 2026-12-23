@@ -843,6 +843,35 @@ def test_db_backup_roundtrip():
     assert len([f for f in os.listdir(d) if f.endswith(".db")]) == 2
 
 
+def test_many_restarts_in_a_day_never_push_out_the_older_days():
+    from datetime import date
+    today = date(2026, 12, 22)
+    name = lambda day, hhmmss: f"idle_hunter-202612{day:02d}-{hhmmss}.db"
+    days = {d: [name(d, "040000"), name(d, "200000")] for d in range(10, 22)}              # two a day, 10th to 21st
+    busy = [name(22, f"1{i}0000") for i in range(10)]                                      # and ten updates today
+    every = [n for v in days.values() for n in v] + busy
+    gone = set(backend.backups_to_delete(every, today))
+    left = sorted(set(every) - gone)
+    assert left == [name(d, "200000") for d in range(16, 22)] + busy[-3:]                   # one per day, three of today's
+    assert backend.backups_to_delete(left, today) == []                                    # nothing more to do the next time
+    lonely = [name(17, "010000"), *busy]
+    assert name(17, "010000") not in backend.backups_to_delete(lonely, today)              # the only copy of a day
+    old = [name(d, "010000") for d in (1, 2, 3, 4)]
+    assert backend.backups_to_delete(old, today) == [old[0]]                               # off for weeks: the newest three stay
+    assert backend.backups_to_delete(["idle_hunter-manual.db", "idle_hunter-20261301-000000.db"], today) == []
+    # and on disk: made-up files in a folder of their own, one real backup on top
+    run(_ensure_db())
+    d = tempfile.mkdtemp()
+    stamp = lambda back, h: time.strftime(f"idle_hunter-%Y%m%d-{h:02d}0000.db", time.gmtime(time.time() - back * 86400))
+    made = [stamp(b, h) for b in range(1, 10) for h in (1, 2)] + ["idle_hunter-manual.db", "notes.txt"]
+    for n in made:
+        open(os.path.join(d, n), "w").close()
+    p = run(backend.backup_database(d))
+    left = set(os.listdir(d))
+    assert os.path.basename(p) in left and {"idle_hunter-manual.db", "notes.txt"} <= left
+    assert {stamp(b, 2) for b in range(1, 7)} <= left and stamp(7, 2) not in left and stamp(3, 1) not in left
+
+
 # ─────────────────────────────────────────────────────────────
 # ── trophies: consumable, timed ───────────────────────────────
 def _a_trophy(i=0):

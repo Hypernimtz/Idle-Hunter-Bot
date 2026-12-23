@@ -32151,7 +32151,7 @@ async def loop_lag_monitor():
 
 @tasks.loop(hours=24)
 async def db_backup_task():
-    """Daily consistent snapshot of the SQLite DB (newest 7 kept). Set BACKUP_DIR
+    """Daily consistent snapshot of the SQLite DB (the newest 3, and one for each of the last 7 days, are kept). Set BACKUP_DIR
     in token.env to put them somewhere other than next to the DB."""
     if _lock_lost or not _data_loaded_ok:
         return
