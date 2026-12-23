@@ -281,14 +281,15 @@ def test_a_huge_tribe_fits_discord():
     assert len(seen) == 61
 
 
-if __name__ == "__main__":
+def main(g):
+    """Run every test_ function of a module (shared by the other command tests)."""
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tt._ensure_db())
     failed = 0
-    names = sorted(n for n in globals() if n.startswith("test_"))
+    names = sorted(n for n in g if n.startswith("test_"))
     for name in names:
         try:
-            globals()[name]()
+            g[name]()
             print(f"  ok   {name}", flush=True)
         except Exception:
             failed += 1
@@ -301,3 +302,7 @@ if __name__ == "__main__":
         pass
     print(f"{failed} FAILED" if failed else f"all {len(names)} tests passed")
     sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main(globals())

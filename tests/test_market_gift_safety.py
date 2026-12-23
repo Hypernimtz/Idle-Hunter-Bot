@@ -145,8 +145,8 @@ def test_the_market_list_is_short_and_its_page_buttons_come_first():
         for page in range(pages):
             app._market_view[B] = {"filter": "all", "page": page}
             comps = app.build_market_components(B)[0]["components"]
-            assert [c["type"] for c in comps[:3]] == [10, 1, 1]                      # header, filter, page buttons, then the list
-            prev, _, nxt = comps[2]["components"][:3]
+            assert [c["type"] for c in comps[:4]] == [10, 1, 1, 1]                   # header, tabs, filter, page buttons, then the list
+            prev, _, nxt = comps[3]["components"][:3]
             assert (prev["disabled"], nxt["disabled"]) == (page == 0, page == pages - 1)
             rows = [c["components"][0]["content"] for c in comps if c["type"] == 9]
             assert all(gd.TROPHY_EFFECTS[t]["desc"] not in r for t in trophies for r in rows)

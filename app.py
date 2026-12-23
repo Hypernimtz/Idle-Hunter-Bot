@@ -20823,6 +20823,8 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
         return sub == "set_desc" or (b == "action" and sub == "invite")
     if a == "tfind" and b == "search":
         return True
+    if a == "market" and b in ("form", "some"):
+        return True
     if a == "tribe" and b == "deposit":
         return True
     if a == "profile" and b == "bio":
@@ -27233,7 +27235,39 @@ def _market_sellable(user_id: str) -> list[tuple[str, str, int]]:
             if c > 0 and ITEMS.get(n, {}).get("tradable")]
     return out
 
-async def market_create_listing(user_id: str, item: str, qty: int, price: int) -> tuple[bool, str]:
+def _market_draft(user_id: str, item: str, kind: str, qty: int = 1) -> dict:
+    """The listing `qty` of an item would become, without taking anything out of the bag."""
+    lst = {"seller": user_id, "kind": kind, "item": item, "qty": qty}
+    if kind == "crate":                        # the crates with the lowest level are sold first (take_crate_levels)
+        _stamp_bag(user_id, "crate")
+        lv, left = {}, qty
+        for k, n in sorted((data[user_id].get("crate_lv") or {}).get(item, {}).items(), key=lambda kv: int(kv[0])):
+            if left > 0 and n > 0:
+                lv[k] = min(n, left)
+                left -= lv[k]
+        lst["lv"] = lv or {str(data[user_id].get("level", 1)): qty}
+    return lst
+
+
+def _market_cheapest(item: str, kind: str, skip_seller: str = "") -> int | None:
+    return next((l["price"] for l in _market_live(kind) if l["item"] == item and l["seller"] != skip_seller), None)
+
+
+def _market_suggest(draft: dict) -> int:
+    """A sensible price each: what other hunters ask for it now, else what one is worth. Never above the highest price,
+    never under half its worth, and a round number."""
+    cap   = market_price_cap(draft)
+    worth = max(1, cap // MARKET_PRICE_CAP_X)
+    other = _market_cheapest(draft["item"], draft["kind"], draft["seller"])
+    p     = min(cap, max(other, worth // 2, 1)) if other else worth
+    unit  = 10 ** max(0, len(str(p)) - 3)
+    return max(1, p // unit * unit)
+
+
+async def market_create_listing(user_id: str, item: str, qty: int, price: int,
+                                had: int | None = None) -> tuple[bool, str]:
+    """`had`: how many the seller owned when the button was drawn, so a double click lists once."""
+    seen_have = had
     name, kind = _market_canon(item)
     if not name:
         return False, "You can only sell **crates**, **Mythical trophies**, or tradable **items** on the market."
@@ -27247,9 +27281,11 @@ async def market_create_listing(user_id: str, item: str, qty: int, price: int) -
     listing = None
     async with user_transaction(user_id):
         if sum(1 for l in _market.values() if l["seller"] == user_id) >= MARKET_MAX_LISTINGS:
-            return False, f"You already have **{MARKET_MAX_LISTINGS}** listings — cancel one in `/market listings`."
+            return False, f"You already have **{MARKET_MAX_LISTINGS}** listings. Cancel one in **My listings** first."
         inv  = _market_inv(user_id, kind)
         have = int(inv.get(name, 0))
+        if seen_have is not None and have != seen_have:
+            return False, f"You have **{have}× {name}** now. Check the amount and list again."
         if have < qty:
             return False, f"You only have **{have}× {name}**."
         had    = dict((data[user_id].get("crate_lv") or {}).get(name, {}))
@@ -27285,14 +27321,15 @@ async def market_create_listing(user_id: str, item: str, qty: int, price: int) -
     analytics(user_id, "market_list", item=name, qty=qty, price=price)
     return True, listing["id"]
 
-async def market_buy(buyer_id: str, listing_id: str, qty: int | None) -> tuple[bool, str]:
-    """Buy `qty` (None = all remaining) from a listing. Returns (ok, message)."""
+async def market_buy(buyer_id: str, listing_id: str, qty: int | None, left_was: int | None = None) -> tuple[bool, str]:
+    """Buy `qty` (None = all remaining) from a listing. Returns (ok, message). `left_was`: how many were for sale when
+    the button was drawn, so a double click (or someone buying in between) never buys more than you agreed to."""
     lst = _market.get(listing_id)
     if not lst or lst["expires_ts"] <= time.time() or lst.get("pending"):
         return False, "That listing is gone — someone beat you to it, or it expired."
     seller = lst["seller"]
     if seller == buyer_id:
-        return False, "That's your own listing — cancel it in `/market listings` instead."
+        return False, "That's your own listing. Cancel it in **My listings** instead."
     block = _market_account_block(buyer_id, selling=False)
     if block:
         return False, block
@@ -27310,6 +27347,8 @@ async def market_buy(buyer_id: str, listing_id: str, qty: int | None) -> tuple[b
         if _market_overpriced(lst):         # listed before there was a highest price
             return False, (f"That listing asks more than the highest price for **{lst['item']}** "
                            f"(**◈ {market_price_cap(lst):,}** each), so it can't be bought.")
+        if left_was is not None and lst["qty"] != left_was:
+            return False, f"That listing just changed: **{lst['qty']}× {lst['item']}** left. Open it again to buy."
         n     = lst["qty"] if qty is None else max(1, min(int(qty), lst["qty"]))
         if lst["kind"] == "item":
             room = ITEM_STACK_CAP - int(data[buyer_id].get("items", {}).get(lst["item"], 0))
@@ -27416,6 +27455,18 @@ def _market_cancel_for_reset(user_id: str) -> None:
             pass
 
 # ── panels ──────────────────────────────────────────────────────
+def _market_tabs(user_id: str, tab: str) -> dict:
+    n = sum(1 for l in _market.values() if l["seller"] == user_id)
+    return {"type": 1, "components": [
+        {"type": 2, "style": 1 if t == tab else 2, "label": lbl, "custom_id": f"market:tab:{t}:{user_id}"}
+        for t, lbl in (("browse", "Browse"), ("sell", "Sell"), ("mine", f"My listings ({n})"))]}
+
+
+def _market_ref(item: str) -> str:
+    """A short stand-in for an item's name inside a button id."""
+    return hashlib.sha1(item.encode()).hexdigest()[:8]
+
+
 def build_market_components(user_id: str, note: str = "") -> list:
     st   = _market_view.setdefault(user_id, {"filter": "all", "page": 0})
     kind = st.get("filter", "all")
@@ -27424,27 +27475,28 @@ def build_market_components(user_id: str, note: str = "") -> list:
     page  = max(0, min(st.get("page", 0), pages - 1))
     st["page"] = page
     head = (f"### {emoji('shop')} Market · ◈ {data[user_id]['money']:,}\n"
-            f"-# Sold by other hunters · {int(MARKET_TAX * 100)}% of every sale is burned")
+            f"-# Sold by other hunters, cheapest first.")
     if note:
         head += f"\n\n{note}"
     comps: list = [
         {"type": 10, "content": head},
+        _market_tabs(user_id, "browse"),
         {"type": 1, "components": [{"type": 3, "custom_id": f"market:filter:{user_id}",
             "placeholder": "Show…", "min_values": 1, "max_values": 1,
             "options": [{"label": lbl, "value": k, "default": k == kind} for k, lbl in _MARKET_FILTERS.items()]}]},
-        {"type": 1, "components": [
+    ]
+    if pages > 1:
+        comps.append({"type": 1, "components": [
             {"type": 2, "style": 2, "label": "◀", "custom_id": f"market:page:{page - 1}:{user_id}", "disabled": page == 0},
             {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"market:noop:{user_id}", "disabled": True},
-            {"type": 2, "style": 2, "label": "▶", "custom_id": f"market:page:{page + 1}:{user_id}", "disabled": page >= pages - 1},
-            {"type": 2, "style": 1, "label": "My Listings", "custom_id": f"market:mine:{user_id}"},
-        ]},
-    ]
+            {"type": 2, "style": 2, "label": "▶", "custom_id": f"market:page:{page + 1}:{user_id}", "disabled": page >= pages - 1}]})
     if not rows:
-        comps.append({"type": 10, "content": "-# Nothing listed here right now. List something with `/market sell`."})
+        what = "" if kind == "all" else f" under **{_MARKET_FILTERS[kind]}**"
+        comps.append({"type": 10, "content": f"Nothing is for sale{what} right now. Be the first: press **Sell**."})
     for l in rows[page * _MARKET_PAGE:(page + 1) * _MARKET_PAGE]:
         # The Buy page has the rest: the seller, what it does and how many you own.
         lvl = f" · {listing_level_text(l)}" if l["kind"] == "crate" else ""
-        text = (f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']} · **◈ {l['price']:,}**\n"
+        text = (f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']:,} · **◈ {l['price']:,}**\n"
                 f"-# ends <t:{int(l['expires_ts'])}:R>{lvl}")
         mine = l["seller"] == user_id
         acc = ({"type": 2, "style": 4, "label": "Cancel", "custom_id": f"market:cancel:{l['id']}:{user_id}"}
@@ -27454,6 +27506,76 @@ def build_market_components(user_id: str, note: str = "") -> list:
     comps.append(ui_footer(user_id))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
+
+def build_market_sell_components(user_id: str, note: str = "", page: int = 0) -> list:
+    """The Sell tab: choose something you own."""
+    n_mine = sum(1 for l in _market.values() if l["seller"] == user_id)
+    block  = _market_account_block(user_id, selling=True)
+    have   = _market_sellable(user_id)
+    comps  = [{"type": 10, "content": f"### {emoji('shop')} Sell on the market" + (f"\n{note}" if note else "")},
+              _market_tabs(user_id, "sell")]
+    hunt   = {"type": 1, "components": [{"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"),
+                                         "custom_id": f"hunt:again:{user_id}"}]}
+    if block:
+        comps += [{"type": 10, "content": block}, hunt]
+    elif n_mine >= MARKET_MAX_LISTINGS:
+        comps.append({"type": 10, "content": f"You already have **{n_mine}** listings, the most you can have. "
+                                             f"Cancel one in **My listings** or wait until something sells."})
+    elif not have:
+        comps += [{"type": 10, "content": "You have nothing to sell yet. Hunting drops **crates**, and mythic creatures drop "
+                                          "**trophies**. Both sell here."}, hunt]
+    else:
+        pages = -(-len(have) // 25)
+        page  = max(0, min(page, pages - 1))
+        kinds = {"crate": "Crate", "trophy": "Trophy", "item": "Item"}
+        comps += [{"type": 10, "content": "Choose what to sell. You set the price next."},
+                  {"type": 1, "components": [{"type": 3, "custom_id": f"market:pick:{user_id}",
+                    "placeholder": "Choose something you own…", "min_values": 1, "max_values": 1,
+                    "options": [{"label": f"{n} ×{q:,}", "value": n, "emoji": emoji_partial(_market_icon(n, k)),
+                                 "description": f"{kinds[k]} · worth about ◈ {market_price_cap(_market_draft(user_id, n, k)) // MARKET_PRICE_CAP_X:,}"}
+                                for n, k, q in have[page * 25:(page + 1) * 25]]}]}]
+        if pages > 1:
+            comps.append({"type": 1, "components": [
+                {"type": 2, "style": 2, "label": "◀", "custom_id": f"market:sellpage:{page - 1}:{user_id}", "disabled": page == 0},
+                {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"market:noop:{user_id}", "disabled": True},
+                {"type": 2, "style": 2, "label": "▶", "custom_id": f"market:sellpage:{page + 1}:{user_id}", "disabled": page >= pages - 1}]})
+    comps.append({"type": 10, "content": f"-# {int(MARKET_TAX * 100)}% of every sale is burned as tax. Unsold things come back after "
+                                         f"{MARKET_LISTING_HOURS} hours."})
+    comps.append(ui_footer(user_id))
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+
+
+def build_market_price_components(user_id: str, item: str, note: str = "") -> list:
+    """One thing you own: list one or all at the suggested price with a tap, or open the form."""
+    have = next(((k, q) for n, k, q in _market_sellable(user_id) if n == item), None)
+    if not have:
+        return build_market_sell_components(user_id, note or f"{emoji('cross_mark')} You don't have that any more.")
+    kind, qty = have
+    if _market_account_block(user_id, selling=True) or sum(1 for l in _market.values() if l["seller"] == user_id) >= MARKET_MAX_LISTINGS:
+        return build_market_sell_components(user_id, note)
+    draft = _market_draft(user_id, item, kind)
+    cap, price, other = market_price_cap(draft), _market_suggest(draft), _market_cheapest(item, kind, user_id)
+    ref   = _market_ref(item)
+    body  = ((f"{note}\n\n" if note else "")
+             + f"### {_market_icon(item, kind)} Sell {item}\nYou have **{qty:,}**.\n\n"
+             f"Good price: **◈ {price:,}** each\n"
+             + (f"Cheapest on the market now: **◈ {other:,}**\n" if other else "Nobody else is selling this right now.\n")
+             + f"Highest price: **◈ {cap:,}** each"
+             + (f"\n-# Your lowest-level crates are sold first ({listing_level_text(draft)})." if kind == "crate" else "")
+             + f"\n-# You get ◈ {int(price * (1 - MARKET_TAX)):,} of ◈ {price:,}: {int(MARKET_TAX * 100)}% is tax.")
+    many  = min(qty, 100_000)
+    btns  = [{"type": 2, "style": 3, "label": f"Sell 1 · ◈ {_short_num(price)}",
+              "custom_id": f"market:list:{ref}:1:{price}:{qty}:{user_id}"}]
+    if many > 1:
+        btns.append({"type": 2, "style": 1, "label": f"Sell all {many:,}",
+                     "custom_id": f"market:list:{ref}:{many}:{price}:{qty}:{user_id}"})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": body},
+        {"type": 1, "components": btns},
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "Set amount and price", "custom_id": f"market:form:{ref}:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"market:tab:sell:{user_id}"}]}]}]
+
 def build_market_buy_components(user_id: str, listing_id: str) -> list:
     l = _market.get(listing_id)
     if not l or l["expires_ts"] <= time.time():
@@ -27462,7 +27584,7 @@ def build_market_buy_components(user_id: str, listing_id: str) -> list:
         return build_market_components(user_id, f"{emoji('cross_mark')} That listing asks more than the highest price, so it can't be bought.")
     icon = _market_icon(l["item"], l["kind"])
     body = (f"### {icon} {l['item']}\n"
-            f"**◈ {l['price']:,}** each · **{l['qty']}** available · sold by `{get_username(l['seller'])}`\n")
+            f"**◈ {l['price']:,}** each · **{l['qty']:,}** for sale · sold by `{get_username(l['seller'])}`\n")
     if l["kind"] == "trophy":
         body += (f"-# Use it for {trophy_duration_hours(l['item'])}h: {TROPHY_EFFECTS[l['item']]['desc']}\n"
                  f"-# You own {trophy_copies(user_id, l['item'])}.\n")
@@ -27473,42 +27595,112 @@ def build_market_buy_components(user_id: str, listing_id: str) -> list:
                  f"**{listing_level_text(l).capitalize()}** — its money pays out at that level, not yours.\n"
                  f"-# You own {data[user_id].get('crate_inv', {}).get(l['item'], 0)}.\n")
     body += f"-# Your balance: **◈ {data[user_id]['money']:,}**"
+    if data[user_id]["money"] < l["price"]:
+        body += f"\nYou need **◈ {l['price'] - data[user_id]['money']:,}** more to buy one."
     at_cap = l["kind"] == "item" and item_count(user_id, l["item"]) >= ITEM_STACK_CAP
     btns = [{"type": 2, "style": 3, "label": f"Buy 1 · ◈ {_short_num(l['price'])}",
-             "custom_id": f"market:buy:{listing_id}:1:{user_id}",
+             "custom_id": f"market:buy:{listing_id}:1:{l['qty']}:{user_id}",
              "disabled": at_cap or data[user_id]["money"] < l["price"]}]
     if l["qty"] > 1:
         total = l["qty"] * l["price"]
-        btns.append({"type": 2, "style": 1, "label": f"Buy all {l['qty']} · ◈ {_short_num(total)}",
-                     "custom_id": f"market:buy:{listing_id}:all:{user_id}",
+        if l["qty"] > 2:
+            btns.append({"type": 2, "style": 2, "label": "Buy some", "custom_id": f"market:some:{listing_id}:{user_id}",
+                         "disabled": at_cap or data[user_id]["money"] < l["price"]})
+        btns.append({"type": 2, "style": 1, "label": f"Buy all {l['qty']:,} · ◈ {_short_num(total)}",
+                     "custom_id": f"market:buy:{listing_id}:all:{l['qty']}:{user_id}",
                      "disabled": at_cap or data[user_id]["money"] < total})
     btns.append({"type": 2, "style": 2, "label": "◀ Market", "custom_id": f"market:browse:keep:{user_id}"})
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body}, {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": btns}]}]
 
-def build_market_mine_components(user_id: str, note: str = "") -> list:
-    mine = sorted((l for l in _market.values() if l["seller"] == user_id), key=lambda l: l["expires_ts"])
-    head = (f"## {emoji('shop')} MY LISTINGS — {len(mine)}/{MARKET_MAX_LISTINGS}\n"
-            f"-# Unsold items come back to you after {MARKET_LISTING_HOURS}h. "
-            f"List more with `/market sell`.")
+def build_market_mine_components(user_id: str, note: str = "", page: int = 0) -> list:
+    mine  = sorted((l for l in _market.values() if l["seller"] == user_id), key=lambda l: l["expires_ts"])
+    pages = max(1, -(-len(mine) // _MARKET_PAGE))
+    page  = max(0, min(page, pages - 1))
+    head  = (f"### {emoji('shop')} My listings ({len(mine)}/{MARKET_MAX_LISTINGS})\n"
+             f"-# What nobody buys comes back to you after {MARKET_LISTING_HOURS} hours.")
     if note:
         head += f"\n\n{note}"
-    comps: list = [{"type": 10, "content": head}, {"type": 14, "divider": True, "spacing": 1}]
+    comps: list = [{"type": 10, "content": head}, _market_tabs(user_id, "mine")]
+    if pages > 1:
+        comps.append({"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "◀", "custom_id": f"market:minepage:{page - 1}:{user_id}", "disabled": page == 0},
+            {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"market:noop:{user_id}", "disabled": True},
+            {"type": 2, "style": 2, "label": "▶", "custom_id": f"market:minepage:{page + 1}:{user_id}", "disabled": page >= pages - 1}]})
     if not mine:
-        comps.append({"type": 10, "content": "-# You have nothing listed."})
-    for l in mine:
+        comps.append({"type": 10, "content": "You're not selling anything. Press **Sell** to list crates, trophies or items."})
+    for l in mine[page * _MARKET_PAGE:(page + 1) * _MARKET_PAGE]:
         comps.append({"type": 9, "components": [{"type": 10, "content":
-            f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']} — ◈ {l['price']:,} each\n"
-            f"-# returns <t:{int(l['expires_ts'])}:R> if unsold"
-            + (f" · {listing_level_text(l)}" if l["kind"] == "crate" else "")
-            + (f"\n{emoji('warning')} Above the highest price (◈ {market_price_cap(l):,} each), so nobody can buy it. "
-               f"Cancel it and list it again." if _market_overpriced(l) else "")}],
+            f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']:,} · ◈ {l['price']:,} each\n"
+            + (f"{emoji('warning')} Too expensive, so nobody can buy it (highest price: ◈ {market_price_cap(l):,}). Cancel it and list it again."
+               if _market_overpriced(l) else
+               f"-# back to you <t:{int(l['expires_ts'])}:R>" + (f" · {listing_level_text(l)}" if l["kind"] == "crate" else ""))}],
             "accessory": {"type": 2, "style": 4, "label": "Cancel",
                           "custom_id": f"market:cancel:{l['id']}:{user_id}"}})
-    comps.append({"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀ Market", "custom_id": f"market:browse:keep:{user_id}"}]})
+    comps.append(ui_footer(user_id))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+
+
+async def _market_list_and_show(interaction: discord.Interaction, user_id: str, item: str, qty: int, price: int,
+                                had: int | None = None) -> None:
+    """List it, then show My listings; when it can't be listed, the price page again with the reason."""
+    ok, res = await market_create_listing(user_id, item, qty, price, had)
+    if not ok:
+        await smart_update_v2(interaction, build_market_price_components(user_id, item, f"{emoji('cross_mark')} {res}"))
+        return
+    l = _market.get(res)
+    note = f"{emoji('check_mark')} Your listing is up." if not l else (
+        f"{emoji('check_mark')} Listed **{l['qty']:,}× {_market_icon(l['item'], l['kind'])} {l['item']}** for **◈ {l['price']:,}** each. "
+        f"You get **◈ {int(l['price'] * (1 - MARKET_TAX)):,}** for each one sold.")
+    await smart_update_v2(interaction, build_market_mine_components(user_id, note, page=99))      # the newest is on the last page
+
+
+class MarketSellModal(_V2Modal, title="Sell on the market"):
+    def __init__(self, user_id: str, item: str, kind: str, qty: int):
+        super().__init__(title=_clip(f"Sell {item}", 45))
+        self.user_id, self.item = str(user_id), item
+        draft = _market_draft(self.user_id, item, kind)
+        cap   = market_price_cap(draft)
+        self.qty_input   = discord.ui.TextInput(label=f"How many (you have {qty:,})"[:45], default="1", max_length=10)
+        self.price_input = discord.ui.TextInput(label=f"Price each, at most ◈ {cap:,}"[:45], max_length=20,
+                                                placeholder="e.g. 50000, 250K, 2.5M", default=str(_market_suggest(draft)))
+        self.add_item(self.qty_input)
+        self.add_item(self.price_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.user_id):
+            return
+        qty, each = parse_amount(self.qty_input.value), parse_amount(self.price_input.value)
+        if not qty or qty <= 0 or not each or each <= 0:
+            await smart_update_v2(interaction, build_market_price_components(self.user_id, self.item,
+                f"{emoji('cross_mark')} Fill in two numbers, for example `3` and `250K`."))
+            return
+        await _market_list_and_show(interaction, self.user_id, self.item, min(qty, 10 ** 9), each)
+
+
+class MarketBuyModal(_V2Modal, title="Buy some"):
+    def __init__(self, user_id: str, lst: dict):
+        super().__init__(title=_clip(f"Buy {lst['item']}", 45))
+        self.user_id, self.lid, self.left = str(user_id), lst["id"], lst["qty"]
+        afford = min(lst["qty"], data[self.user_id]["money"] // max(1, lst["price"]))
+        self.qty_input = discord.ui.TextInput(label=f"How many (at most {afford:,})"[:45],
+                                              placeholder=f"◈ {lst['price']:,} each", max_length=10)
+        self.add_item(self.qty_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.user_id):
+            return
+        qty = parse_amount(self.qty_input.value)
+        if not qty or qty <= 0:
+            ok, msg = False, "Fill in a number, for example `3`."
+        elif qty > self.left:
+            ok, msg = False, f"There are only **{self.left:,}** for sale."
+        else:
+            ok, msg = await market_buy(self.user_id, self.lid, qty, self.left)
+        await smart_update_v2(interaction, build_market_components(
+            self.user_id, msg if ok else f"{emoji('cross_mark')} {msg}"))
+
 
 async def _market_dispatch(interaction: discord.Interaction, parts: list, values: list) -> None:
     owner_id = parts[-1]
@@ -27531,9 +27723,34 @@ async def _market_dispatch(interaction: discord.Interaction, parts: list, values
         await smart_update_v2(interaction, build_market_components(owner_id))
     elif sub == "view":
         await smart_update_v2(interaction, build_market_buy_components(owner_id, parts[2]))
+    elif sub == "tab":
+        tab = parts[2]
+        await smart_update_v2(interaction, build_market_sell_components(owner_id) if tab == "sell"
+                              else build_market_mine_components(owner_id) if tab == "mine"
+                              else build_market_components(owner_id))
+    elif sub in ("sellpage", "minepage"):
+        n = int(parts[2]) if parts[2].isdigit() else 0
+        await smart_update_v2(interaction, build_market_sell_components(owner_id, page=n) if sub == "sellpage"
+                              else build_market_mine_components(owner_id, page=n))
+    elif sub == "pick":
+        await smart_update_v2(interaction, build_market_price_components(owner_id, values[0] if values else ""))
+    elif sub in ("list", "form"):
+        item = next(((n, k, q) for n, k, q in _market_sellable(owner_id) if _market_ref(n) == parts[2]), None)
+        if not item:
+            await smart_update_v2(interaction, build_market_sell_components(owner_id, f"{emoji('cross_mark')} You don't have that any more."))
+        elif sub == "form":
+            await interaction.response.send_modal(MarketSellModal(owner_id, *item))
+        else:
+            await _market_list_and_show(interaction, owner_id, item[0], int(parts[3]), int(parts[4]), int(parts[5]))
+    elif sub == "some":
+        l = _market.get(parts[2])
+        if not l or l["expires_ts"] <= time.time() or l["seller"] == owner_id:
+            await smart_update_v2(interaction, build_market_components(owner_id, f"{emoji('cross_mark')} That listing is gone."))
+        else:
+            await interaction.response.send_modal(MarketBuyModal(owner_id, l))
     elif sub == "buy":
         qty = None if parts[3] == "all" else int(parts[3])
-        ok, msg = await market_buy(owner_id, parts[2], qty)
+        ok, msg = await market_buy(owner_id, parts[2], qty, int(parts[4]) if len(parts) > 5 else None)
         await smart_update_v2(interaction, build_market_components(
             owner_id, msg if ok else f"{emoji('cross_mark')} {msg}"))
     elif sub == "mine":
@@ -27544,66 +27761,15 @@ async def _market_dispatch(interaction: discord.Interaction, parts: list, values
             owner_id, msg if ok else f"{emoji('cross_mark')} {msg}"))
 
 # ── commands ────────────────────────────────────────────────────
-market_group = app_commands.Group(
-    name="market",
-    description="Buy and sell crates and Mythical trophies with other hunters",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
-)
-
-@market_group.command(name="browse", description="See what other hunters are selling")
-@app_commands.describe(show="Only show crates or trophies")
-@app_commands.choices(show=[app_commands.Choice(name=lbl, value=k) for k, lbl in _MARKET_FILTERS.items()])
-async def market_browse_cmd(interaction: discord.Interaction, show: str = "all"):
+@bot.tree.command(name="market", description="Buy from other hunters, or sell what you don't need")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+async def market_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id:
         return
-    _market_view[user_id] = {"filter": show if show in _MARKET_FILTERS else "all", "page": 0}
+    _market_view[user_id] = {"filter": "all", "page": 0}
     await send_v2_followup(interaction, build_market_components(user_id))
-
-@market_group.command(name="sell", description="List crates or Mythical trophies for other hunters to buy")
-@app_commands.describe(item="What to sell — start typing to pick something you own",
-                       quantity="How many to list", price="Price for EACH one, e.g. 50000, 250K, 2.5M")
-async def market_sell_cmd(interaction: discord.Interaction, item: str,
-                          quantity: app_commands.Range[int, 1, 100_000], price: str):
-    user_id = await _common_init(interaction)
-    if not user_id:
-        return
-    try:
-        each = parse_amount(price)
-    except (ValueError, OverflowError):
-        each = None
-    if not each or each <= 0:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Enter a price like `50000`, `250K` or `2.5M`.", 0xE74C3C)
-        return
-    ok, res = await market_create_listing(user_id, item, quantity, each)
-    if not ok:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {res}", 0xE74C3C)
-        return
-    l = _market[res]
-    cheapest = next((o["price"] for o in _market_live(l["kind"])
-                     if o["item"] == l["item"] and o["id"] != l["id"]), None)
-    hint = f"\n-# Cheapest other {l['item']} listed: ◈ {cheapest:,}" if cheapest else ""
-    await send_v2_followup(interaction, build_market_mine_components(user_id,
-        f"{emoji('check_mark')} Listed **{l['qty']}× {_market_icon(l['item'], l['kind'])} {l['item']}** "
-        f"at **◈ {l['price']:,}** each. You get **◈ {int(l['price'] * (1 - MARKET_TAX)):,}** per sale "
-        f"after the {int(MARKET_TAX * 100)}% tax.{hint}"))
-
-@market_sell_cmd.autocomplete("item")
-async def _market_sell_autocomplete(interaction: discord.Interaction, current: str):
-    uid, cur = str(interaction.user.id), (current or "").lower()
-    return [app_commands.Choice(name=f"{n} (×{c})" + (f" — trophy, {trophy_duration_hours(n)}h" if k == "trophy" else ""),
-                                value=n)
-            for n, k, c in _market_sellable(uid) if cur in n.lower()][:25]
-
-@market_group.command(name="listings", description="See and cancel your own market listings")
-async def market_listings_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id:
-        return
-    await send_v2_followup(interaction, build_market_mine_components(user_id))
-
-bot.tree.add_command(market_group)
 
 @tasks.loop(minutes=10)
 async def market_expiry_task():
