@@ -12477,7 +12477,7 @@ def _grant_hunters_path_reward(user_id: str, step: dict) -> str:
         parts.append(f"◈ {r['money']:,}")
     if "gems" in r:
         add_gems(user_id, r["gems"], f"hunters_path:{step['key']}")
-        parts.append(f"{emoji('gem')} {r['gems']}")
+        parts.append(f"{emoji('gem')} {r['gems']} gems")
     if "crate" in r:
         ci = data[user_id].setdefault("crate_inv", {})
         ci[r["crate"]] = ci.get(r["crate"], 0) + 1
@@ -12529,7 +12529,7 @@ def hunters_path_maybe_complete(user_id: str) -> dict:
 def _reward_bits(r: dict) -> str:
     bits = []
     if "money" in r: bits.append(f"◈ {r['money']:,}")
-    if "gems" in r: bits.append(f"{emoji('gem')} {r['gems']}")
+    if "gems" in r: bits.append(f"{emoji('gem')} {r['gems']} gems")
     if "crate" in r: bits.append(r["crate"])
     if "item" in r: bits.append(r["item"])
     if "heal_item" in r: bits.append(r["heal_item"])
@@ -13743,6 +13743,9 @@ def build_menu_topic_components(user_id: str, topic: str) -> list:
         ready = status.startswith("**") or "to claim" in status
         lines.append(f"{emoji(icon)} **{label}**: {status or what}")
         btns.append(_mbtn(label, f"nav:{panel}:{user_id}", icon, 3 if ready else 2))
+    level = data[user_id].get("level", 1)
+    if topic == "goals" and level < PRESTIGE_MIN_LEVEL:
+        lines.append(f"-# Long goal: **Prestige** at level {PRESTIGE_MIN_LEVEL:,} (start again and stay stronger). You are level {level:,}.")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": f"### {emoji(t['icon'])} {t['title']}\n" + "\n".join(lines)},
         {"type": 14, "divider": True, "spacing": 1},
@@ -17562,7 +17565,7 @@ def build_gamble_menu(user_id: str) -> list:
     content = (
         f"### {_gi('dice')}Gamble\n"
         f"Balance: **◈ {data[user_id]['money']:,}**\n"
-        f"Your highest bet: **◈ {gamble_max_bet(user_id):,}**\n\n"
+        f"Bet limit: **◈ {gamble_max_bet(user_id):,}** (it grows with your level)\n\n"
         f"Choose a game. The odds are shown before you play, and they always lean a little to the house."
     )
     btns = [{"type": 2, "style": 1, "label": lbl, "emoji": emoji_partial(ico), "custom_id": f"gamble:menu:{g}:{user_id}"}
@@ -17605,7 +17608,7 @@ def _bet_lines(user_id: str, code: str) -> str:
         return line + "\n**Choose your bet first.**"
     if not _bet_ready(user_id, code):
         why = ("Your balance is too low for that bet." if bet > d["money"] else
-               f"That is over your highest bet, ◈ {gamble_max_bet(user_id):,}." if bet > _bet_top(user_id) else
+               f"That is over your bet limit, ◈ {gamble_max_bet(user_id):,}." if bet > _bet_top(user_id) else
                f"The lowest bet here is ◈ {_bet_min(code):,}.")
         return line + f"\n{emoji('warning')} {why} **Choose another one.**"
     return line
@@ -17880,8 +17883,8 @@ def gamble_cap_payout(user_id: str, bet: int, gross: int) -> int:
     return min(int(gross), int(bet) + gamble_max_win(user_id))
 
 def _bet_cap_msg(cap: int, level: int) -> str:
-    return (f"{emoji('cross_mark')} Your max bet at **Level {level}** is **◈ {cap:,}** "
-            f"— it rises as you level up.")
+    return (f"{emoji('cross_mark')} Your bet limit at **level {level:,}** is **◈ {cap:,}**. "
+            f"It grows with your level.")
 
 def _slots_min_bet() -> int:
     return SLOT_BIOME_CONFIG["village"][0]
@@ -33370,7 +33373,7 @@ def build_fight_rules(user_id: str) -> list:
         "You can't use the same place twice in a row. A tie goes to sudden death; a second tie is a draw.\n\n"
         f"**Stakes:** you both put up the same ◈. The winner takes it, minus {int(FD_TAX * 100)}% that is burned. A draw gives it back.\n"
         f"-# From level {FD_MIN_LEVEL}. {FD_DAILY_LIMIT} duels a day, {FD_PAIR_DAILY} with the same hunter. The highest stake is the lower of your two "
-        f"highest bets in Gamble. If the bot restarts, you both get your stake back.")}, _fight_back(user_id)])
+        f"bet limits in Gamble. If the bot restarts, you both get your stake back.")}, _fight_back(user_id)])
 
 
 async def _fight_send(interaction: discord.Interaction, a: str, b: str, stake: int) -> str:

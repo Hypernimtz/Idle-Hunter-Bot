@@ -151,7 +151,7 @@ def test_nobody_else_can_answer_and_the_lock_checks_again():
         assert d["money"] == change.get("money", 1000) and word in h.ephemerals[0], (word, h.ephemerals)
         app._big_bet_ok.clear()
     d.update(money=10 ** 9, _cf_bet=10 ** 8)
-    assert "max bet" in app._take_bet(U, "cf", 10 ** 8, "x") and d["money"] == 10 ** 9
+    assert "bet limit" in app._take_bet(U, "cf", 10 ** 8, "x") and d["money"] == 10 ** 9
 
 
 # ── B2: the tutorial shop ──
@@ -319,6 +319,20 @@ def test_the_beginner_goals_say_any_order_and_what_the_numbers_mean():
     assert "You finished 2 of 12 beginner goals" in menu and "(2/12)" not in menu
     assert app.beginner_objective(U)["step"]["key"] == "hunt_with_tool"
     assert app.hunters_path_maybe_complete(U)["newly_done"][1][0]["key"] == "complete_quest"      # and any order pays
+
+
+# ── B7: from the veteran player ──
+def test_rewards_limits_and_the_long_goal_are_named_for_what_they_are():
+    d = _setup(level=12, hunters_path={"completed": False, "rewarded": []}, owned_tools=["Bare Hands"], tool="Bare Hands")
+    menu = text(app.build_menu_components(U, "Lea"))
+    assert "Buy your first real tool" in menu and "Reward: " in menu and "10 gems" in menu and "Long goal" not in menu
+    assert "Bet limit" in text(app.build_gamble_menu(U)) and "ighest bet" not in text(app.build_gamble_menu(U))
+    goals = text(app.build_menu_topic_components(U, "goals"))
+    assert "Prestige** at level 1,000" in goals and "You are level 12" in goals
+    for t in ("gear", "friends", "games", "me"):
+        assert "Long goal" not in text(app.build_menu_topic_components(U, t))
+    d["level"] = 1000
+    assert "Long goal" not in text(app.build_menu_topic_components(U, "goals"))
 
 
 if __name__ == "__main__":
