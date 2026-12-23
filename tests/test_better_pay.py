@@ -316,6 +316,18 @@ def test_a_sell_boost_says_what_it_is_worth():
     assert "worth about ◈" in app._fmt_reward(reward)
 
 
+# ── vote ─────────────────────────────────────────────────────
+def test_the_vote_table_pays_20_hunts_a_site_and_a_small_extra_for_both():
+    _user(200, "Shotgun", "Helicopter")
+    one = app.one_hunt_money(U)
+    assert app.vote_money_for(U) == app.vote_money_for(U, "topgg") == int(20 * one) and app.vote_money_for(U, "both") == int(10 * one)
+    for site in ("dbl", "topgg"):
+        assert gd.vote_reward(site) == {"hunts": 20, "crates": {"Epic Crate": 1}, "gems": 5, "items": {"Scratch Pad": 1}}
+        assert gd.vote_reward(site, 1)["crates"] == {"Rare Crate": 1} and gd.vote_reward(site, 1)["gems"] == 5
+        assert gd.vote_reward(site, 2)["gems"] == 0
+    assert gd.vote_reward("both", 1) == {"hunts": 10, "crates": {"Rare Crate": 1}, "gems": 0, "items": {}}
+
+
 # ── Fresh Tracks ─────────────────────────────────────────────
 def _use(name):
     it = tr.FakeInteraction(U, "x")

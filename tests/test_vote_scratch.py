@@ -81,8 +81,7 @@ def test_vote_claim_grants_crate_and_money_and_sets_cooldown():
 
     async def _go():
         async with app.user_transaction(uid):
-            level = app.data[uid].get("level", 1)
-            money_amt = int(game_data.VOTE_REWARD_MONEY_X * app.crate_value_scale(level))
+            money_amt = app.vote_money_for(uid)
             app.add_money(uid, money_amt, "vote")
             ci = app.data[uid].setdefault("crate_inv", {})
             ci[game_data.VOTE_REWARD_CRATE] = ci.get(game_data.VOTE_REWARD_CRATE, 0) + 1

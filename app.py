@@ -122,7 +122,7 @@ from game_data import (
     CAMP_RATIONS_COLLECT_CAP, CAMP_REST_IDLE_SEC,
     SCRATCH_PAD_GRID_SIZE, SCRATCH_PAD_COLS, SCRATCH_PAD_PRIZE_COUNT, SCRATCH_PAD_MAX_PICKS,
     SCRATCH_PAD_REWARDS, roll_scratch_pad_prize,
-    VOTE_URL, VOTE_COOLDOWN_HOURS, VOTE_REWARD_CRATE, VOTE_REWARD_MONEY_X, VOTE_REWARD_GEMS,
+    VOTE_URL, VOTE_COOLDOWN_HOURS, VOTE_REWARD_CRATE, VOTE_REWARDS, vote_reward, VOTE_REWARD_GEMS,
     VOTE_REWARD_CRATE_REPEAT, VOTE_CLAIM_WINDOW_HOURS, TOPGG_VOTE_URL, VOTE_GEM_CLAIMS_PER_DAY,
     DAILY_STREAK_FULL_DAYS, DAILY_STREAK_SLOW_PER_DAY, DAILY_STREAK_MAX_BONUS,
     # Quests
@@ -16728,9 +16728,10 @@ def vote_ready_sites(user_id: str) -> list:
     return [s for s in vote_sites() if time.time() >= vote_next_ts(user_id, s)]
 
 
-def vote_money_for(user_id: str) -> int:
-    """Cash for the player's next vote claim: level-scaled, raised by the days they claimed /daily."""
-    base = VOTE_REWARD_MONEY_X * crate_value_scale(data[user_id].get("level", 1))
+def vote_money_for(user_id: str, site: str = "dbl") -> int:
+    """Cash for the player's next vote claim (site "both": the extra): so many of their own hunts, raised by the days they
+    claimed /daily."""
+    base = VOTE_REWARDS[site]["hunts"] * one_hunt_money(user_id)
     return int(base * (1 + daily_streak_bonus(data[user_id].get("daily_streak", 0))))
 
 

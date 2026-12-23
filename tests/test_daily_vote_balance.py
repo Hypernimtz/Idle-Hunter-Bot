@@ -109,7 +109,7 @@ def test_vote_cash_rises_with_the_daily_streak():
     d["daily_streak"], d["last_daily_date"] = 0, ""
     base = app.vote_money_for(U)
     d["daily_streak"], d["last_daily_date"] = 50, gd.today_utc()
-    assert app.vote_money_for(U) == int(gd.VOTE_REWARD_MONEY_X * app.crate_value_scale(100) * 1.5) > base
+    assert app.vote_money_for(U) == int(gd.VOTE_REWARDS["dbl"]["hunts"] * app.one_hunt_money(U) * 1.5) > base
     with _Patch("tok", True):
         _click(f"vote:claim:{U}")
     assert d["money"] == app.vote_money_for(U)

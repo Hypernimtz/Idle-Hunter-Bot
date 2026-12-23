@@ -6063,9 +6063,28 @@ VOTE_COOLDOWN_HOURS  = 12   # per site; matches the sites' own per-vote cooldown
 VOTE_REWARD_CRATE    = "Epic Crate"        # the first claim of each UTC day ...
 VOTE_REWARD_CRATE_REPEAT = "Rare Crate"    # ... later claims that same day give this (two votes/day is allowed)
 VOTE_CLAIM_WINDOW_HOURS = 24               # a vote older than this never counts, even for a first claim
-VOTE_REWARD_MONEY_X  = 10   # multiples of crate_value_scale(level)
 VOTE_REWARD_GEMS     = 5    # small on purpose — see the gem-faucet budget (100 gems ≈ $1)
 VOTE_GEM_CLAIMS_PER_DAY = 2  # with two sites a player can claim 4x a day; only the first 2 pay gems
+# What voting pays: the only place to change it. "hunts" = the money of that many of the player's own hunts (one_hunt_money in
+# app.py, raised by daily_streak_bonus). "crate" is for the first claim of a UTC day (both sites count together),
+# "crate_repeat" for later ones. "both" comes on top, once per every_hours, when a claim finds the other site's wait still
+# running (so both sites were used).
+VOTE_REWARDS = {
+    "dbl":   {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "hunts": 20,
+              "gems": VOTE_REWARD_GEMS, "items": {"Scratch Pad": 1}},
+    "topgg": {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "hunts": 20,
+              "gems": VOTE_REWARD_GEMS, "items": {"Scratch Pad": 1}},
+    "both":  {"crate": "Rare Crate", "hunts": 10, "every_hours": VOTE_COOLDOWN_HOURS},
+}
+
+
+def vote_reward(site: str, claims_today: int = 0) -> dict:
+    """{"hunts", "crates", "gems", "items"} of one claim. site: "dbl", "topgg", or "both" for the extra."""
+    r = VOTE_REWARDS[site]
+    crate = r["crate"] if claims_today <= 0 or site == "both" else r["crate_repeat"]
+    return {"hunts": r["hunts"], "crates": {crate: 1},
+            "gems": r.get("gems", 0) if claims_today < VOTE_GEM_CLAIMS_PER_DAY else 0, "items": dict(r.get("items", {}))}
+
 
 # Gold-shop items price_x (see healing_item_price()/item_shop_price() in app.py)
 ITEM_GOLD_SHOP = {
