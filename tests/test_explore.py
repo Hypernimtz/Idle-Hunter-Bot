@@ -84,8 +84,7 @@ def still_world():
 def test_explore_is_off_by_default_and_has_a_settings_toggle():
     td._fresh()
     assert app.explore_enabled(U) is False
-    assert "explore_mode" in json.dumps(app.build_settings_components(U, 1))          # (settings has two pages; this one is on page 2)
-    assert "explore_mode" not in json.dumps(app.build_settings_components(U, 0))
+    assert "explore_mode" in json.dumps(app.build_settings_components(U))
     with tr.Harness() as h:
         run(app._dispatch_component(tr.FakeInteraction(U, f"settings:toggle:explore_mode:{U}")))
     assert app.explore_enabled(U) is True
@@ -2302,23 +2301,6 @@ def sky(key):
         app._ex_weather_force = old
 
 
-def test_settings_has_two_pages_with_navigation_and_remembers_the_page():
-    _fresh()
-    p1 = json.dumps(app.build_settings_components(U, 0), ensure_ascii=False)
-    p2 = json.dumps(app.build_settings_components(U, 1), ensure_ascii=False)
-    assert "Hunt Tips" in p1 and "Auto-Open Crates" in p1 and "Explore Mode" not in p1 and "Clear Bot DMs" not in p1
-    assert "Explore Mode" in p2 and "Profile Editor" in p2 and "New Message Per Hunt" in p2 and "Clear Bot DMs" in p2
-    assert f"settings:page:1:{U}" in p1 and f"settings:page:0:{U}" in p2 and "page 2/2" in p2
-    with tr.Harness() as h:
-        run(app._dispatch_component(tr.FakeInteraction(U, f"settings:page:1:{U}")))
-        assert "Explore Mode" in json.dumps(h.panels[-1], ensure_ascii=False)
-        run(app._dispatch_component(tr.FakeInteraction(U, f"settings:toggle:profile_editor:{U}")))     # a toggle stays on page 2
-        assert "Explore Mode" in json.dumps(h.panels[-1], ensure_ascii=False)
-        run(app._dispatch_component(tr.FakeInteraction(U, f"settings:page:0:{U}")))
-        assert "Hunt Tips" in json.dumps(h.panels[-1], ensure_ascii=False)
-    assert app.build_settings_components(U, 99) and app.build_settings_components(U, -3)
-
-
 def test_clear_dms_asks_first_and_only_deletes_the_bots_own_messages():
     import types
     _fresh()
@@ -2358,7 +2340,7 @@ def test_clear_dms_asks_first_and_only_deletes_the_bots_own_messages():
             run(app._dispatch_component(tr.FakeInteraction(U, f"settings:cleardm:{U}")))
             assert "Clear my DMs" in json.dumps(h.panels[-1], ensure_ascii=False) and deleted == []        # it asks first
             run(app._dispatch_component(tr.FakeInteraction(U, f"cleardm:no:{U}")))
-            assert deleted == [] and "SETTINGS" in json.dumps(h.panels[-1], ensure_ascii=False)
+            assert deleted == [] and "Open crates right away" in json.dumps(h.panels[-1], ensure_ascii=False)
             run(app._dispatch_component(tr.FakeInteraction("999", f"cleardm:yes:{U}")))                    # someone else's button
             assert deleted == []
             it = tr.FakeInteraction(U, f"cleardm:yes:{U}")
@@ -2367,7 +2349,6 @@ def test_clear_dms_asks_first_and_only_deletes_the_bots_own_messages():
             assert sorted(deleted) == [1, 3, 4] and "Deleted **3**" in json.dumps(h.panels[-1], ensure_ascii=False)
     finally:
         app.bot, app.asyncio.sleep = real_bot, real_sleep
-    assert app.bot.tree.get_command("cleardm") is not None
 
 
 def test_the_sold_panel_offers_hunt_and_menu_and_old_back_buttons_still_hunt():

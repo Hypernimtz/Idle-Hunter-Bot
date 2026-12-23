@@ -4349,7 +4349,7 @@ TIPS = [
     "Hire hunters in /camp to earn ◈ while you're away!",
     "Stack idle hours for massive passive income!",
     "Unlock new biomes as you level up, then travel there with /world!",
-    "Your color is purely cosmetic — change it any time with /color!",
+    "Want another color next to your screens? Change it in /settings!",
     "Buy boosts from /shop to improve your hunting!",
     "Upgrade your tools to unlock higher biomes!",
     "Prestige at level 1000 for permanent boost multipliers!",

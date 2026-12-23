@@ -357,6 +357,43 @@ def test_camp_cannot_be_collected_on_the_road_but_can_be_seen():
     assert not d["idle"]["haul"]
 
 
+# ───────── /settings ─────────
+def test_settings_is_one_screen_and_a_double_click_flips_once():
+    tr._reset()
+    assert "settings" in names() and not {"color", "cleardm"} & names()
+    d = new()
+    comps = app.build_settings_components(U)
+    text = fits(comps)
+    for _g, key, _i, name, _w in app.SETTINGS:
+        assert name in text
+        before = app.setting_on(U, key)
+        cid = next(i for i in ids(app.build_settings_components(U)) if f":{key}:" in i)
+        with tr.Harness() as h:
+            run(tr._double_click(U, cid))
+        assert app.setting_on(U, key) is (not before), key
+        assert next(i for i in ids(h.panels[-1]) if f":{key}:" in i) != cid                     # the screen shows the new state
+        click(U, f"settings:toggle:{key}:{U}")                                                 # a button from before the change
+        assert app.setting_on(U, key) is before, key
+    assert d["notif"]["daily_dm"] is False and app.explore_enabled(U) is False
+    for cid in (f"settings:page:1:{U}", f"settings:nav:main:{U}", f"settings:tutorial:{U}", f"settings:cleardm:{U}", f"settings:color:{U}",
+                f"nav:color:{U}"):
+        assert click(U, cid)[0], cid
+
+
+def test_color_lives_in_settings():
+    tr._reset()
+    d = new()
+    comps = app.build_color_panel_components(U)
+    fits(comps)
+    assert f"hunter_color_hex:{U}" not in ids(comps) and f"settings:nav:main:{U}" in ids(comps)
+    key = list(app.COLORS)[3]
+    panels, _ = click(U, f"hunter_color_select:{U}", [key])
+    assert d["color"] == key and app.color_display_name(key) in fits(panels[-1])
+    d["level"], d["color"] = 1200, "#FF69B4"
+    comps = app.build_color_panel_components(U)
+    assert "None" not in fits(comps) and f"hunter_color_hex:{U}" in ids(comps)
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())

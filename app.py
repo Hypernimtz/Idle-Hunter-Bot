@@ -14788,28 +14788,20 @@ async def _maybe_onboard(interaction: discord.Interaction, user_id: str) -> bool
 
 def build_color_panel_components(user_id: str) -> list:
     current    = data[user_id].get("color", "green")
-    user_level = data[user_id].get("level", 1)
-    custom_line = "Available now." if user_level >= 1200 else f"Unlocks at Level 1200 (you: {user_level})."
+    open_hex   = data[user_id].get("level", 1) >= 1200
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": (
-            f"### {emoji('palette')} Choose Your Color\n"
-            f"Current: **{color_display_name(current)}**\n"
-            f"-# Cosmetic only. No extra boosts, money, gems, etc."
+            f"### {emoji('palette')} Your color\n"
+            f"The stripe next to your screens is **{color_display_name(current)}** now. It's only for looks."
+            + ("" if open_hex else "\n-# From level 1,200 you can also type your own color code.")
         )},
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 10, "content": "**Standard Colors**"},
         {"type": 1, "components": [{"type": 3,
             "custom_id": f"hunter_color_select:{user_id}",
-            "placeholder": "Select a color...", "min_values": 1, "max_values": 1, "flows": {},
-            "options": [{"label": COLOR_LABELS[k], "value": k,
-                          "description": _clip(COLOR_DESCRIPTIONS[k], 50), "default": k == current}
-                        for k in COLORS.keys()]}]},
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 9,
-         "components": [{"type": 10, "content": f"**Custom Hex**\n{custom_line}"}],
-         "accessory": {"type": 2, "style": 2, "label": "Set Custom Hex",
-                        "custom_id": f"hunter_color_hex:{user_id}"}},
-        _back_row(user_id),
+            "placeholder": "Choose a color", "min_values": 1, "max_values": 1, "flows": {},
+            "options": [{"label": COLOR_LABELS[k], "value": k, "default": k == current} for k in COLORS.keys()]}]},
+        {"type": 1, "components": [
+            *([{"type": 2, "style": 2, "label": "Own color code", "custom_id": f"hunter_color_hex:{user_id}"}] if open_hex else []),
+            {"type": 2, "style": 2, "label": "◀ Settings", "custom_id": f"settings:nav:main:{user_id}"}]},
     ]}]
 
 # ─────────────────────────────────────────────
@@ -15829,76 +15821,57 @@ def init_notif(user_id: str):
     n.setdefault("daily_dm",       False)
     n.setdefault("leaderboard_dm", False)
 
-_settings_page: dict[str, int] = {}
-SETTINGS_PAGES = 2
+# Every on/off setting: (group, key, icon, name, one plain sentence)
+SETTINGS = [
+    ("Hunting", "explore_mode", "compass", "Explore Mode (beta)", "Hunt by walking a small map and aiming your own shots."),
+    ("Hunting", "auto_open_crates", "crate_sample", "Open crates right away", "Crates you find while hunting open by themselves."),
+    ("Hunting", "hunt_new_message", "bow", "New message per hunt", "The Hunt button posts a new message and keeps the old one."),
+    ("Hunting", "tips_enabled", "tip", "Hunt tips", "A short tip now and then while you hunt."),
+    ("Messages to you", "daily_dm", "daily", "Daily reminder", "A DM when your daily reward is ready."),
+    ("Messages to you", "leaderboard_dm", "leaderboard", "Rank alerts", "A DM when you drop out of the global top 3."),
+    ("Your profile", "profile_editor", "profile", "Profile Editor", "Write a bio and choose what `/profile` shows."),
+]
+
+
+def setting_on(user_id: str, key: str) -> bool:
+    d = data[user_id]
+    if key in ("daily_dm", "leaderboard_dm"):
+        return bool(d.get("notif", {}).get(key, False))
+    return bool(d.get(key, key == "tips_enabled"))
+
+
+def set_setting(user_id: str, key: str, on: bool) -> None:
+    if key in ("daily_dm", "leaderboard_dm"):
+        init_notif(user_id)
+        data[user_id]["notif"][key] = bool(on)
+    elif key in {k for _g, k, *_ in SETTINGS}:
+        data[user_id][key] = bool(on)
+    mark_user_dirty(user_id)
 
 
 def build_settings_components(user_id: str, page: int | None = None) -> list:
-    """Redesigned 2026-09-15: one section per setting, with the ON/OFF state itself as the clickable accessory.
-    Split into two pages once it got long: page 1 = notifications and hunting, page 2 = screens, modes and housekeeping."""
+    """/settings: every setting on one screen, grouped, each with its ON/OFF button. The button says where it switches to
+    in its id, so a double click can't flip it back. (`page` is ignored: old messages still ask for page 2.)"""
     init_notif(user_id)
-    n = data[user_id]["notif"]
-    page = _settings_page.get(user_id, 0) if page is None else page
-    page = max(0, min(SETTINGS_PAGES - 1, int(page)))
-    _settings_page[user_id] = page
-    header = ui_header(emoji('settings'), "SETTINGS", f"page {page + 1}/{SETTINGS_PAGES}")
-
-    def _setting_section(key: str, icon: str, label: str, blurb: str, on: bool):
-        content = f"{icon} **{label}**\n-# {blurb}"
-        _lbl, _em = ui_status_btn(on)
-        accessory = {"type": 2, "style": 3 if on else 2, "label": _lbl, "emoji": _em,
-                     "custom_id": f"settings:toggle:{key}:{user_id}"}
-        return ui_section(content, accessory)
-
-    tips_on      = data[user_id].get("tips_enabled", True)
-    auto_open_on = data[user_id].get("auto_open_crates", False)
-
-    pages = [
-        [
-            _setting_section("tips_enabled", emoji('tip'), "Hunt Tips",
-                              "Occasional gameplay tips, at most once every 10 minutes.", tips_on),
-            _setting_section("daily_dm", emoji('daily'), "Daily Reminder",
-                              "DM you once your daily reward is ready to claim.", n["daily_dm"]),
-            _setting_section("leaderboard_dm", emoji('leaderboard'), "Rank Alerts",
-                              "DM you if you fall out of the global Top 3.", n["leaderboard_dm"]),
-            _setting_section("auto_open_crates", emoji('crate_sample'), "Auto-Open Crates",
-                              "Instantly open crates you find while hunting instead of stacking them in your inventory.",
-                              auto_open_on),
-        ],
-        [
-            _setting_section("hunt_new_message", emoji('bow'), "New Message Per Hunt",
-                              "ON: every press of Hunt posts a fresh message (and keeps the old ones). "
-                              "OFF: Hunt updates the same message in place. `/hunt` always posts a new one.",
-                              hunt_new_message(user_id)),
-            _setting_section("profile_editor", emoji('profile'), "Profile Editor",
-                              "Adds an Edit Bio button and a \"what my profile shows\" picker to your own `/profile`. "
-                              "Off by default.", profile_editor_on(user_id)),
-            _setting_section("explore_mode", emoji('compass'), "Explore Mode (beta)",
-                              "Hunting becomes a walk on a 7x7 map: follow clues to roaming animals, get in your weapon's range and take "
-                              "real shots. Replaces the instant Hunt while it is on. Off by default.", explore_enabled(user_id)),
-        ],
+    comps, group = [{"type": 10, "content": f"## {ph(emoji('settings'))} Settings"}], ""
+    for g, key, icon, name, what in SETTINGS:
+        on = setting_on(user_id, key)
+        label, em = ui_status_btn(on)
+        comps.append(ui_section((f"**__{g}__**\n" if g != group else "") + f"{emoji(icon)} **{name}**\n-# {what}",
+                                {"type": 2, "style": 3 if on else 2, "label": label, "emoji": em,
+                                 "custom_id": f"settings:set-{int(not on)}:{key}:{user_id}"}))
+        group = g
+    comps += [
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "Color", "emoji": emoji_partial("palette"), "custom_id": f"settings:color:{user_id}"},
+            {"type": 2, "style": 2, "label": "Clear bot DMs", "emoji": {"name": "🧹"}, "custom_id": f"settings:cleardm:{user_id}"},
+        ]},
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "Tutorial", "emoji": emoji_partial("book"), "custom_id": f"settings:tutorial:{user_id}"},
+            {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"},
+        ]},
     ]
-
-    comps = [{"type": 10, "content": header}, {"type": 14, "divider": True, "spacing": 1}]
-    for i, sec in enumerate(pages[page]):
-        if i > 0:
-            comps.append({"type": 14, "divider": True, "spacing": 1})
-        comps.append(sec)
-    comps.append({"type": 14, "divider": True, "spacing": 1})
-    if page == SETTINGS_PAGES - 1:
-        comps.append({"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "Hunter's Guide", "emoji": emoji_partial("book"),
-             "custom_id": f"settings:tutorial:{user_id}"},
-            {"type": 2, "style": 2, "label": "Clear Bot DMs", "emoji": {"name": "🧹"},
-             "custom_id": f"settings:cleardm:{user_id}"},
-        ]})
-    comps.append({"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": f"settings:page:{page - 1}:{user_id}", "disabled": page == 0},
-        {"type": 2, "style": 2, "label": f"{page + 1}/{SETTINGS_PAGES}", "custom_id": f"settings:noop:{user_id}", "disabled": True},
-        {"type": 2, "style": 2, "label": "Next ▶", "custom_id": f"settings:page:{page + 1}:{user_id}",
-         "disabled": page >= SETTINGS_PAGES - 1},
-    ]})
-    comps.append(ui_footer(user_id))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
 
@@ -15909,10 +15882,8 @@ def build_cleardm_components(user_id: str, state: str = "ask", count: int = 0) -
     """The confirm / working / done panel for clearing the bot's old DMs."""
     if state == "ask":
         body = (f"### 🧹 Clear my DMs with the bot\n"
-                f"This deletes the messages **the bot** sent you in your DMs — up to the last **{CLEAR_DM_LIMIT}** — "
-                f"so the chat is tidy again. It can't be undone.\n"
-                f"-# Your own messages stay (Discord doesn't let a bot delete those). Run it again for anything older. "
-                f"Reminders and replies will keep arriving as normal.")
+                f"This deletes the last **{CLEAR_DM_LIMIT}** messages **the bot** sent you in DMs. It can't be undone.\n"
+                f"-# Your own messages stay, and new reminders still arrive.")
         row = [{"type": 2, "style": 4, "label": "Yes, clear them", "emoji": {"name": "🧹"}, "custom_id": f"cleardm:yes:{user_id}"},
                {"type": 2, "style": 2, "label": "Cancel", "custom_id": f"cleardm:no:{user_id}"}]
     elif state == "working":
@@ -15956,7 +15927,8 @@ async def _cleardm_run(interaction, user_id: str) -> None:
     except Exception:
         logger.exception("clear DMs failed")
         await smart_update_v2(interaction, [{"type": 17, "accent_color": 0xE74C3C, "spoiler": False, "components": [
-            {"type": 10, "content": "### 🧹 Couldn't clear your DMs\n-# Discord wouldn't let me read them right now — try again in a bit."}]}])
+            {"type": 10, "content": "### 🧹 Couldn't clear your DMs\nDiscord wouldn't let me read them right now. Try again in a few minutes."},
+            {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Settings", "custom_id": f"settings:nav:main:{user_id}"}]}]}])
         return
     await smart_update_v2(interaction, build_cleardm_components(user_id, "done", deleted))
 
@@ -21620,11 +21592,12 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await smart_update_v2(interaction, build_settings_components(owner_id))
             return
 
-        if parts[1] == "page":
-            await smart_update_v2(interaction, build_settings_components(owner_id, int(parts[2])))
+        if parts[1] in ("page", "noop"):             # messages from when settings had two pages
+            await smart_update_v2(interaction, build_settings_components(owner_id))
             return
 
-        if parts[1] == "noop":
+        if parts[1] == "color":
+            await smart_update_v2(interaction, build_color_panel_components(owner_id))
             return
 
         if parts[1] == "cleardm":
@@ -21635,22 +21608,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await smart_update_v2(interaction, build_tutorial_guide_components(owner_id, 0))
             return
 
-        if parts[1] == "toggle":
-            key = parts[2]
-            init_notif(owner_id)
-            if key in ("daily_dm", "leaderboard_dm"):
-                data[owner_id]["notif"][key] = not data[owner_id]["notif"][key]
-            elif key == "tips_enabled":
-                data[owner_id]["tips_enabled"] = not data[owner_id].get("tips_enabled", True)
-            elif key == "auto_open_crates":
-                data[owner_id]["auto_open_crates"] = not data[owner_id].get("auto_open_crates", False)
-            elif key == "hunt_new_message":
-                data[owner_id]["hunt_new_message"] = not data[owner_id].get("hunt_new_message", False)
-            elif key == "profile_editor":
-                data[owner_id]["profile_editor"] = not data[owner_id].get("profile_editor", False)
-            elif key == "explore_mode":
-                data[owner_id]["explore_mode"] = not data[owner_id].get("explore_mode", False)
-            mark_user_dirty(owner_id)
+        if parts[1] in ("set-0", "set-1", "toggle"):       # "toggle" is on messages from before
+            on = not setting_on(owner_id, parts[2]) if parts[1] == "toggle" else parts[1] == "set-1"
+            async with user_transaction(owner_id):
+                set_setting(owner_id, parts[2], on)
             await smart_update_v2(interaction, build_settings_components(owner_id))
             return
 
@@ -26528,15 +26489,7 @@ async def season_top_cmd(interaction: discord.Interaction):
 bot.tree.add_command(season_group)
 
 
-@bot.tree.command(name="cleardm", description="Delete the bot's old messages from your DMs")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-async def cleardm_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    await send_v2_followup(interaction, build_cleardm_components(user_id, "ask"), ephemeral=interaction.guild is not None)
-
-@bot.tree.command(name="settings", description="Manage your preferences, notifications and hunter's guide")
+@bot.tree.command(name="settings", description="Turn tips, reminders and other options on or off")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def settings_cmd(interaction: discord.Interaction):
@@ -26623,15 +26576,6 @@ async def servergoal_cmd(interaction: discord.Interaction):
                 {"type": 2, "style": 3, "label": "Hunt", "custom_id": f"hunt:again:{user_id}"},
                 {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]},
         ]}])
-
-@bot.tree.command(name="color", description="Change your color for containers")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-async def color_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    await send_v2_followup(interaction, build_color_panel_components(user_id))
-    await check_everything(interaction, user_id)
 
 @bot.tree.command(name="equip", description="Equip your tools, ammo and vehicles")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
