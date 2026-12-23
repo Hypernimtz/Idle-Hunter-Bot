@@ -756,7 +756,7 @@ def test_hunt_drops_block_is_separate_from_catches():
     res["crate_drops"] = {"Common Crate": 1}
     comps = app.build_hunt_components(uid, res)[0]["components"]
     texts = [c["content"] for c in comps if c["type"] == 10]
-    assert len(texts) == 2 and "Crate drop" in texts[1] and "Crate drop" not in texts[0]
+    assert len(texts) == 2 and "found a crate" in texts[1] and "found a crate" not in texts[0]
     assert not texts[1].startswith("-#")
     assert "Balance" in texts[0] and "worth" in texts[0]
     assert any(b.get("custom_id", "").startswith("nav:menu:")

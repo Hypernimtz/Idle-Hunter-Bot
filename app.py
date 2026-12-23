@@ -11400,6 +11400,16 @@ def _play_too_btns(user_id: str) -> list:
     return [_mbtn("Play too", f"hunt:join:{user_id}", "bow")] if FEATURE_JOIN_IN and _ix_public.get() else []
 
 
+def first_time(user_id: str, what: str, text: str) -> str:
+    """``text`` the first time a player meets something, then never again."""
+    known = data[user_id].setdefault("_explained", [])
+    if what in known:
+        return ""
+    known.append(what)
+    mark_user_dirty(user_id)
+    return text
+
+
 def _hunt_claim_btns(user_id: str) -> list:
     """[the "Claim quest" button of a hunt result] while a finished quest waits, else []. See hunt:claim."""
     n = quests_ready(user_id) if FEATURE_HUNT_CLAIM else 0
@@ -15314,11 +15324,12 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
     if shard_drops:
         got = " · ".join(f"{SHARD_ICONS.get(r,'')} {n}× {_rarity_label(r)} Shard"
                          for r, n in shard_drops.items())
-        drop_bits.append(f"{emoji('gem')} **Shard drop:** {got}")
+        drop_bits.append(f"{emoji('gem')} **You found:** {got}"
+                         + first_time(user_id, "shard", "\n-# Shards are small pieces. Keep them and make crates with them in `/craft`."))
     if crate_drops:
         got = " · ".join(f"{CRATE_TIERS[n]['emoji']} {cnt}× **{n}**"
                          for n, cnt in crate_drops.items())
-        drop_bits.append(f"{emoji('crate_sample')} **Crate drop:** {got}")
+        drop_bits.append(f"{emoji('crate_sample')} **You found a crate:** {got}")
     auto_opened = result.get("auto_opened") or []
     for _ao in auto_opened:   # one block per crate: name on the first line, a bullet per reward
         drop_bits.append(f"{emoji('crate_sample')} **Auto-opened:** {_ao}")
@@ -18748,7 +18759,7 @@ def build_gamble_menu(user_id: str) -> list:
         f"### {_gi('dice')}Gamble\n"
         f"Balance: **◈ {data[user_id]['money']:,}**\n"
         f"Bet limit: **◈ {gamble_max_bet(user_id):,}** (it grows with your level)\n\n"
-        f"Choose a game. The odds are shown before you play, and most players lose a little over time."
+        f"Choose a game. You see your chance to win before you play. Most players lose a little money over time."
     )
     btns = [{"type": 2, "style": 1, "label": lbl, "emoji": emoji_partial(ico), "custom_id": f"gamble:menu:{g}:{user_id}"}
             for g, (lbl, ico, _, _) in GAMBLE_INFO.items()]
@@ -18758,7 +18769,7 @@ def build_gamble_menu(user_id: str) -> list:
         {"type": 1, "components": btns[3:6]},
         {"type": 1, "components": btns[6:]},
         {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "Responsible gambling", "emoji": emoji_partial('warning'),
+            {"type": 2, "style": 2, "label": "Play safe", "emoji": emoji_partial('warning'),
              "custom_id": f"gamble:warn:{user_id}"},
             {"type": 2, "style": 2, "label": "Menu",
              "custom_id": f"nav:menu:{user_id}"},
@@ -27110,8 +27121,10 @@ def season_progress(user_id: str, stat: str, amount: int = 1, *, absolute: bool 
         t["progress"] = min(t["target"], t["progress"] + max(0, int(amount)))
         if t["progress"] >= t["target"]:
             t["done"], t["claimed"] = True, False
-            st["notes"] = (st.get("notes", []) + [f"{SEASON_PASS['emoji']} Season task complete: {t['desc']} · "
-                                                  f"claim **+{t['xp']} Season XP** in `/season`"])[-SEASON_NOTES_MAX:]
+            st["notes"] = (st.get("notes", []) + [f"{SEASON_PASS['emoji']} Season task done: {t['desc']}. "
+                                                  f"Get **+{t['xp']} Season XP** in `/season`."
+                                                  + first_time(user_id, "season", " Season tasks are small extra goals. "
+                                                               "Season XP brings you free rewards.")])[-SEASON_NOTES_MAX:]
     mark_user_dirty(user_id)
 
 
@@ -27156,8 +27169,8 @@ def _season_autocollect(user_id: str, st: dict, old_tasks: list) -> None:
     for t in lost:
         _season_award(user_id, st, t)
     if lost:
-        st["notes"] = (st.get("notes", []) + [f"{SEASON_PASS['emoji']} {len(lost)} finished season task(s) you hadn't claimed were "
-                                              f"collected for you: **+{sum(t['xp'] for t in lost)} Season XP**"])[-SEASON_NOTES_MAX:]
+        st["notes"] = (st.get("notes", []) + [f"{SEASON_PASS['emoji']} You forgot to claim {len(lost)} finished season task{'s' if len(lost) != 1 else ''}. "
+                                              f"You get the points now: **+{sum(t['xp'] for t in lost)} Season XP**"])[-SEASON_NOTES_MAX:]
 
 
 def season_task_claim(user_id: str) -> tuple:

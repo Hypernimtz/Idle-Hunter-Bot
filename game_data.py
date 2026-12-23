@@ -1840,7 +1840,7 @@ ROLE_INFO = {
         "label": "Capture", "emoji": "🕸️",
         "track_risk": 0, "noise": 0, "ambush": 0.0, "dmg": 0.75, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.0,
         "capture_pp": 0.12, "lure": 0.35, "find_mult": 1.4,
-        "blurb": "Fight damage -25%. Finds quest animals and new species more often (35%), +40% event finds, +12% Perfect Catch on a Perfect Catch quest.",
+        "blurb": "Fight damage -25%. Finds quest animals and new species more often (35%), +40% event finds. +12% chance for a Perfect Catch while you have a quest for it.",
     },
     "hauler": {
         "label": "Hauler", "emoji": "🎒",
@@ -1858,7 +1858,7 @@ ROLE_INFO = {
         "label": "Balanced", "emoji": "⚖️",
         "track_risk": 0, "noise": 0, "ambush": 0.0, "dmg": 1.0, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.0,
         "capture_pp": 0.03, "lure": 0.0, "find_mult": 1.1,
-        "blurb": "No weak side. +10% event finds, +3% Perfect Catch on a Perfect Catch quest.",
+        "blurb": "No weak side. +10% event finds. +3% chance for a Perfect Catch while you have a quest for it.",
     },
 }
 
@@ -2129,7 +2129,7 @@ BIOME_RULES = {
     },
     "forest": {
         "name": "Thick Cover",
-        "blurb": "The plants hide you. On a trail, sneaking is safer (-10% risk) and rushing is louder (+6% risk).",
+        "blurb": "Plants hide you here. On a trail, **Sneak around** is safer (-10% risk). **Rush in** is not (+6% risk).",
         "fight": {"ambush": 0.10},
         "fight_blurb": "You can hide here: you surprise animals 10% more often.",
         "track": {"risk": {"flank": -10, "push": 6}},
@@ -5467,13 +5467,13 @@ POWER_ATTACK_DAMAGE_MULT  = 1.4
 #   blast that follows) · open -> Attack
 FIGHT_TELLS = {
     "quick":   {"icon": "⚡", "name": "Quick strike",  "power": 0.9, "best": "defend",
-                "tells": ["It darts in low and fast.", "It feints left, right, then lunges.", "It springs at you."],
+                "tells": ["It darts in low and fast.", "It feints left, right, then lunges.", "It jumps at you."],
                 "hint": "Press **Defend**: you block it and hit back."},
     "heavy":   {"icon": "💥", "name": "Crushing blow", "power": 1.9, "best": "dodge",
                 "tells": ["It rears back to its full height.", "It plants its weight and winds up.", "It raises everything it has over you."],
                 "hint": "Press **Dodge**. Then it can't defend itself, so attack."},
     "guard":   {"icon": "🛡️", "name": "On guard",      "power": 0.6, "best": "power",
-                "tells": ["It hunkers down and dares you to swing.", "It curls behind its thickest hide.", "It backs up, watching your hands."],
+                "tells": ["It hunkers down and dares you to swing.", "It turns its hard back to you.", "It backs up, watching your hands."],
                 "hint": "It protects itself, so Attack does little. Press **Power Attack**."},
     "charge":  {"icon": "🌀", "name": "Gathering power", "power": 0.0, "best": "power",
                 "tells": ["It goes still and draws a deep, deep breath.", "The air tightens around it."],
