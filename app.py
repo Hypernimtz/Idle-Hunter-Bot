@@ -98,7 +98,7 @@ from game_data import (
     TRACK_DOUBT_IF_MISLED, TRACK_DOUBT_IF_TRUE, TRACK_DOUBT_LINES, TRACK_SQUALL_RISK,
     FIGHT_TELLS, FIGHT_REPLIES, FIGHT_STYLES, CREATURE_FIGHT_STYLE, FIGHT_BLUR_HINT, FIGHT_HINTS_UNTIL,
     FIGHT_CORNERED_BELOW, FIGHT_CORNERED_DMG, FIGHT_CORNERED_OPENS, FIGHT_CORNERED_BLUR, fight_next_tell,
-    BIOME_RULES, biome_rule, biome_rule_line, ROLE_INFO, tool_role, tool_role_info, tool_shop_blurb, EXPLORE_ART,
+    BIOME_RULES, biome_rule, biome_rule_line, ROLE_INFO, tool_role, tool_role_info, tool_shop_blurb, tool_stats, EXPLORE_ART,
     EXPLORE_PROPS, EXPLORE_BIOME_PROPS, EXPLORE_BIG_ALWAYS, EXPLORE_BIG_SOMETIMES, EXPLORE_KIND_ART, EXPLORE_STAMPS,
     EXPLORE_GROUND, EXPLORE_GROUND_LAVA, EXPLORE_GROUND_WATER, EXPLORE_REALM_GROUND, EXPLORE_LANDMARK_PERMILLE_BY,
     HALLOWEEN_BIOME, HALLOWEEN_CANDY_DAILY_CAP, HALLOWEEN_TITLES,
@@ -1194,7 +1194,7 @@ def region_unlock_note(user_id: str, level: int, ups: int) -> str:
     if not new:
         return ""
     need = BIOME_TOOL_TIER.get(new[-1], 1)
-    tool = f" You need a **Tier {need}** tool to hunt there." if best_tool_tier(user_id) < need else ""
+    tool = f" You need a tool with **Power {need}** to hunt there." if best_tool_tier(user_id) < need else ""
     names = " and ".join(f"{BIOME_EMOJIS.get(b, '')} **{BIOME_NAMES.get(b, b)}**" for b in new)
     return f"\n-# 🔓 New region open: {names} — travel there from **World**.{tool}"
 
@@ -6715,7 +6715,7 @@ def idle_can_camp(user_id: str, biome: str) -> tuple[bool, str]:
         return False, f"{BIOME_NAMES[biome]} unlocks at Level {lvl_req:,}."
     tier_req  = BIOME_TOOL_TIER.get(biome, 1)
     if best_tool_tier(user_id) < tier_req:
-        return False, f"{BIOME_NAMES[biome]} needs a Tier {tier_req}+ tool (your best is Tier {best_tool_tier(user_id)})."
+        return False, f"{BIOME_NAMES[biome]} needs a tool with Power {tier_req} (your best has Power {best_tool_tier(user_id)})."
     return True, ""
 
 def _roll_idle_animal(user_id: str) -> str:
@@ -8926,7 +8926,7 @@ def _gear_summary(user_id: str) -> str:
     """One line about the tool in hand and what its role means right now."""
     tool = data[user_id].get("tool", "Bare Hands")
     role = tool_role_info(tool)
-    return f"{role['emoji']} **{tool}** · {role['label']} — {role['blurb']}"
+    return f"{role['emoji']} **{tool}** ({role['label']}): {tool_shop_blurb(tool)}"
 
 
 def _clip(text: str, limit: int) -> str:
@@ -8954,7 +8954,7 @@ def _gear_select_row(user_id: str, ctx: str, ref: str) -> dict | None:
         opts.append({"label": f"{n} · {r['label']}"[:100], "emoji": emoji_partial(tool_emoji(n)), "value": n,
                      "description": _clip(r["blurb"], 100), "default": n == equipped})
     return {"type": 1, "components": [{"type": 3, "custom_id": f"hunt:gear:{ctx}:{ref}:{user_id}",
-            "placeholder": "Swap gear...", "min_values": 1, "max_values": 1, "flows": {}, "options": opts}]}
+            "placeholder": "Swap gear (use another tool)", "min_values": 1, "max_values": 1, "flows": {}, "options": opts}]}
 
 
 def _track_meter_lines(tr: dict, rule: dict) -> str:
@@ -9559,8 +9559,8 @@ def _ex_shot_blocker(user_id: str) -> tuple[str, str]:
     if d.get("hunt_cd", 0) > time.time():
         return "cooldown", f"{emoji('cooldown')} Reloading — ready <t:{int(d['hunt_cd'])}:R>."
     if not can_hunt_biome(tool, d.get("biome", "village")):
-        return "blocked", (f"{emoji('cross_mark')} **{BIOME_NAMES[d['biome']]}** needs a Tier "
-                           f"{BIOME_TOOL_TIER.get(d['biome'], 1)}+ tool.")
+        return "blocked", (f"{emoji('cross_mark')} **{BIOME_NAMES[d['biome']]}** needs a tool with Power "
+                           f"{BIOME_TOOL_TIER.get(d['biome'], 1)}.")
     why = _ex_ammo_problem(user_id)
     if why:
         return "blocked", why
@@ -10368,7 +10368,7 @@ def explore_fire(user_id: str) -> dict:
             if res.get("verify"):
                 st["msg"] = f"{emoji('lock')} Verification required — use {_verify_cmd_ref()}."
             elif res.get("tool_locked"):
-                st["msg"] = f"{emoji('cross_mark')} **{res['biome_name']}** needs a Tier {res['req_tier']}+ tool."
+                st["msg"] = f"{emoji('cross_mark')} **{res['biome_name']}** needs a tool with Power {res['req_tier']}."
             elif res.get("no_ammo"):
                 st["msg"] = f"{emoji('warning')} **{res['tool_name']}** needs {res.get('ammo_type', 'ammo')} equipped."
             elif res.get("cooldown_ts"):
@@ -14550,6 +14550,7 @@ def _onb_shop_components(user_id: str) -> list | None:
     body = (f"### {emoji('gift')} Buy your first upgrade\n"
             f"{sold}You have **◈ {data[user_id]['money']:,}**.\n\n"
             f"{t['emoji']} **{ONBOARDING_TOOL}** · ◈ {price:,}\n"
+            f"-# {tool_stats(ONBOARDING_TOOL)}\n"
             "It helps you catch better animals. You keep it, and you use it right away.")
     if data[user_id]["money"] < price:
         body += f"\n\n{emoji('warning')} You need ◈ {price - data[user_id]['money']:,} more. Press **Skip Tutorial** and hunt to earn it."
@@ -14737,7 +14738,7 @@ def build_onboarding_components(user_id: str, tour: int | None = None) -> list:
             for p in STARTER_PACKS.values()
         )
         t = d.get("tool", "Bare Hands")
-        got = (f"{tool_emoji(t)} **{t}** is yours. You use it now.\n\n" if t != "Bare Hands" else "")
+        got = (f"{tool_emoji(t)} **{t}** is yours. You use it now.\n-# {tool_stats(t)}\n\n" if t != "Bare Hands" else "")
         body = (
             f"### {emoji('gift')} Pick a free gift\n"
             f"{got}"
@@ -14851,10 +14852,10 @@ def _travel_confirm_components(user_id: str, biome_key: str) -> list:
                      "emoji": emoji_partial("plane"), "custom_id": f"travel:confirm:{biome_key}:{user_id}"})
     if get_tool_tier(tool) < tier:
         if best_tool_tier(user_id) >= tier:
-            lines.append(f"{emoji('warning')} Needs a **tier {tier}** tool. You own one: equip it before you hunt here.")
+            lines.append(f"{emoji('warning')} Needs a tool with **Power {tier}**. You own one: use it before you hunt here.")
             btns.append({"type": 2, "style": 2, "label": "Equipment", "emoji": emoji_partial("wrench"), "custom_id": f"nav:equip:{user_id}"})
         else:
-            lines.append(f"{emoji('warning')} You can't hunt here yet: it needs a **tier {tier}** tool and your best is tier {best_tool_tier(user_id)}.")
+            lines.append(f"{emoji('warning')} You can't hunt here yet: it needs a tool with **Power {tier}** and your best has Power {best_tool_tier(user_id)}.")
             btns.append({"type": 2, "style": 2, "label": "Buy a tool", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop_tools:{user_id}"})
     seen, total = _guide_species_seen(user_id, biome_key)
     lines.append(f"{emoji('animal_fallback')} **{seen}/{total}** animals found here")
@@ -14909,7 +14910,7 @@ def _biome_select_row(user_id: str) -> dict:
         elif biome_key == current_biome and not traveling:
             desc = f"You are here · {r['region']}"
         elif needs_tool:
-            desc = f"{mins} min away · needs a tier {BIOME_TOOL_TIER.get(biome_key, 1)} tool"
+            desc = f"{mins} min away · needs a tool with Power {BIOME_TOOL_TIER.get(biome_key, 1)}"
         else:
             desc = f"{mins} min away · {r['region']}"
         opt = {
@@ -14982,7 +14983,7 @@ def build_world_components(user_id: str, goal_line: str = "") -> list:
         need = BIOME_TOOL_TIER.get(b, 1)
         mins = trip_minutes(user_id, b)
         lines.append(f"{BIOME_EMOJIS.get(b, '')} **{BIOME_NAMES[b]}** · " + (f"{mins} min" if mins > 0 else "right away")
-                     + (f" · needs a tier {need} tool" if need > tier else ""))
+                     + (f" · needs a tool with Power {need}" if need > tier else ""))
     if len(places) > 3:
         lines.append(f"-# and {len(places) - 3} more in the list below")
     if nxt:
@@ -15292,7 +15293,6 @@ def build_equip_components(user_id: str) -> list:
     d        = data[user_id]
     tool     = d.get("tool", "Bare Hands")
     owned    = sorted({t for t in d.get("owned_tools", []) if t in TOOLS} | {tool}, key=get_tool_tier, reverse=True)
-    t_info   = TOOLS[tool]
     needs    = tool_needs_ammo(tool)
     kind     = AMMO_TYPE_LABELS.get(get_tool_ammo_type(tool), "ammo") if needs else ""
     inv      = d.get("ammo_inv", {})
@@ -15308,13 +15308,13 @@ def build_equip_components(user_id: str) -> list:
     def perks(*bits):
         return " · ".join(b for b in bits if b)
 
-    n = t_info["multi_catch"]
     lines = [f"## {ph(emoji('equipment'))} Equipment",
-             f"{tool_emoji(tool)} **{tool}** · tier {get_tool_tier(tool)}",
-             "-# " + perks(f"{n} catch{'es' if n != 1 else ''} a hunt", pct(t_info["boost_luck"], "luck"), pct(t_info["boost_xp"], "XP"))]
+             f"{tool_emoji(tool)} **{tool}**",
+             f"-# {tool_stats(tool)}",
+             "-# More Power opens more regions and does more damage in fights."]
     if FEATURE_GEAR_ROLES:
         ri = tool_role_info(tool)
-        lines.append(f"-# {ri['emoji']} **{ri['label']}:** {ri['blurb']}")
+        lines.append(f"-# {ri['emoji']} **{ri['label']}:** {tool_shop_blurb(tool)}")
     if ammo:
         a = AMMO[ammo]
         lines.append(f"{ammo_emoji(ammo)} **{ammo}** ×{inv.get(ammo, 0):,}")
@@ -15354,7 +15354,7 @@ def build_equip_components(user_id: str) -> list:
     menus = []
     if len(owned) > 1:
         menus.append(menu("equip", "Change tool", [
-            {"label": f"{t} · tier {get_tool_tier(t)}" + (f" · {tool_role_info(t)['label']}" if FEATURE_GEAR_ROLES else ""), "value": t,
+            {"label": f"{t} · Power {get_tool_tier(t)}" + (f" · {tool_role_info(t)['label']}" if FEATURE_GEAR_ROLES else ""), "value": t,
              "emoji": emoji_partial(tool_emoji(t)), "default": t == tool,
              "description": _clip(tool_role_info(t)["blurb"] if FEATURE_GEAR_ROLES else TOOLS[t]["description"], 100)} for t in owned]))
     if my_ammo:
@@ -15469,13 +15469,10 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
             equipped = already and name == equipped_t
             _pr      = ev_price(t['price'], currency=t["currency"], gear=True)
             acc_emoji = None
-            _mc = t.get("multi_catch", 1)
-            catch_line = f"{_mc} catch{'es' if _mc != 1 else ''}/hunt"
-            if tool_needs_ammo(name):
-                catch_line += f" · needs **{AMMO_TYPE_LABELS.get(get_tool_ammo_type(name), 'ammo')}**"
+            needs_line = f"It needs **{AMMO_TYPE_LABELS.get(get_tool_ammo_type(name), 'ammo')}**" if tool_needs_ammo(name) else ""
             if already:
                 status_line = f"{emoji('check_mark')} Owned" + (" · Equipped" if equipped else "")
-                detail_line = catch_line
+                detail_line = needs_line
                 acc_label, acc_style, acc_dis = ("Equipped", 2, True) if equipped else ("Owned", 2, True)
             else:
                 is_gems    = t["currency"] == "gems"
@@ -15488,21 +15485,19 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                     status_line += (f" or ◈ {_short_num(TOOL_MONEY_PRICE[name])}"
                                     + ("" if d.get("prestige", 0) >= TOOL_MONEY_PRESTIGE else f" from Prestige {TOOL_MONEY_PRESTIGE}"))
                 if d.get("level", 1) < _need_lv:
-                    detail_line = f"Unlocks at **level {_need_lv:,}** (you're level {d.get('level', 1):,})."
+                    detail_line = f"Opens at **level {_need_lv:,}** (you are level {d.get('level', 1):,})."
                     acc_label, acc_style, acc_dis = f"Lv {_need_lv:,}", 2, True
                     acc_emoji = emoji_partial("lock")
                 elif can_afford:
-                    detail_line = f"{catch_line} · +{t['boost_luck']}% Luck · +{t['boost_xp']}% XP"
+                    detail_line = needs_line
                     acc_label, acc_style, acc_dis = "Buy", 1, False
                 else:
-                    detail_line = f"{catch_line} · {cur_icon} {_shop_price_str(_pr - balance)} to go"
+                    detail_line = " · ".join(x for x in (needs_line, f"You need {cur_icon} {_shop_price_str(_pr - balance)} more") if x)
                     acc_label, acc_style, acc_dis = "Locked", 2, True
                     acc_emoji = emoji_partial("lock")
-            _role_tag = (f" · {tool_role_info(name)['emoji']} {tool_role_info(name)['label']}"
-                         if FEATURE_GEAR_ROLES else "")
             content = (f"{t['emoji']} **{name}** · {status_line}\n"
-                       f"-# Tier {t['tier']}{_role_tag} · {detail_line}"
-                       + (f"\n-# {tool_shop_blurb(name)}" if FEATURE_GEAR_ROLES else ""))
+                       f"-# {tool_stats(name)}" + (f"\n-# {detail_line}" if detail_line else "")
+                       + (f"\n-# {tool_role_info(name)['emoji']} {tool_role_info(name)['label']}: {tool_shop_blurb(name)}" if FEATURE_GEAR_ROLES else ""))
             accessory = {"type": 2, "style": acc_style,
                 "label": acc_label,
                 "custom_id": f"shop:tool_buy_acc:{name}:{user_id}",
@@ -15679,7 +15674,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                                else f"You need {cur_icon} {_shop_price_str(_pr - balance)} more.")
             content  = (
                 f"### {v['emoji']} {name}\n"
-                f"Tier {v['tier']} · {status_line}\n"
+                f"{status_line}\n"
                 f"-# {detail_line}"
             )
             acc_emoji = None
@@ -16341,7 +16336,7 @@ def _idle_biome_select(user_id: str) -> dict:
             desc = f"Opens at level {lvl_req:,}"
             em   = emoji_partial("lock")
         elif tier < tier_req:
-            desc = f"Needs a tier {tier_req} tool"
+            desc = f"Needs a tool with Power {tier_req}"
             em   = emoji_partial("lock")
         else:
             desc = f"About {crew * IDLE_BASE_CATCH_RATE / (1 + tier_req * 0.12):.1f} animals an hour"
@@ -21790,7 +21785,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 return
             if result.get("tool_locked"):
                 await send_ephemeral_v2(interaction,
-                    f"{emoji('cross_mark')} **{result['biome_name']}** needs Tier {result['req_tier']}+. Use </equip:{COMMAND_ID.get('equip','0')}>",
+                    f"{emoji('cross_mark')} **{result['biome_name']}** needs a tool with Power {result['req_tier']}. Use </equip:{COMMAND_ID.get('equip','0')}>",
                     0xE74C3C)
                 return
             if result.get("no_ammo"):
@@ -22024,7 +22019,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     return
                 if result.get("tool_locked"):
                     await send_ephemeral_v2(interaction,
-                        f"{emoji('cross_mark')} **{result['biome_name']}** needs Tier {result['req_tier']}+.",
+                        f"{emoji('cross_mark')} **{result['biome_name']}** needs a tool with Power {result['req_tier']}.",
                         0xE74C3C)
                     return
                 if result.get("no_ammo"):
@@ -25616,7 +25611,7 @@ async def hunt_cmd(interaction: discord.Interaction):
     
     if result.get("tool_locked"):
         await send_ephemeral_v2(interaction,
-            f"{emoji('cross_mark')} **{result['biome_name']}** needs Tier {result['req_tier']}+. "
+            f"{emoji('cross_mark')} **{result['biome_name']}** needs a tool with Power {result['req_tier']}. "
             f"Use </shop:{COMMAND_ID.get('shop','0')}> or </equip:{COMMAND_ID.get('equip','0')}>.",
             0xE74C3C)
         return
@@ -28020,7 +28015,7 @@ def _info_render_biome(key: str):
     myths = BIOME_MYTHS.get(key, [])
     lines = [
         f"{emoji('location_pin')} {reg['region']}, {reg['continent']}",
-        f"Opens at **level {lvl:,}** with a **tier {tier}** tool" + (f" ({at_tier[0]})" if at_tier else ""),
+        f"Opens at **level {lvl:,}** with a tool of **Power {tier}**" + (f" ({at_tier[0]})" if at_tier else ""),
         f"Animals: ◈ {min(vals):,} to ◈ {max(vals):,}, {min(xps):,} to {max(xps):,} XP",
         "Rarities: " + " ".join(RARITY_ICONS.get(r, r.title()) for r in rar),
     ]
@@ -28043,8 +28038,8 @@ def _info_render_tool(key: str):
     unlockable = [BIOME_NAMES[b] for b, _ in BIOME_LEVELS
                   if BIOME_TOOL_TIER.get(b, 1) <= t["tier"]]
     lines = [
-        f"**Tier {t['tier']}** · " + (_info_price(t['price'], t['currency']) if t['price'] else "free"),
-        f"Catches **{t['multi_catch']}** a hunt" + (f" · +{t['boost_luck']}% luck" if t['boost_luck'] else "") + (f" · +{t['boost_xp']}% XP" if t['boost_xp'] else ""),
+        f"**{tool_stats(key)}**",
+        "Price: " + (_info_price(t['price'], t['currency']) if t['price'] else "free"),
         *([f"{tool_role_info(key)['emoji']} **{tool_role_info(key)['label']}:** {tool_role_info(key)['blurb']}"] if FEATURE_GEAR_ROLES else []),
         ("Ammo: " + ", ".join(n for n, a in AMMO.items() if a["ammo_type"] == at)) if at else "Needs no ammo",
     ]

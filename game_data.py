@@ -1828,49 +1828,49 @@ ROLE_INFO = {
         "label": "Quiet", "emoji": "🤫",
         "track_risk": -15, "noise": -1, "ambush": 0.20, "dmg": 0.75, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.0,
         "capture_pp": 0.0, "lure": 0.0, "find_mult": 1.0,
-        "blurb": "Tracking -15% spook, quiet, +20% ambush chance. Hits 25% lighter.",
+        "blurb": "Fight damage -25%. On a trail -15% risk, and you surprise animals 20% more often.",
     },
     "power": {
-        "label": "Power", "emoji": "💥",
+        "label": "Strong", "emoji": "💥",
         "track_risk": 10, "noise": 2, "ambush": 0.0, "dmg": 1.5, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.0,
         "capture_pp": 0.0, "lure": 0.0, "find_mult": 1.0,
-        "blurb": "Hits 50% harder in fights. Clumsy on a trail: +10% spook, very loud.",
+        "blurb": "Loud: +10% risk on a trail. Fight damage +50%.",
     },
     "capture": {
         "label": "Capture", "emoji": "🕸️",
         "track_risk": 0, "noise": 0, "ambush": 0.0, "dmg": 0.75, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.0,
         "capture_pp": 0.12, "lure": 0.35, "find_mult": 1.4,
-        "blurb": "Lures quest targets and new species (35%), +12% Perfect Catch on a Perfect Catch quest, +40% event finds. Hits 25% lighter.",
+        "blurb": "Fight damage -25%. Finds quest animals and new species more often (35%), +40% event finds, +12% Perfect Catch on a Perfect Catch quest.",
     },
     "hauler": {
         "label": "Hauler", "emoji": "🎒",
         "track_risk": 5, "noise": 1, "ambush": 0.0, "dmg": 0.75, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.6,
         "capture_pp": 0.0, "lure": 0.0, "find_mult": 1.0,
-        "blurb": "+60% crate drops. Heavy: hits 25% lighter, +5% spook on a trail.",
+        "blurb": "Fight damage -25%, +5% risk on a trail. You find 60% more crates.",
     },
     "slayer": {
         "label": "Slayer", "emoji": "🐉",
         "track_risk": 4, "noise": 1, "ambush": 0.0, "dmg": 0.9, "myth_dmg": 1.9, "myth_enc": 1.4, "crate": 1.0,
         "capture_pp": 0.0, "lure": 0.0, "find_mult": 1.0,
-        "blurb": "Mythicals: +40% encounter chance and 90% more damage in their fights. 10% lighter on animals, +4% spook.",
+        "blurb": "Animal fight damage -10%, +4% risk on a trail. You meet 40% more Mythicals and do 90% more damage to them.",
     },
     "balanced": {
-        "label": "All-rounder", "emoji": "⚖️",
+        "label": "Balanced", "emoji": "⚖️",
         "track_risk": 0, "noise": 0, "ambush": 0.0, "dmg": 1.0, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.0,
         "capture_pp": 0.03, "lure": 0.0, "find_mult": 1.1,
-        "blurb": "No weakness, no speciality: +3% Perfect Catch on a Perfect Catch quest, +10% event finds.",
+        "blurb": "No weak side. +10% event finds, +3% Perfect Catch on a Perfect Catch quest.",
     },
 }
 
 
-# What the shop says about the first tools, for people who don't know "spook" or "ambush" yet. Same perks as "blurb".
+# What the shop says about the first tools, without numbers. Same perks as "blurb". The strong side comes last.
 ROLE_PLAIN = {
-    "quiet":    "Animals you track run away less. Weaker in fights.",
-    "power":    "Hits much harder in fights. Noisy when you track.",
-    "capture":  "Finds quest animals and new species more often. Weaker in fights.",
-    "hauler":   "Finds more crates. Weaker in fights.",
-    "slayer":   "Meets more Mythical creatures and hits them much harder.",
-    "balanced": "Good at everything, best at nothing.",
+    "quiet":    "Not the strongest in fights, but fewer animals run away from you.",
+    "power":    "A bit loud, but it hits much harder in fights.",
+    "capture":  "Not the strongest in fights, but good for quests and new species.",
+    "hauler":   "Not the strongest in fights, but it finds more crates.",
+    "slayer":   "The best against Mythicals (monsters). You also meet more of them.",
+    "balanced": "No weak side. Good for everything.",
 }
 ROLE_PLAIN_MAX_TIER = 7
 
@@ -1878,6 +1878,17 @@ ROLE_PLAIN_MAX_TIER = 7
 def tool_shop_blurb(tool_name: str) -> str:
     role = tool_role(tool_name)
     return ROLE_PLAIN[role] if TOOLS[tool_name]["tier"] <= ROLE_PLAIN_MAX_TIER else ROLE_INFO[role]["blurb"]
+
+
+TOOL_POWER_MAX = max(t["tier"] for t in TOOLS.values() if t["tier"] < 100)
+
+
+def tool_stats(tool_name: str) -> str:
+    """The one line about a tool's numbers, the same before and after buying it. Power is the tool's tier."""
+    t = TOOLS[tool_name]
+    n = t.get("multi_catch", 1)
+    return (f"Luck +{t['boost_luck']}%, XP +{t['boost_xp']}%, Power {t['tier']}" + (f" of {TOOL_POWER_MAX}" if t["tier"] <= TOOL_POWER_MAX else "")
+            + (f", {n} animals a hunt" if n > 1 else ""))
 
 
 def tool_role(tool_name: str) -> str:
@@ -4890,7 +4901,7 @@ QUEST_TEMPLATES = [
     # ── Tools ─────────────────────────────────
     {
         "id":          "use_tool_tier",
-        "description": "Hunt **{count}** times using a Tier **{tier}**+ tool.",
+        "description": "Hunt **{count}** times with a tool of Power **{tier}** or more.",
         "icon":        emoji('equipment'),
         "stat":        "tool_tier_hunts",
         "base_count":  10,

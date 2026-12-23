@@ -178,7 +178,7 @@ def test_the_tutorial_shop_is_one_tool_and_skip_is_always_last():
 
 
 # ── B3: words a beginner knows ──
-HARD = r"—|–|\b(loop|edge|flavou?r|equal in strength|spook\w*|ambush\w*|lighter|haul|station|modest|speciality|bolted|cryptid|lead)\b"
+HARD = r"—|–|\b(loop|edge|flavou?r|equal in strength|spook\w*|ambush\w*|lighter|haul|station|modest|speciality|bolted|cryptid|tier|all-rounder)\b"
 
 
 def _beginner_screens():
@@ -218,7 +218,7 @@ def test_the_first_screens_have_no_hard_words_and_no_long_dashes():
     import re
     bad = []
     for name, p in _beginner_screens().items():
-        if name in ('equip', 'track', 'fight', 'shop ammo'):
+        if name in ('track',):
             continue
         check_caps(p)
         words = text(p) + " ".join(str(c.get("label", "")) for c in walk(p))
@@ -237,6 +237,37 @@ def test_every_line_of_a_fight_and_every_region_rule_is_plain():
             said += [app._fight_hit_line(a, m, 5), app._fight_taken_line("x", a, m, 5), app._fight_taken_line("x", a, m, 0)]
     for s in said:
         assert not re.search(HARD + r"|\bsaps?\b", s, re.I), s
+
+
+# ── B4: one plain line of numbers per tool ──
+def test_a_tool_shows_the_same_numbers_before_and_after_buying():
+    import game_data as gd
+    assert gd.tool_stats("Spear") == "Luck +3%, XP +3%, Power 4 of 20"
+    assert gd.tool_stats("Longbow").endswith("Power 6 of 20, 2 animals a hunt")
+    d = _setup(money=10 ** 12, gems=10 ** 6, level=1000, prestige=50)
+    for name in gd.TOOLS:
+        line = gd.tool_stats(name)
+        app._tool_shop_page[U] = [n for n, _ in app.get_all_tools_sorted()].index(name) // app.SHOP_PER_PAGE
+        d["owned_tools"], d["tool"] = ["Bare Hands"], "Bare Hands"
+        before = app.build_shop_components(U, "tools")
+        d["owned_tools"], d["tool"] = ["Bare Hands", name], name
+        after = app.build_shop_components(U, "tools")
+        check_caps(before), check_caps(after)
+        assert line in text(before) and line in text(after) and line in text(app.build_equip_components(U)), name
+        assert line in str(app._info_render_tool(name)), name
+
+
+def test_a_tool_is_praised_last_and_nothing_says_tier():
+    import re
+    import game_data as gd
+    for role, words in {**gd.ROLE_PLAIN, **{k: v["blurb"] for k, v in gd.ROLE_INFO.items()}}.items():
+        assert not re.search(r"weaker|lighter|spook|ambush|worse", words, re.I) and not words.rstrip(".").endswith("-25%"), role
+    d = _setup(level=60, tool="Slingshot", owned_tools=["Bare Hands", "Slingshot"], biome="small_desert")
+    need = gd.BIOME_TOOL_TIER["small_desert"]
+    d["hunt_cd"] = 0
+    said = [text(app.build_world_components(U)), text(app._travel_confirm_components(U, "small_desert")), app.idle_can_camp(U, "small_desert")[1],
+            app._ex_shot_block(U)[1] if hasattr(app, "_ex_shot_block") else ""]
+    assert all("tier" not in s.lower() for s in said) and all(f"Power {need}" in s or f"Power **{need}" in s for s in said[1:3]), said
 
 
 if __name__ == "__main__":
