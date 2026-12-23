@@ -39,7 +39,7 @@ def _user(uid, **over):
 
 
 def _quest(qid, done=True, **over):
-    return dict({"id": qid, "stat": "x", "label": "Catch 3 animals", "goal": 3, "progress": 3 if done else 1, "completed": done, "claimed": False,
+    return dict({"id": qid, "template": app.QUEST_TEMPLATES[0]["id"], "stat": "x", "label": "Catch 3 animals", "goal": 3, "progress": 3 if done else 1, "completed": done, "claimed": False,
                  "xp_reward": 10, "money_reward": 100}, **over)
 
 
@@ -181,6 +181,74 @@ def test_play_too_starts_the_friends_own_hunt():
         app.data.pop(B)                                                               # someone brand new: the tutorial
         out = c.press(B, f"hunt:join:{A}", **SERVER)
         assert [k for k, _ in out] == ["private"] and f"onb:hunt:{B}" in out[0][1]
+
+
+# ── A4: back after a day ──────────────────────────────────────
+def _away(uid, hours):
+    app.data[uid]["stats"]["last_active_ts"] = time.time() - hours * 3600
+    app.track_play_time(uid)
+
+
+def test_the_first_hunt_after_a_day_away_says_what_waits_once():
+    with tg._InServer(), tg._Clicks() as c:
+        tr._reset()
+        d = _user(A)
+        d["stats"]["lifetime_hunts"] = 500
+        d["last_daily_date"], d["quests"] = "2020-01-01", [_quest("q1")]
+        d["idle"]["haul"] = ["Rabbit"] * 7
+        _away(A, 5)
+        assert "Welcome back" not in c.press(A, f"hunt:again:{A}", **SERVER)[0][1]
+        _away(A, 21)
+        text = c.press(A, f"hunt:again:{A}", **SERVER)[0][1]
+        assert "**Welcome back!** Waiting for you: your daily reward, 1 finished quest and 7 animals in your camp." in text
+        assert json.loads(text)[0]["components"][1]["components"][0]["custom_id"] == f"daily:claim:{A}"
+        _buttons(text)
+        assert "Welcome back" not in c.press(A, f"hunt:again:{A}", **SERVER)[0][1]     # once
+
+
+def test_the_return_line_only_says_what_is_true():
+    tr._reset()
+    d = _user(A)
+    app.track_play_time(A)                                                            # a first visit is not a return
+    assert not d.get("_back")
+    panel = app.build_menu_components(A, "Ann")
+    _away(A, 30)
+    assert app.return_card(A, panel) is panel and not d.get("_back")                  # nothing waits: no line
+    d["quests"] = [_quest("q1")]
+    _away(A, 30)
+    menu = app.return_card(A, app.build_menu_components(A, "Ann"), "quests:claimall")
+    assert "Waiting for you: 1 finished quest." in json.dumps(menu) and len(menu) == 2
+    _buttons(menu)                                                                    # the same button is not there twice
+    d["quests"], d["idle"]["haul"] = [], ["Rabbit"]
+    d["travel"] = {"dest": "forest", "arrive_ts": time.time() + 600}
+    assert app.is_traveling(A)
+    _away(A, 30)
+    assert app.return_card(A, panel) is panel                                         # a camp nobody can empty on a trip
+
+
+def test_the_return_line_is_on_the_explore_map_too():
+    class Interaction:
+        pass
+    sent = []
+
+    async def smart(interaction, comps):
+        sent.append(comps)
+
+    async def no_picture(uid):
+        return None
+    saved = app.smart_update_v2, app.explore_image
+    app.smart_update_v2, app.explore_image = smart, no_picture
+    try:
+        tr._reset()
+        d = _user(A, explore_mode=True)
+        d["last_daily_date"] = "2020-01-01"
+        _away(A, 21)
+        run(app.explore_show(Interaction(), A))
+        run(app.explore_show(Interaction(), A))
+        assert "Waiting for you: your daily reward." in json.dumps(sent[0]) and len(sent[1]) == 1
+        _buttons(sent[0])
+    finally:
+        app.smart_update_v2, app.explore_image = saved
 
 
 def _all_tests():

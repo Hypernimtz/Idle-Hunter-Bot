@@ -390,6 +390,7 @@ HALLOWEEN_ALWAYS         = _flag("HALLOWEEN_ALWAYS", "0")     # keep Halloween L
 FEATURE_EXPLORE          = _flag("FEATURE_EXPLORE")           # on-foot map hunting (also needs the per-player setting)
 FEATURE_GUILD_WELCOME    = _flag("FEATURE_GUILD_WELCOME")     # one public card when the bot is added to a server
 FEATURE_JOIN_IN          = _flag("FEATURE_JOIN_IN")           # newcomers: tutorial from anyone's panel, then hunts others can see
+FEATURE_RETURN_CARD      = _flag("FEATURE_RETURN_CARD")       # back after a day: one line of what waits, once
 FEATURE_HUNT_CLAIM       = _flag("FEATURE_HUNT_CLAIM")        # "Claim quest" right on a hunt result
 
 # Feature-gated background loops defined later in the file register themselves
@@ -11226,7 +11227,7 @@ async def _send_png_panel(interaction, comps: list, png: bytes, fname: str, *, n
 async def explore_show(interaction, user_id: str, *, new: bool = False, ephemeral: bool = False) -> None:
     """Send / update the Explore panel with its map image attached (falls back to text-only)."""
     png = await explore_image(user_id)
-    comps = build_explore_components(user_id, image=png is not None)
+    comps = return_card(user_id, build_explore_components(user_id, image=png is not None))
     if png is None:
         if new:
             await send_v2_followup(interaction, comps, ephemeral=ephemeral)
@@ -11237,7 +11238,7 @@ async def explore_show(interaction, user_id: str, *, new: bool = False, ephemera
         await _send_png_panel(interaction, comps, png, "explore.png", new=new, ephemeral=ephemeral)
     except discord.HTTPException:
         logger.exception("explore image upload failed; sending the panel without it")
-        plain = build_explore_components(user_id, image=False)
+        plain = comps[:-1] + build_explore_components(user_id, image=False)
         if new:
             await send_v2_followup(interaction, plain, ephemeral=ephemeral)
         else:
@@ -13631,6 +13632,40 @@ def _menu_goal(user_id: str) -> tuple:
     goals = three_goals_lines(user_id)
     soon = next((g for g in goals if "**Now:**" not in g), "")
     return f"{emoji('target')} " + (re.sub(r"^.*?:\*\* ", "Next: ", soon) if soon else "Nothing to collect. Go hunting!"), hunt
+
+
+RETURN_CARD_AFTER_SEC = 20 * 3600
+
+
+def return_card(user_id: str, panel: list, claim: str = "hunt:claim") -> list:
+    """``panel`` with one short line on top for a player who is back after a day: what waits for them, and the one most
+    useful button. Shown once per return; nothing is added when nothing waits. ``claim``: where the quest button goes."""
+    d = data[user_id]
+    if not d.pop("_back", None):
+        return panel
+    mark_user_dirty(user_id)
+    if not FEATURE_RETURN_CARD:
+        return panel
+    quest_rolls_if_needed(user_id)             # drops what is too old to claim
+    waits, btns = [], []
+    if d.get("last_daily_date", "") != today_utc():
+        waits.append("your daily reward")
+        btns.append(_mbtn("Claim daily", f"daily:claim:{user_id}", "daily", 3))
+    n = quests_ready(user_id)
+    if n:
+        waits.append(f"{n} finished quest{'s' if n != 1 else ''}")
+        btns.append(_mbtn(f"Claim {n} quests" if n > 1 else "Claim quest", f"{claim}:{user_id}", "gift", 3))
+    n = 0 if is_traveling(user_id) else idle_pending_preview(user_id)          # nobody can empty the camp on a trip
+    if n:
+        waits.append(f"{n:,} animal{'s' if n != 1 else ''} in your camp")
+        btns.append(_mbtn("Open camp", f"nav:idle:{user_id}", "idle_camp", 3))
+    if not waits:
+        return panel
+    what = waits[0] if len(waits) == 1 else ", ".join(waits[:-1]) + " and " + waits[-1]
+    card = [{"type": 10, "content": f"**Welcome back!** Waiting for you: {what}."}]
+    if f'"{btns[0]["custom_id"]}"' not in json.dumps(panel):                   # the panel below may have that very button
+        card.append({"type": 1, "components": btns[:1]})
+    return [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": card}, *panel]
 
 
 def build_menu_components(user_id: str, display_name: str) -> list:
@@ -19711,6 +19746,8 @@ def track_play_time(user_id: str, now: float | None = None) -> None:
     gap = now - float(st.get("last_active_ts", 0) or 0)
     if 0 < gap <= PLAY_SESSION_GAP_SEC:
         st["play_seconds"] = float(st.get("play_seconds", 0) or 0) + gap
+    if gap >= RETURN_CARD_AFTER_SEC and st.get("last_active_ts"):
+        data[user_id]["_back"] = True          # the next hunt or menu says what waits (return_card)
     st["last_active_ts"] = now
     mark_user_dirty(user_id)
 
@@ -21817,7 +21854,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     0xE67E22)
                 return
             data[actor]["_display_name"] = interaction.user.display_name
-            await hunt_reply(interaction, build_hunt_components(actor, result), actor, owner=is_owner)
+            await hunt_reply(interaction, return_card(actor, build_hunt_components(actor, result)), actor, owner=is_owner)
             await maybe_send_hunt_tip(interaction, result)
             await _hunters_path_notify(interaction, actor, result.get("hunters_path_result"))
             return
@@ -25291,7 +25328,7 @@ async def menu_cmd(interaction: discord.Interaction):
     if not user_id: return
     if await _maybe_onboard(interaction, user_id):
         return
-    await send_v2_followup(interaction, build_menu_components(user_id, interaction.user.display_name))
+    await send_v2_followup(interaction, return_card(user_id, build_menu_components(user_id, interaction.user.display_name), "quests:claimall"))
     await check_everything(interaction, str(interaction.user.id))
 
 @bot.tree.command(name="profile", description="See your stats, records and hunt log, or another player's")
@@ -25637,7 +25674,7 @@ async def hunt_cmd(interaction: discord.Interaction):
             0xE67E22)
         return
     data[user_id]["_display_name"] = interaction.user.display_name
-    await send_v2_followup(interaction, build_hunt_components(user_id, result))
+    await send_v2_followup(interaction, return_card(user_id, build_hunt_components(user_id, result)))
     await maybe_send_hunt_tip(interaction, result)
     await _hunters_path_notify(interaction, user_id, result.get("hunters_path_result"))
     await check_everything(interaction, user_id)
