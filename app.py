@@ -19772,6 +19772,8 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
         await smart_update_v2(interaction, build_quests_components(user_id))
     elif panel == "shop_tools":
         await smart_update_v2(interaction, build_shop_components(user_id, "tools"))
+    elif panel == "use":
+        await smart_update_v2(interaction, build_use_components(user_id))
     elif panel == "shop_ammo":
         await smart_update_v2(interaction, build_shop_components(user_id, "ammo"))
     elif panel == "hpath":

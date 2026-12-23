@@ -459,7 +459,10 @@ def test_use_lists_what_you_own_and_uses_it_once_per_click():
     with tr.Harness():
         run(tr._double_click(U, f"use:go:30:5:{crate}:{U}"))
     assert d["crate_inv"][crate] == 25
+    d.update(crate_inv={crate: 25}, healing_inv={"Bandage": 2}, items={"Lucky Hammer": 2, "Scratch Pad": 1})   # (crates can hold items too)
     assert "Open all 25" in buttons(app.build_use_card_components(U, crate))
+    assert fits(click(U, f"nav:use:{U}")[0][-1])
+    d["health"]["hp"] = 10
     app._use_busy.clear()
     with tr.Harness() as h:
         run(tr._double_click(U, f"use:go:2:1:Bandage:{U}"))
