@@ -34105,6 +34105,7 @@ def _tm_new(region: str, chan=0, guild=0) -> dict:
 
 TEAM_COLOURS = {1: ((230, 126, 34), "🟠"), 2: ((41, 121, 230), "🔵"), 3: ((26, 158, 90), "🟢"), 4: ((150, 80, 200), "🟣")}
 _TM_DOG_COLOUR = (128, 84, 46)
+_TM_STRIP = 14                                  # a dark strip above the field, so the rings of the top row have room
 _tm_ground: _OrderedDict = _OrderedDict()       # (seed, biome, art pieces loaded) -> finished ground (RGB), the last few fields
 
 
@@ -34213,10 +34214,11 @@ def _tm_put_rings(canvas, d, T: int, tx: int, ty: int, need: int, rings: list) -
     size, gap = (26, 3) if need < 3 else (22, 2)
     w, h = need * size + (need + 1) * gap + 4, size + 8
     cx = max(w // 2 + 1, min(canvas.width - w // 2 - 1, tx * T + T // 2))
-    y, full = max(0, ty * T - 9), len(rings) >= need
+    top, full = ty * T + _TM_STRIP, len(rings) >= need
+    y = top - _TM_STRIP
     if full:
-        d.rectangle([tx * T + 1, ty * T + 1, tx * T + T - 2, ty * T + T - 2], outline=(20, 20, 20, 255), width=7)
-        d.rectangle([tx * T + 2, ty * T + 2, tx * T + T - 3, ty * T + T - 3], outline=(255, 221, 40, 255), width=4)
+        d.rectangle([tx * T + 1, top + 1, tx * T + T - 2, top + T - 2], outline=(20, 20, 20, 255), width=7)
+        d.rectangle([tx * T + 2, top + 2, tx * T + T - 3, top + T - 3], outline=(255, 221, 40, 255), width=4)
     d.rounded_rectangle([cx - w // 2, y, cx + w // 2, y + h], radius=h // 2, fill=(255, 221, 40, 255) if full else (28, 28, 36, 235),
                         outline=(20, 20, 20, 255) if full else (255, 255, 255, 235), width=2)
     for i in range(need):
@@ -34237,7 +34239,7 @@ def _tm_render(snap: dict) -> bytes:
         _tm_put_hunter(canvas, d, T, h["tx"], h["ty"], h["n"], h["down"])
     for a in snap["animals"]:
         cx, cy = a["tx"] * T, a["ty"] * T
-        size = 1.0 if a["big"] else .5 + .2 * min(1.0, a["hp"] / 100)
+        size = .95 if a["big"] else .5 + .2 * min(1.0, a["hp"] / 100)
         d.ellipse([cx + T * .16, cy + T * .76, cx + T * .84, cy + T * .97], fill=(0, 0, 0, 70),
                   outline=(214, 48, 49, 255) if a["big"] else None, width=4)
         _ex_pasted(canvas, _ex_sprites.get(a["name"]) or _ex_sprite_fallback(a["name"], 128), a["tx"], a["ty"], T, size)
@@ -34247,6 +34249,9 @@ def _tm_render(snap: dict) -> bytes:
                 d.line([(cx + T * .08, cy + T * (.40 + .13 * i)), (cx + T * .92, cy + T * (.40 + .13 * i))], fill=(240, 232, 208, 255), width=2)
         if a["mood"] == "flee":
             d.text((cx + T - 11, cy + T * .66), "!", font=_ex_font(34), fill=(255, 240, 90, 255), anchor="mm", stroke_width=4, stroke_fill=(20, 20, 20, 255))
+    full = _PILImage.new("RGB", (canvas.width, canvas.height + _TM_STRIP), (28, 28, 36))
+    full.paste(canvas, (0, _TM_STRIP))
+    canvas, d = full, _PILDraw.Draw(full, "RGBA")
     for a in snap["animals"]:                                     # last, so nothing ever covers a ring
         _tm_put_rings(canvas, d, T, a["tx"], a["ty"], a["need"], a["rings"])
     buf = _io.BytesIO()

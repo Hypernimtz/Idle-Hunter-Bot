@@ -374,6 +374,27 @@ def test_no_role_is_a_burden():
         assert base - .2 < s < base + .2, (r, s, base)
 
 
+# ── the picture ──────────────────────────────────────────────
+
+def test_the_picture_draws_in_every_region_and_the_ground_is_drawn_once():
+    tr._reset()
+    calls = []
+    keep, app._ex_render = app._ex_render, lambda snap: calls.append(1) or keep(snap)
+    try:
+        for biome, _ in app.BIOME_LEVELS:
+            p = _hunt([A, B, C, D], field=2, region=biome)
+            p["hunters"][A]["down"] = 1
+            p["st"]["animals"][0]["mood"], p["st"]["animals"][1]["mood"] = "flee", "held"
+            app._tm_ground.clear()
+            calls.clear()
+            for _ in range(3):
+                png = app._tm_render(app._tm_snapshot(p))
+            assert png[:4] == b"\x89PNG" and len(png) < 900_000 and len(calls) == 1, biome
+        assert len(app._tm_text_field(p).split("\n")) == 7 + 4
+    finally:
+        app._ex_render = keep
+
+
 def _print_sim():
     tr._reset()
     for name, modes in (("alone + dog, good", ["team"]), ("alone + dog, normal", ["ok"]), ("2 normal", ["ok"] * 2), ("3 normal", ["ok"] * 3), ("4 normal", ["ok"] * 4),
