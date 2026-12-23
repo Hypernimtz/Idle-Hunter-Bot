@@ -122,6 +122,7 @@ from game_data import (
     CAMP_RATIONS_COLLECT_CAP, CAMP_REST_IDLE_SEC,
     SCRATCH_PAD_GRID_SIZE, SCRATCH_PAD_COLS, SCRATCH_PAD_PRIZE_COUNT, SCRATCH_PAD_MAX_PICKS,
     SCRATCH_PAD_REWARDS, roll_scratch_pad_prize,
+    OWN_DROP_MIN_TOTAL, OWN_DROP_MIN_SHARE, OWN_DROP_PEOPLE, OWN_DROP_SECS,
     VOTE_URL, VOTE_COOLDOWN_HOURS, VOTE_REWARDS, VOTE_CLAIM_WINDOW_HOURS, TOPGG_VOTE_URL, VOTE_GEM_CLAIMS_PER_DAY,
     DAILY_STREAK_FULL_DAYS, DAILY_STREAK_SLOW_PER_DAY, DAILY_STREAK_MAX_BONUS,
     # Quests
@@ -395,6 +396,7 @@ FEATURE_REGION_FOUND     = _flag("FEATURE_REGION_FOUND")      # all animals of a
 FEATURE_HUNT_CLAIM       = _flag("FEATURE_HUNT_CLAIM")        # "Claim quest" right on a hunt result
 FEATURE_GOAL_ON_CARDS    = _flag("FEATURE_GOAL_ON_CARDS")     # the server's weekly goal on hunt cards, one card when it is reached
 FEATURE_OWNER_SCREEN     = _flag("FEATURE_OWNER_SCREEN")      # "For server owners": from /help and the welcome card
+FEATURE_OWN_DROPS        = _flag("FEATURE_OWN_DROPS")         # "Start a drop" there, paid from the presser's own money
 FEATURE_REMIND_ME        = _flag("FEATURE_REMIND_ME")         # "Remind me" buttons on /vote and /daily (a DM, only for players who press it)
 
 # Feature-gated background loops defined later in the file register themselves
@@ -18342,7 +18344,7 @@ def can_manage_server(interaction) -> bool:
     return False
 
 
-def build_owner_components(user_id: str, manager: bool = False, back: bool = True, note: str = "") -> list:
+def build_owner_components(user_id: str, manager: bool = False, back: bool = True, note: str = "", guild_id=None) -> list:
     """For server owners: what the bot does by itself in their server and what they can do with it."""
     body = (f"### {emoji('hammer_and_wrench')} For server owners\n"
             "**What the bot posts by itself**\n"
@@ -18355,12 +18357,19 @@ def build_owner_components(user_id: str, manager: bool = False, back: bool = Tru
             "You can also switch off single commands there, for example `/gamble` (it uses game money only, never real money).\n\n"
             "**What your server gets**\n"
             "- A **weekly goal** you all hunt for together.\n"
-            "- Your own **top list**: `/leaderboard` shows the best hunters of this server first.\n\n"
+            "- Your own **top list**: `/leaderboard` shows the best hunters of this server first.\n"
+            + ("- **Drops:** people who can manage the server give away some of their own game money. The first to press get it.\n"
+               if FEATURE_OWN_DROPS else "") + "\n"
             f"**Tell your server about it** (copy this):\n```\n{OWNER_PITCH}\n```")
     rows = [{"type": 1, "components": [
         _mbtn("Weekly goal", f"sgoal:view:{user_id}", "earth"),
         _mbtn("Top list", f"nav:leaderboard:{user_id}", "leaderboard"),
         {"type": 2, "style": 5, "label": "Support Server", "url": SUPPORT_SERVER_URL}]}]
+    run = own_drop_running(guild_id) if guild_id else None
+    if FEATURE_OWN_DROPS and manager and not run:
+        rows.insert(0, {"type": 1, "components": [_mbtn("Start a drop", f"owner:drop:{user_id}", "money_bag", 3)]})
+    elif run and run["host"] == user_id:
+        rows.insert(0, {"type": 1, "components": [_mbtn("Stop my drop", f"owner:dropstop:{run['id']}:{user_id}", "", 4)]})
     rows.append({"type": 1, "components": [*([_mbtn("◀ Help", f"help:start:{user_id}")] if back else []),
                                            _mbtn("Menu", f"nav:menu:{user_id}", "home")]})
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
@@ -18373,12 +18382,31 @@ async def _owner_component(interaction: discord.Interaction, parts: list[str], v
     uid = str(interaction.user.id)
     if parts[0] == "welcome":
         init_user(uid)
-        await send_v2_followup(interaction, build_owner_components(uid, can_manage_server(interaction), back=False), ephemeral=True)
+        await send_v2_followup(interaction, build_owner_components(uid, can_manage_server(interaction), back=False,
+                                                                    guild_id=interaction.guild_id), ephemeral=True)
         return
     if parts[-1] != uid:
         await send_ephemeral_v2(interaction, show_incorrect_user_message(parts[-1]), 0xE74C3C)
         return
-    await smart_update_v2(interaction, build_owner_components(uid, can_manage_server(interaction)))
+    note = ""
+    if parts[1].startswith("drop") and parts[1] != "dropstop" and not (FEATURE_OWN_DROPS and can_manage_server(interaction)):
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Only people who can manage this server can start a drop.", 0xE74C3C)
+        return
+    if parts[1] == "drop":
+        why = "A drop is already running in this server." if own_drop_running(interaction.guild_id) else _money_gift_block(uid, 0)
+        if why:
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
+        else:
+            await interaction.response.send_modal(OwnDropModal(uid))
+        return
+    if parts[1] == "dropgo":
+        ok, msg = await own_drop_start(uid, interaction.guild_id, interaction.channel_id, parts[2])
+        note = f"{emoji('check_mark' if ok else 'cross_mark')} {msg}"
+    elif parts[1] == "dropstop":
+        g = _giveaways.get(parts[2])
+        if g and g.get("own_money") and g["host"] == uid:
+            note = (await gw_cancel(parts[2]))[1]
+    await smart_update_v2(interaction, build_owner_components(uid, can_manage_server(interaction), note=note, guild_id=interaction.guild_id))
 
 
 def build_help_components(user_id: str, page: int = 0) -> list:
@@ -20883,7 +20911,7 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
         return True
     if a == "ban" and b == "appeal":
         return True
-    if (a, b) in (("verify", "enter"), ("report", "bug"), ("report", "player"), ("refer", "code"), ("insp", "form"), ("gwa", "form")):
+    if (a, b) in (("owner", "drop"), ("verify", "enter"), ("report", "bug"), ("report", "player"), ("refer", "code"), ("insp", "form"), ("gwa", "form")):
         return True
     if a == "lottery" and b == "buy":
         return True
@@ -28018,15 +28046,9 @@ def _gift_block(sender_id: str, recipient_id: str, fmt: str, amount: int) -> str
         if reason:
             return reason
     else:
-        d = data[sender_id]
-        if d.get("level", 1) < GIFT_GEMS_MIN_LEVEL:
-            return f"You need to be **level {GIFT_GEMS_MIN_LEVEL}** to gift money."
-        if _account_age_days(d) < GIFT_GEMS_MIN_AGE_DAYS:
-            return f"Your account must be **{GIFT_GEMS_MIN_AGE_DAYS} days old** to gift money."
-        cap  = _gift_money_cap(sender_id)
-        sent = _gift_day(d, "money_gift_day", {"sent": 0}).get("sent", 0)
-        if sent + amount > cap:
-            return f"You can give at most **◈ {cap:,}** per day (**◈ {max(0, cap - sent):,}** left today)."
+        reason = _money_gift_block(sender_id, amount)
+        if reason:
+            return reason
     r = data.get(recipient_id) or {}
     rec = _gift_day(r, "gift_recv_day", {"money": 0, "gems": 0})
     rcap = _gift_money_cap(recipient_id) if fmt == "money" else GIFT_GEMS_DAILY_CAP
@@ -28034,6 +28056,20 @@ def _gift_block(sender_id: str, recipient_id: str, fmt: str, amount: int) -> str
         most, left = (f"◈ {n:,}" if fmt == "money" else f"{n:,} gems" for n in (rcap, max(0, rcap - rec.get(fmt, 0))))
         return f"They can only receive **{most}** a day from gifts (**{left}** left today)."
     return None
+
+def _money_gift_block(sender_id: str, amount: int) -> str | None:
+    """Reason this player can't give this much money away today, or None. (/gift and "Start a drop" share the rule.)"""
+    d = data[sender_id]
+    if d.get("level", 1) < GIFT_GEMS_MIN_LEVEL:
+        return f"You need to be **level {GIFT_GEMS_MIN_LEVEL}** to gift money."
+    if _account_age_days(d) < GIFT_GEMS_MIN_AGE_DAYS:
+        return f"Your account must be **{GIFT_GEMS_MIN_AGE_DAYS} days old** to gift money."
+    cap  = _gift_money_cap(sender_id)
+    sent = _gift_day(d, "money_gift_day", {"sent": 0}).get("sent", 0)
+    if sent + amount > cap:
+        return f"You can give at most **◈ {cap:,}** per day (**◈ {max(0, cap - sent):,}** left today)."
+    return None
+
 
 def _account_age_days(d: dict) -> int:
     try:
@@ -29709,6 +29745,8 @@ def _gw_card(g: dict) -> list:
             lines.append("**Grabbed by:**\n" + "\n".join(f"{i}. <@{u}>" for i, u in enumerate(winners, 1)))
         if not active and not winners:
             lines.append("Nobody grabbed it in time.")
+        if not active and g.get("own_money") and len(winners) < n:
+            lines.append(f"-# The rest of the money went back to <@{g['host']}>.")
     else:
         if kind == "guess":
             lo, hi = g["range"]
@@ -29853,6 +29891,8 @@ async def gw_guess(gid: str, uid: str, value: int) -> tuple[bool, str]:
 
 async def gw_grab(gid: str, uid: str) -> tuple[bool, str, bool]:
     """Returns (ok, message, filled). The prize is paid on the spot."""
+    if (_giveaways.get(gid) or {}).get("own_money"):
+        return await own_drop_grab(gid, uid)
     async with _gw_lock(gid):
         g = _giveaways.get(gid)
         if g and g["status"] in ("active", "ending", "ended") and len(g["winners"]) >= g["winners_n"]:
@@ -29909,6 +29949,9 @@ async def gw_finish(gid: str) -> None:
     g = _giveaways.get(gid)
     if not g or g["status"] not in ("active", "ending"):
         return
+    if g.get("own_money"):
+        await own_drop_close(gid)
+        return
     async with _gw_lock(gid):
         if g["status"] == "active":
             if g["kind"] != "drop":
@@ -29957,6 +30000,8 @@ async def _gw_announce_result(g: dict, *, new_winners: list[str] | None = None, 
                    mentions=winners, reply_to=g.get("message_id"))
 
 async def gw_cancel(gid: str) -> tuple[bool, str]:
+    if (_giveaways.get(gid) or {}).get("own_money"):
+        return (True, "Stopped. The rest of the money went back.") if await own_drop_close(gid) else (False, "That drop isn't running.")
     async with _gw_lock(gid):
         g = _giveaways.get(gid)
         if not g or g["status"] != "active":
@@ -30032,6 +30077,177 @@ async def gw_create(interaction: discord.Interaction, kind: str, *, prize: dict,
         f"[Jump to it]({_gw_link(g)})\n-# Ends <t:{int(g['ends_ts'])}:R>. "
         f"End, cancel or reroll it from `/giveaway list`.", 0x2ECC71)
     return gid
+
+# ── "Start a drop": a loot drop paid by the player who starts it ──────────────
+# g["own_money"] marks it. The whole pot leaves the starter's balance when it starts and lives in the drop's row (the
+# escrow). Every step writes the players AND the row in ONE database transaction, so whatever happens in between, the
+# money is in exactly one place: with the starter, in the row, or with the hunter who pressed.
+
+_own_drop_drafts: dict[str, dict] = {}       # starter -> {"id", "share", "n"}; used up by the first press on Start
+_own_drop_start_locks: dict[int, asyncio.Lock] = {}
+
+
+def own_drop_running(guild_id) -> dict | None:
+    return next((g for g in _giveaways.values() if g.get("own_money") and g["status"] == "active" and g["guild_id"] == guild_id), None)
+
+
+def own_drop_block(uid: str, guild_id, share: int, n: int) -> str:
+    """'' if this player may start this drop now, else why not."""
+    lo, hi = OWN_DROP_PEOPLE
+    if own_drop_running(guild_id):
+        return "A drop is already running in this server. Wait until it is over."
+    if not lo <= n <= hi:
+        return f"Choose **{lo} to {hi}** people."
+    if share < OWN_DROP_MIN_SHARE or share * n < OWN_DROP_MIN_TOTAL:
+        return f"That is too little. Give at least **◈ {OWN_DROP_MIN_TOTAL:,}**, and **◈ {OWN_DROP_MIN_SHARE:,}** for each person."
+    if data[uid].get("money", 0) < share * n:
+        return f"You don't have that much money. You have **◈ {data[uid].get('money', 0):,}**."
+    return _money_gift_block(uid, share * n) or ""
+
+
+async def own_drop_start(uid: str, guild_id: int, channel_id: int, draft_id: str) -> tuple[bool, str]:
+    async with _own_drop_start_locks.setdefault(guild_id, asyncio.Lock()):
+        dr = _own_drop_drafts.get(uid)
+        if not dr or dr["id"] != draft_id:
+            return False, "This drop was already started, or the screen is old. Press **Start a drop** again."
+        _own_drop_drafts.pop(uid, None)                            # used up before anything is awaited: one press, one drop
+        share, n = dr["share"], dr["n"]
+        gid = secrets.token_hex(3)
+        while gid in _giveaways:
+            gid = secrets.token_hex(3)
+        g = {"id": gid, "kind": "drop", "own_money": True, "guild_id": guild_id, "channel_id": channel_id, "message_id": 0,
+             "host": uid, "created_ts": int(time.time()), "ends_ts": time.time() + OWN_DROP_SECS, "status": "active",
+             "prize": {"type": "money", "amount": share, "name": ""}, "winners_n": n, "min_level": 1,
+             "entrants": {}, "winners": [], "paid": []}
+        extra: list = []
+        async with multi_user_transaction(uid, extra=extra):
+            why = own_drop_block(uid, guild_id, share, n)          # read again under the lock
+            if why:
+                return False, why
+            spend_money(uid, share * n, "giveaway drop start")
+            day = _gift_day(data[uid], "money_gift_day", {"sent": 0})
+            day["sent"] = day.get("sent", 0) + share * n
+            data[uid]["money_gift_day"] = day
+            extra.append(backend.giveaway_stmt(g))
+        _giveaways[gid] = g
+    msg = await _gw_post(channel_id, _gw_card(g))
+    if not msg:
+        await own_drop_close(gid)
+        return False, ("I can't post in this channel, so you got your money back. I need **View Channel** and **Send Messages** here.")
+    async with _gw_lock(gid):
+        g["message_id"] = int(msg["id"])
+        await backend.giveaway_save(g)
+    _gw_dirty.add(gid)                                             # somebody may have pressed before the message had its ID
+    return True, f"Your drop is live in this channel. **{n}** people can get **◈ {share:,}** each."
+
+
+async def own_drop_grab(gid: str, uid: str) -> tuple[bool, str, bool]:
+    async with _gw_lock(gid):
+        g = _giveaways.get(gid)
+        if not g or uid in g["winners"]:
+            return False, "You already grabbed this one." if g else "That drop doesn't exist any more.", False
+        if uid == g["host"]:
+            return False, "This is your own drop. It is for the others.", False
+        if g["status"] != "active" or time.time() >= g["ends_ts"] or len(g["winners"]) >= g["winners_n"]:
+            return False, "Too late, this drop is over.", False
+        share, extra = g["prize"]["amount"], []
+        new = {**g, "winners": [*g["winners"], uid], "paid": [*g["paid"], uid]}
+        if len(new["winners"]) >= g["winners_n"]:
+            new.update(status="ended", ended_ts=int(time.time()), announced=True)
+        async with multi_user_transaction(uid, extra=extra):
+            rec = _gift_day(data[uid], "gift_recv_day", {"money": 0, "gems": 0})
+            if rec.get("money", 0) + share > _gift_money_cap(uid):
+                return False, "You got as much money from other hunters today as you can. Come back tomorrow.", False
+            rec["money"] = rec.get("money", 0) + share
+            data[uid]["gift_recv_day"] = rec
+            add_money(uid, share, "giveaway drop", detail=f"from {g['host']}")
+            extra.append(backend.giveaway_stmt(new))
+        g.update(new)                                              # only after it is saved
+        over = g["status"] == "ended"
+        if not over:
+            _gw_dirty.add(gid)
+    if over:
+        await _gw_edit_card(g)
+    return True, f"You got **◈ {share:,}** from <@{g['host']}>!", False
+
+
+async def own_drop_close(gid: str) -> bool:
+    """Time is over, it was stopped, it could not be posted, or the bot restarted: what nobody grabbed goes back to the
+    starter, once (the status changes in the same write as the refund)."""
+    async with _gw_lock(gid):
+        g = _giveaways.get(gid)
+        if not g or not g.get("own_money") or g["status"] not in ("active", "ending"):
+            return False
+        host, back, extra = g["host"], g["prize"]["amount"] * (g["winners_n"] - len(g["winners"])), []
+        new = {**g, "status": "ended", "ended_ts": int(time.time()), "announced": True}
+        if host in data:
+            async with multi_user_transaction(host, extra=extra):
+                if back:
+                    add_money(host, back, "refund drop")
+                    day = _gift_day(data[host], "money_gift_day", {"sent": 0})
+                    day["sent"] = max(0, day.get("sent", 0) - back)
+                    data[host]["money_gift_day"] = day
+                    notify_player(host, f"{emoji('money_bag')} Your drop is over. **◈ {back:,}** that nobody grabbed came back to you.")
+                extra.append(backend.giveaway_stmt(new))
+        else:
+            await backend.giveaway_save(new)                       # the account is gone: nobody to pay back
+        g.update(new)
+    await _gw_edit_card(g)
+    return True
+
+
+async def own_drops_recover() -> int:
+    """On start: close every drop that was running and pay the rest back."""
+    n = 0
+    for gid, g in list(_giveaways.items()):
+        if g.get("own_money") and g["status"] in ("active", "ending"):
+            try:
+                n += await own_drop_close(gid)
+            except Exception:
+                logger.exception("own drop %s not refunded yet (the ticker tries again)", gid)
+                g["ends_ts"] = 0
+    return n
+
+
+def build_own_drop_confirm(user_id: str, dr: dict) -> list:
+    share, n = dr["share"], dr["n"]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": (
+            f"### {emoji('money_bag')} Start this drop?\n"
+            f"You pay **◈ {share * n:,}** of your own money now.\n"
+            f"The first **{n}** people who press the button get **◈ {share:,}** each.\n"
+            f"It is posted in this channel and stays open for {OWN_DROP_SECS // 60} minutes. What nobody takes comes back to you.")},
+        {"type": 1, "components": [
+            _mbtn("Start the drop", f"owner:dropgo:{dr['id']}:{user_id}", "money_bag", 3),
+            _mbtn("Change", f"owner:drop:{user_id}"),
+            _mbtn("Cancel", f"owner:info:{user_id}")]}]}]
+
+
+class OwnDropModal(_V2Modal, title="Start a drop"):
+    def __init__(self, user_id: str):
+        super().__init__()
+        self.user_id = str(user_id)
+        lo, hi = OWN_DROP_PEOPLE
+        self.total = discord.ui.TextInput(label="How much of your money, all together?", placeholder="e.g. 10,000 or 50k", max_length=20)
+        self.people = discord.ui.TextInput(label=f"How many people can get a part? ({lo} to {hi})", placeholder="e.g. 5", max_length=3)
+        self.add_item(self.total)
+        self.add_item(self.people)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.user_id):
+            return
+        total, n = parse_amount(self.total.value.strip()), parse_amount(self.people.value.strip())
+        if not can_manage_server(interaction):
+            why = "Only people who can manage this server can start a drop."
+        elif not total or not n or total <= 0 or n <= 0:
+            why = "Write two numbers, for example **10000** and **5**."
+        else:
+            why = own_drop_block(self.user_id, interaction.guild_id, total // n, n)
+        if why:
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
+            return
+        dr = _own_drop_drafts[self.user_id] = {"id": secrets.token_hex(3), "share": total // n, "n": n}
+        await smart_update_v2(interaction, build_own_drop_confirm(self.user_id, dr))
 
 # ── ticker ────────────────────────────────────
 
@@ -33976,6 +34192,7 @@ async def on_ready():
             listing_levels(_l)                             # (once: listings from before they kept their crates' levels)
             await backend.market_save({k: v for k, v in _l.items() if k != "pending"})
         _giveaways.update(await backend.giveaways_load())
+        await own_drops_recover()
         print(f"✅ Market loaded ({len(_market)} listings)")
     except Exception as e:
         print("market load failed:", e)

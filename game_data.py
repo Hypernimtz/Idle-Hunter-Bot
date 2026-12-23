@@ -5945,6 +5945,11 @@ VOTE_CLAIM_WINDOW_HOURS = 24               # a vote older than this never counts
 VOTE_REWARD_MONEY_X  = 10   # multiples of crate_value_scale(level)
 VOTE_REWARD_GEMS     = 5    # small on purpose — see the gem-faucet budget (100 gems ≈ $1)
 VOTE_GEM_CLAIMS_PER_DAY = 2  # with two sites a player can claim 4x a day; only the first 2 pay gems
+# ── "Start a drop" for server owners: their own game money, never the bot's ───────────
+OWN_DROP_MIN_TOTAL = 1_000      # the most is what the /gift rules let this player give away today
+OWN_DROP_MIN_SHARE = 100
+OWN_DROP_PEOPLE    = (2, 20)
+OWN_DROP_SECS      = 3600       # nobody pressed in this time: the rest goes back
 # What one claim pays, per site: the only place to change vote rewards. "crate" is for the first claim of a UTC day
 # (both sites count together), "crate_repeat" for later claims that day.
 VOTE_REWARDS = {

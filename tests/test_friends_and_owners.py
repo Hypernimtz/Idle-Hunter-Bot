@@ -49,7 +49,8 @@ def _reload(*uids):
         for uid in uids:
             async with backend._pool.execute("SELECT data FROM users WHERE user_id=?", (uid,)) as cur:
                 row = await cur.fetchone()
-            app.data[uid] = backend.migrate_user_dict(json.loads(row[0]))
+            if row:                                                 # (never saved = nothing happened to them)
+                app.data[uid] = backend.migrate_user_dict(json.loads(row[0]))
     run(go())
 
 
@@ -430,6 +431,194 @@ def test_owner_screen_opens_from_help_and_from_the_welcome_card():
     assert f"nav:menu:{B}" in t and "For server owners" in t
     comps = app.build_owner_components(A, True)
     assert _count(comps) <= 40 and sum(len(c.get("content", "")) for c in comps[0]["components"]) < 4000
+
+
+# ── C6: a drop from the starter's own money ───────────────────
+class _Drops:
+    """Records the drop cards; ``post=False``: the bot can't write in the channel."""
+
+    def __init__(self, post=True):
+        self.post, self.cards = post, []
+
+    def __enter__(self):
+        async def post(channel_id, comps, mentions=None, reply_to=None):
+            await asyncio.sleep(0)
+            assert not mentions
+            self.cards.append(_blob(comps))
+            return {"id": "777"} if self.post else None
+
+        async def edit(g):
+            self.cards.append(_blob(app._gw_card(g)))
+            return True
+        self.old = app._gw_post, app._gw_edit_card
+        app._gw_post, app._gw_edit_card = post, edit
+        for g in run(backend.giveaways_load()):                     # drops of earlier tests
+            run(backend.giveaway_delete(g))
+        app._giveaways.clear()
+        return self
+
+    def __exit__(self, *a):
+        app._gw_post, app._gw_edit_card = self.old
+        app._giveaways.clear()
+
+
+GUILD = types.SimpleNamespace(id=98001, name="Cozy Corner", members=[])
+
+
+def _host(money=100_000):
+    return _user(A, level=50, money=money, joined_date="2020-01-01")
+
+
+def _draft(share, n):
+    app._own_drop_drafts[A] = {"id": "d1", "share": share, "n": n}
+
+
+def _start(share=2_000, n=5):
+    _draft(share, n)
+    ok, msg = run(app.own_drop_start(A, GUILD.id, 555, "d1"))
+    assert ok, msg
+    return app.own_drop_running(GUILD.id)
+
+
+def _total():
+    """All money there is: every player plus what the running drops hold."""
+    return sum(d["money"] for d in app.data.values()) + sum(
+        g["prize"]["amount"] * (g["winners_n"] - len(g["winners"])) for g in app._giveaways.values() if g["status"] == "active")
+
+
+def _restart():
+    """Players and drops as the database has them, then what the bot does on start."""
+    app._giveaways.clear()
+    _reload(*list(app.data))
+    app._giveaways.update({k: v for k, v in run(backend.giveaways_load()).items() if v.get("own_money")})
+    return run(app.own_drops_recover())
+
+
+def test_only_people_who_manage_the_server_see_and_start_a_drop():
+    _host()
+    _draft(1000, 5)
+    with _Drops() as d:
+        assert f"owner:drop:{A}" not in _click(A, f"owner:info:{A}", guild=GUILD)
+        assert f"owner:drop:{A}" in _click(A, f"owner:info:{A}", guild=GUILD, manager=True)
+        assert "Only people who can manage" in _click(A, f"owner:dropgo:d1:{A}", guild=GUILD) and not d.cards
+        t = _click(A, f"owner:dropgo:d1:{A}", guild=GUILD, manager=True)
+        assert "Your drop is live" in t and f"owner:dropstop:" in t and len(d.cards) == 1
+    assert app._cid_opens_modal(["owner", "drop", A], [])
+
+
+def test_start_pressed_twice_pays_once_and_one_drop_per_server():
+    _host()
+    _draft(2_000, 5)
+    with _Drops() as d:
+        async def twice():
+            return await asyncio.gather(*(app.own_drop_start(A, GUILD.id, 555, "d1") for _ in range(4)))
+        assert sorted(ok for ok, _m in run(twice())) == [False, False, False, True]
+        assert app.data[A]["money"] == 90_000 and len(d.cards) == 1
+        _draft(1_000, 5)
+        ok, msg = run(app.own_drop_start(A, GUILD.id, 555, "d1"))
+        assert not ok and "already running" in msg and app.data[A]["money"] == 90_000
+
+
+def test_many_presses_at_once_pay_each_hunter_once_and_no_money_appears():
+    _host()
+    people = [str(8800 + i) for i in range(12)]
+    for u in people:
+        _user(u, money=0)
+    with _Drops() as d:
+        before = _total()
+        g = _start(2_000, 5)
+        assert _total() == before
+
+        async def storm():
+            return await asyncio.gather(*(app.gw_grab(g["id"], u) for u in people for _ in range(3)), app.gw_grab(g["id"], A))
+        won = [r for r in run(storm()) if r[0]]
+        assert len(won) == 5 and sorted(app.data[u]["money"] for u in people) == [0] * 7 + [2_000] * 5
+        assert g["status"] == "ended" and _total() == before and app.data[A]["money"] == 90_000
+        assert run(app.own_drop_close(g["id"])) is False and _restart() == 0 and _total() == before
+        assert "<@" in d.cards[-1] and "gw:grab" not in d.cards[-1]
+
+
+def test_restart_time_up_and_stop_give_the_rest_back_once():
+    _user(B, money=0)
+    _user(C, money=0)
+    for how in ("restart", "time", "stop", "cancel"):
+        _host()
+        app.data[B].update(money=0, gift_recv_day={})
+        with _Drops() as d:
+            g = _start(2_000, 5)
+            assert run(app.gw_grab(g["id"], B))[0]
+            assert app.data[A]["money"] == 90_000 and app.data[A]["money_gift_day"]["sent"] == 10_000
+            if how == "restart":
+                assert _restart() == 1 and _restart() == 0
+            elif how == "time":
+                g["ends_ts"] = time.time() - 1
+                assert "over" in run(app.gw_grab(g["id"], C))[1]
+                run(app.giveaway_task.coro())
+                run(app.giveaway_task.coro())
+            elif how == "stop":
+                t = _click(A, f"owner:dropstop:{g['id']}:{A}", guild=GUILD, manager=True)
+                assert "went back" in t
+                _click(A, f"owner:dropstop:{g['id']}:{A}", guild=GUILD, manager=True)
+            else:
+                run(app.gw_cancel(g["id"]))
+                run(app.gw_finish(g["id"]))
+            assert app.data[A]["money"] == 98_000 and app.data[B]["money"] == 2_000 and app.data[C]["money"] == 0, how
+            assert app.data[A]["money_gift_day"]["sent"] == 2_000 and len(app.data[A]["inbox"]) == 1, how
+            assert "went back to" in d.cards[-1]
+
+
+def test_a_failed_save_moves_no_money_at_all():
+    _host()
+    _user(B, money=0)
+    real = backend._flush_atomic
+
+    async def broken(*a, **k):
+        raise backend.SaveFailed("disk full")
+    with _Drops() as d:
+        _draft(2_000, 5)
+        backend._flush_atomic = broken
+        try:
+            run(app.own_drop_start(A, GUILD.id, 555, "d1"))
+            raise AssertionError("must not start")
+        except backend.SaveFailed:
+            pass
+        finally:
+            backend._flush_atomic = real
+        assert app.data[A]["money"] == 100_000 and not app._giveaways and not d.cards
+        g = _start(2_000, 5)
+        backend._flush_atomic = broken
+        try:
+            for step in (app.gw_grab(g["id"], B), app.own_drop_close(g["id"])):
+                try:
+                    run(step)
+                    raise AssertionError("must fail")
+                except backend.SaveFailed:
+                    pass
+        finally:
+            backend._flush_atomic = real
+        assert app.data[B]["money"] == 0 and app.data[A]["money"] == 90_000 and not g["winners"] and g["status"] == "active"
+        assert run(app.gw_grab(g["id"], B))[0] and run(app.own_drop_close(g["id"])) and app.data[A]["money"] == 98_000
+
+
+def test_no_channel_rights_means_money_back_and_limits_hold():
+    _host()
+    with _Drops(post=False):
+        _draft(2_000, 5)
+        ok, msg = run(app.own_drop_start(A, GUILD.id, 555, "d1"))
+        assert not ok and "money back" in msg and app.data[A]["money"] == 100_000 and not app.own_drop_running(GUILD.id)
+    with _Drops():
+        block = lambda s, n: app.own_drop_block(A, GUILD.id, s, n)
+        assert "too little" in block(50, 20) and "too little" in block(400, 2) and "2 to 20" in block(1000, 1) and "2 to 20" in block(1000, 21)
+        assert "don't have that much" in block(90_000, 2) and block(1000, 5) == ""
+        app.data[A]["money"] = 10 ** 12
+        assert "per day" in block(10 ** 9, 20)                       # the /gift limit of the day
+        app.data[A]["level"] = 3
+        assert "level 10" in block(1000, 5)
+        _host()
+        _user(B, money=0, level=1)
+        g = _start(2_000, 5)
+        app.data[B]["gift_recv_day"] = {"tag": app.today_utc(), "money": app._gift_money_cap(B) - 100, "gems": 0}
+        assert "as you can" in run(app.gw_grab(g["id"], B))[1] and app.data[B]["money"] == 0
 
 
 def _all_tests():

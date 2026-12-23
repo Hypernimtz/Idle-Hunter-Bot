@@ -699,14 +699,18 @@ async def giveaways_load() -> dict[str, dict]:
     async with _pool.execute("SELECT giveaway_id, data FROM giveaways") as cur:
         return {r[0]: json.loads(r[1]) for r in await cur.fetchall()}
 
+def giveaway_stmt(g: dict) -> tuple:
+    """The (sql, params) that stores a giveaway, for multi_user_transaction(extra=...): money and card in one write."""
+    return ("""INSERT INTO giveaways (giveaway_id, data, updated_at)
+               VALUES (?, ?, datetime('now'))
+               ON CONFLICT(giveaway_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at""",
+            (g["id"], json.dumps(g)))
+
+
 async def giveaway_save(g: dict) -> None:
     if SAVES_DISABLED or _pool is None:
         return
-    await _pool.execute(
-        """INSERT INTO giveaways (giveaway_id, data, updated_at)
-           VALUES (?, ?, datetime('now'))
-           ON CONFLICT(giveaway_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at""",
-        (g["id"], json.dumps(g)))
+    await _pool.execute(*giveaway_stmt(g))
     await _pool.commit()
 
 async def giveaway_delete(giveaway_id: str) -> None:
