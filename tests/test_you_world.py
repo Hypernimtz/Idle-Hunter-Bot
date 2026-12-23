@@ -303,6 +303,60 @@ def test_old_record_and_log_buttons_still_answer():
     assert "hunt3's Records" in fits(panels[-1])
 
 
+# ───────── /camp (was /idle) ─────────
+def test_camp_shows_everything_and_keeps_every_action():
+    tr._reset()
+    assert "camp" in names() and "idle" not in names()
+    d = new()
+    comps = app.build_idle_components(U)
+    fits(comps)
+    assert buttons(comps)["Hire hunter (◈ 5K)"]["style"] == 3 and f"idle:biome:{U}" in ids(comps)
+    d = maxed()
+    d["idle"].update(active=True, stacks=12, started_at=time.time(), camp_biome=app.BIOME_LEVELS[-1][0], capacity_upgrades=15,
+                     haul=["Red Fox"] * 195, visitor={"name": "Pip the map-seller", "gift": "waves"}, visitors_met=15)
+    d["lodge"] = 60
+    comps = app.build_idle_components(U)
+    text = fits(comps)
+    assert "195/195" in text and "Full!" in text and "Campfire" in text
+    assert buttons(comps)["Collect 195"]["style"] == 3
+    for cid in (f"idle:collect:{U}", f"idle:visitor:{U}", f"idle:lodge:{U}", f"idle:how:{U}", f"idle:biome:{U}"):
+        assert cid in ids(comps)
+    for cid in (f"idle:how:{U}", f"idle:lodge:{U}", f"idle:camp:{U}", f"nav:idle:{U}"):
+        fits(click(U, cid)[0][-1])
+    panels, _ = click(U, f"idle:collect:{U}")
+    assert "Collected 195 animals" in fits(panels[-1]) and not d["idle"]["haul"] and f"hunt:sell_all:{U}" in ids(panels[-1])
+    panels, _ = click(U, f"idle:collect:{U}")
+    assert "Nothing to collect" in fits(panels[-1])
+
+
+def test_camp_double_clicks_buy_one_and_old_buttons_still_work():
+    tr._reset()
+    d = new(money=10 ** 12)
+    with tr.Harness():
+        run(tr._double_click(U, f"idle:hire:0:{U}"))
+        assert d["idle"]["stacks"] == 1
+        run(tr._double_click(U, f"idle:upgrade:0:{U}"))
+        assert d["idle"]["capacity_upgrades"] == 1
+        run(tr._click(U, f"idle:hire:{U}"))                                             # buttons on messages from before
+        run(tr._click(U, f"idle:upgrade:{U}"))
+    assert d["idle"]["stacks"] == 2 and d["idle"]["capacity_upgrades"] == 2
+    d["money"] = 0
+    _, eph = click(U, f"idle:hire:2:{U}")
+    assert "short" in eph[0] and d["idle"]["stacks"] == 2
+
+
+def test_camp_cannot_be_collected_on_the_road_but_can_be_seen():
+    tr._reset()
+    d = new(level=300, first_trip_used=True)
+    d["idle"].update(active=True, stacks=1, started_at=time.time(), haul=["Red Fox"])
+    d["travel"] = {"dest": "forest", "origin": "village", "depart_ts": 1, "arrive_ts": time.time() + 600, "mins": 10}
+    panels, _ = click(U, f"idle:collect:{U}")
+    assert "when you land" in fits(panels[-1]) and buttons(panels[-1])["Collect 1"]["disabled"] and d["idle"]["haul"]
+    d["travel"] = None
+    click(U, f"idle:collect:{U}")
+    assert not d["idle"]["haul"]
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())

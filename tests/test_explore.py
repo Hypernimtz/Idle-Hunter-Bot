@@ -1705,9 +1705,8 @@ def test_camp_visitors_give_a_small_gift_and_unlock_decorations():
     with tr.Harness() as h:
         run(app._dispatch_component(tr.FakeInteraction(U, f"idle:visitor:{U}")))
     assert idle["visitor"] is None and idle["visitors_met"] == 1 and any("Old Marta" in m for m in h.ephemerals)
-    assert "Campfire" in app.idle_camp_extras(U) and "Welcome Visitor" not in json.dumps(app.build_idle_components(U), ensure_ascii=False)
-    idle["haul"] = [COMMON]
-    assert "Welcome back" in app.idle_camp_extras(U)
+    assert "Campfire" in app.camp_look_line(U) and "Campfire" in json.dumps(app.build_idle_components(U), ensure_ascii=False)
+    assert "Welcome Visitor" not in json.dumps(app.build_idle_components(U), ensure_ascii=False)
     # visitors turn up while hunters work
     idle["haul"], idle["visitor"] = [], None
     idle["started_at"] = time.time() - 3 * 3600

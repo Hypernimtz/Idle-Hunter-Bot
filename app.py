@@ -6545,7 +6545,7 @@ if lottery_data["next_ts"] == 0:
 #
 # You station hunters at a camp biome of your choice. They passively catch
 # animals from that biome into a haul with limited capacity. When the haul is
-# full, hunters sit idle until you return to /idle and collect it — the catches
+# full, hunters sit idle until you return to /camp and collect it — the catches
 # drop into your normal inventory, exactly like an active hunt.
 
 IDLE_BASE_CAPACITY         = 15     # haul slots with 0 storage upgrades
@@ -6588,34 +6588,11 @@ _IDLE_AWAY_LINES = ["Your hunters spotted something unusual overnight.", "A quie
                     "The hunters swapped stories by the fire while the haul grew.", "Tracks crossed the camp at dawn; nobody can say whose."]
 
 
-def idle_camp_extras(user_id: str) -> str:
-    """The cosmetic, no-homework side of the camp: a welcome-back line, decorations and a visitor."""
-    d = data[user_id]
-    idle = d.get("idle", {})
-    bits = []
-    haul_n = len(idle.get("haul", []))
-    if haul_n:
-        bits.append(_IDLE_AWAY_LINES[_zlib.crc32(f"{user_id}:{today_utc()}".encode()) % len(_IDLE_AWAY_LINES)])
-    wb = []
-    if haul_n:
-        wb.append(f"**{haul_n}** animals waiting")
-    if d.get("last_daily_date") != today_utc():
-        wb.append("daily reward ready")
-    qn = sum(1 for key in ("quests", "weekly_quests") for q in d.get(key, []) if q.get("completed") and not q.get("claimed"))
-    if qn:
-        wb.append(f"**{qn}** quest{'s' if qn != 1 else ''} to claim")
-    if wb:
-        bits.append("👋 Welcome back: " + " · ".join(wb) + ".")
-    met = idle.get("visitors_met", 0)
-    if lodge_line(user_id):
-        bits.append(lodge_line(user_id))
-    deco = [n for need, n in IDLE_DECORATIONS if met >= need]
-    if deco:
-        bits.append("Camp: " + ", ".join(deco))
-    v = idle.get("visitor")
-    if v:
-        bits.append(f"🧳 **{v['name']}** has come by the camp.")
-    return "\n".join(f"-# {b}" for b in bits)
+def camp_look_line(user_id: str) -> str:
+    """What the camp looks like: the lodge and the decorations earned by welcoming visitors. '' for a bare camp."""
+    met  = data[user_id].get("idle", {}).get("visitors_met", 0)
+    bits = [b for b in (lodge_line(user_id), ", ".join(n for need, n in IDLE_DECORATIONS if met >= need)) if b]
+    return " · ".join(bits)
 
 
 def idle_visitor_collect(user_id: str) -> str:
@@ -6658,17 +6635,17 @@ def build_lodge_components(user_id: str) -> list:
     d, lv = data[user_id], int(data[user_id].get("lodge", 0) or 0)
     price = lodge_price(lv)
     nxt   = next(((need, n) for need, n in LODGE_STAGES if need > lv), None)
-    body  = (f"### 🏡 Camp Lodge\n{lodge_line(user_id) or 'Nothing built yet.'}\n"
-             f"-# Shown on your camp and your profile, and kept when you prestige. It is only for show: it gives no bonuses.\n"
-             + (f"-# Next look: **{nxt[1]}** at Lv {nxt[0]}\n" if nxt else "")
-             + f"-# Balance: **◈ {d['money']:,}**")
+    short = price - d["money"]
+    body  = (f"### 🏡 Camp lodge\n{lodge_line(user_id) or 'Nothing built yet.'}\n"
+             + (f"Next look: **{nxt[1]}** at level {nxt[0]:,}\n" if nxt else "")
+             + (f"The next level costs ◈ {_short_num(price)}: you need **◈ {_short_num(short)}** more.\n" if short > 0 else "")
+             + "-# Only for show: it's on your camp and your profile, gives no bonus and stays when you prestige.")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body},
-        {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 1, "label": f"Build Lv {lv + 1:,} (◈ {_short_num(price)})", "disabled": d["money"] < price,
+            {"type": 2, "style": 3, "label": f"Build level {lv + 1:,}" + (f" (◈ {_short_num(price)})" if price < 10 ** 16 else ""), "disabled": d["money"] < price,
              "custom_id": f"idle:lodge_buy:{lv}:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back to Camp", "custom_id": f"idle:camp:{user_id}"}]},
+            {"type": 2, "style": 2, "label": "◀ Camp", "custom_id": f"idle:camp:{user_id}"}]},
     ]}]
 
 
@@ -14654,7 +14631,7 @@ def _onb_tour_pages() -> list[str]:
          "A kill pays a big bounty and XP, and drops a **trophy** with a timed power-up you can use or sell on `/market`.\n\n"
          "-# Global sightings and world conditions temporarily boost certain regions — check `/world`."),
         ("### 🏕️ Money while you're away\n"
-         "**Hunting Camp** (`/idle`) — station hunters in a region and they bring back a haul while you're offline.\n"
+         "**Hunting Camp** (`/camp`): hire hunters and they catch animals for you while you're offline.\n"
          "**Daily & vote** — `/daily` keeps a streak going; `/vote` gives a free crate every 12 hours.\n"
          "**Quests & achievements** — daily and weekly quests, badges, titles.\n"
          "**Crafting** (`/craft`) — shards fuse into crystals, crystals buy Hunting Crates full of rewards.\n"
@@ -15806,7 +15783,7 @@ TUTORIAL_GUIDE: list[tuple[str, str]] = [
     )),
     ("Hunting Camp", (
         f"### {emoji('idle_camp')} Set up a Hunting Camp!\n"
-        "Use `/idle` to station hunters in a biome — they catch animals into a "
+        "Use `/camp` to station hunters in a biome — they catch animals into a "
         "haul while you're away, and you collect it into your inventory.\n"
         "-# Pick a richer biome for better animals, and upgrade storage so the "
         "haul doesn't fill up while you're gone."
@@ -16458,21 +16435,22 @@ def _idle_biome_select(user_id: str) -> dict:
     lvl    = data[user_id]["level"]
     tier   = best_tool_tier(user_id)
     camp_b = idle_camp_biome(user_id)
+    crew   = max(1, min(data[user_id].get("idle", {}).get("stacks", 0), IDLE_MAX_HUNTERS))
     opts = []
     for biome_key, lvl_req in BIOME_LEVELS:
         tier_req = BIOME_TOOL_TIER.get(biome_key, 1)
         # Option text is plain — a custom emoji only renders in the `emoji` field.
         if lvl < lvl_req:
-            desc = f"Unlocks at Level {lvl_req:,}"
+            desc = f"Opens at level {lvl_req:,}"
             em   = emoji_partial("lock")
         elif tier < tier_req:
-            desc = f"Needs a Tier {tier_req}+ tool"
-            em   = emoji_partial(BIOME_EMOJIS.get(biome_key, ""))
+            desc = f"Needs a tier {tier_req} tool"
+            em   = emoji_partial("lock")
         else:
-            desc = f"Lv {lvl_req:,}+ · tier-{tier_req} game"
+            desc = f"About {crew * IDLE_BASE_CATCH_RATE / (1 + tier_req * 0.12):.1f} animals an hour"
             em   = emoji_partial(BIOME_EMOJIS.get(biome_key, ""))
         if biome_key == camp_b:
-            desc = f"Camp is here · {desc}"
+            desc = "Your camp is here"
             em   = emoji_partial("location_pin")
         opt = {"label": BIOME_NAMES[biome_key], "value": biome_key,
                "description": desc[:100], "default": biome_key == camp_b}
@@ -16481,98 +16459,90 @@ def _idle_biome_select(user_id: str) -> dict:
         opts.append(opt)
     return {"type": 1, "components": [{"type": 3,
         "custom_id": f"idle:biome:{user_id}",
-        "placeholder": "Move the camp to another biome...",
+        "placeholder": "Move the camp",
         "min_values": 1, "max_values": 1, "flows": {},
         "options": opts}]}
 
+def _camp_hire_btn(user_id: str, style: int) -> dict:
+    n = data[user_id]["idle"].get("stacks", 0)
+    if n >= IDLE_MAX_HUNTERS:
+        return {"type": 2, "style": 2, "label": f"All {n} hunters hired", "custom_id": f"idle:hire:{n}:{user_id}", "disabled": True}
+    return {"type": 2, "style": style, "label": f"Hire hunter (◈ {_short_num(idle_cost_for_stack(n))})", "emoji": {"name": "👤"},
+            "custom_id": f"idle:hire:{n}:{user_id}"}          # the number makes a double click hire one, not two
+
 def build_idle_components(user_id: str) -> list:
+    """/camp in one look: who is out hunting, how full the haul is, what it's worth, and Collect."""
     d       = data[user_id]
     idle    = d["idle"]
     hunters = idle.get("stacks", 0)
     camp_b  = idle_camp_biome(user_id)
+    place   = f"{BIOME_EMOJIS[camp_b]} **{BIOME_NAMES[camp_b]}**"
     cap     = idle_capacity(user_id)
     haul_n  = len(idle.get("haul", []))
     active  = idle.get("active") and hunters > 0
-    accent  = _accent(user_id)
-    up_cur  = idle.get("capacity_upgrades", 0)
-
-    if not active:
-        first_cost = idle_cost_for_stack(hunters)
-        body = (
-            f"### {emoji('idle_camp')} Hunting Camp\n"
-            f"{emoji('red_ball')} **No hunters stationed.**\n"
-            f"-# Hire a hunter and they'll bring back animals from your camp biome "
-            f"while you're away — you collect the haul into your inventory.\n\n"
-            f"-# {emoji('world_map')} Camp biome: {BIOME_EMOJIS[camp_b]} **{BIOME_NAMES[camp_b]}**\n"
-            f"-# {emoji('idle_camp')} Haul storage: **{haul_n}/{cap}**\n"
-            f"-# Balance: **◈ {d['money']:,}**"
-            + (("\n" + idle_camp_extras(user_id)) if idle_camp_extras(user_id) else "")
-        )
-        rows = []
-        if haul_n:
-            rows.append({"type": 1, "components": [
-                {"type": 2, "style": 3, "label": f"Collect Haul ({haul_n})", "emoji": emoji_partial("inventory"),
-                 "custom_id": f"idle:collect:{user_id}"}]})
-        rows.append({"type": 1, "components": [
-            {"type": 2, "style": 1, "label": f"👤 Hire Hunter (◈ {_short_num(first_cost)})",
-             "custom_id": f"idle:hire:{user_id}"}, *_lodge_button(user_id)]})
-        rows.append(_idle_biome_select(user_id))
-        rows.append(_back_row(user_id))
-        return [{"type": 17, "accent_color": accent, "spoiler": False, "components": [
-            {"type": 10, "content": body},
-            {"type": 14, "divider": True, "spacing": 1},
-            *rows,
-        ]}]
-
-    rate     = idle_catches_per_hour(user_id)
-    haul_val = idle_haul_sell_value(user_id)
-    full     = haul_n >= cap
-    if full:
-        fill_line = f"{emoji('warning')} **HAUL FULL** — your hunters are sitting idle! Collect to send them back out."
+    moving  = is_traveling(user_id)
+    lines   = [f"## {ph(emoji('idle_camp'))} Hunting Camp"]
+    if active:
+        lines.append(f"**{hunters}** hunter{'s' if hunters != 1 else ''} in {place}, about {idle_catches_per_hour(user_id):.1f} animals an hour")
     else:
-        ts = int(time.time() + idle_seconds_until_full(user_id))
-        fill_line = f"{emoji('cooldown')} Haul fills <t:{ts}:R>"
+        lines += [f"Hire a hunter and they catch animals in {place} for you, even while you're offline."]
+    if active or haul_n:
+        lines += ["", f"{emoji('inventory')} **{haul_n:,}/{cap:,}** animals waiting" + (f", worth **◈ {idle_haul_sell_value(user_id):,}**" if haul_n else ""),
+                  _progress_bar(min(haul_n, cap), cap, width=12)]
+        if not active:
+            pass
+        elif haul_n >= cap:
+            lines.append(f"{emoji('warning')} **Full!** Your hunters stopped. Collect to send them out again.")
+        else:
+            lines.append(f"{emoji('cooldown')} Full <t:{int(time.time() + idle_seconds_until_full(user_id))}:R>")
+    if moving and (active or haul_n):
+        lines.append(f"{emoji('plane')} You're traveling: you can collect when you land, <t:{int(d['travel']['arrive_ts'])}:R>.")
+    v = idle.get("visitor")
+    if v:
+        lines.append(f"🧳 **{v['name']}** came by with a small gift.")
+    if camp_look_line(user_id):
+        lines.append(f"-# {camp_look_line(user_id)}")
+    lines.append(f"-# You have ◈ {d['money']:,}")
 
-    hire_cost     = idle_cost_for_stack(hunters)
-    up_cost       = idle_capacity_upgrade_cost(up_cur)
-    up_maxed      = up_cur >= IDLE_MAX_CAPACITY_UPGRADES
-    hunters_maxed = hunters >= IDLE_MAX_HUNTERS
-
-    body = (
-        f"### {emoji('idle_camp')} Hunting Camp\n"
-        f"{emoji('green_ball')} **{hunters}** hunter(s) camping in {BIOME_EMOJIS[camp_b]} **{BIOME_NAMES[camp_b]}**\n\n"
-        f"{emoji('idle_camp')} **Haul: {haul_n}/{cap}**\n"
-        f"-# {_progress_bar(haul_n, cap, width=14)}\n"
-        f"{fill_line}\n\n"
-        f"-# `📈` Rate: **~{rate:.1f} catches/hr**\n"
-        f"-# {emoji('money_bag')} Haul value: **◈ {haul_val:,}** — goes to your inventory on collect\n"
-        f"-# Balance: **◈ {d['money']:,}**"
-        + (("\n" + idle_camp_extras(user_id)) if idle_camp_extras(user_id) else "")
-    )
-    btns = [
-        {"type": 2, "style": 3, "label": f"Collect ({haul_n})", "emoji": emoji_partial("inventory"),
-         "custom_id": f"idle:collect:{user_id}", "disabled": haul_n == 0},
-        {"type": 2, "style": 1,
-         "label": "👤 Hunters maxed" if hunters_maxed else f"👤 Hire (◈ {_short_num(hire_cost)})",
-         "custom_id": f"idle:hire:{user_id}", "disabled": hunters_maxed},
-        {"type": 2, "style": 1,
-         "label": "Storage maxed" if up_maxed else f"+Storage (◈ {_short_num(up_cost)})",
-         "emoji": emoji_partial('idle_camp'),
-         "custom_id": f"idle:upgrade:{user_id}", "disabled": up_maxed},
-    ]
-    if idle.get("visitor"):
-        btns.append({"type": 2, "style": 3, "label": "Welcome Visitor", "emoji": {"name": "🧳"},
-                     "custom_id": f"idle:visitor:{user_id}"})
-    btns += _lodge_button(user_id)
-    return [{"type": 17, "accent_color": accent, "spoiler": False, "components": [
-        {"type": 10, "content": body},
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": btns},
+    up_cur, up_max = idle.get("capacity_upgrades", 0), idle.get("capacity_upgrades", 0) >= IDLE_MAX_CAPACITY_UPGRADES
+    main, more = [], []
+    if haul_n or active:
+        main.append({"type": 2, "style": 3, "label": f"Collect {haul_n:,}" if haul_n else "Nothing to collect yet",
+                     "emoji": emoji_partial("inventory"), "custom_id": f"idle:collect:{user_id}", "disabled": not haul_n or moving})
+    if v:
+        main.append({"type": 2, "style": 1, "label": "Welcome Visitor", "emoji": {"name": "🧳"}, "custom_id": f"idle:visitor:{user_id}"})
+    if not active:
+        main.append(_camp_hire_btn(user_id, 2 if haul_n else 3))
+    else:
+        more.append(_camp_hire_btn(user_id, 2))
+        more.append({"type": 2, "style": 2, "label": "Storage is maxed" if up_max else
+                     f"+{IDLE_CAPACITY_PER_UPGRADE} storage (◈ {_short_num(idle_capacity_upgrade_cost(up_cur))})",
+                     "custom_id": f"idle:upgrade:{up_cur}:{user_id}", "disabled": up_max})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": "\n".join(lines)},
+        {"type": 1, "components": main},
+        *([{"type": 1, "components": more}] if more else []),
         _idle_biome_select(user_id),
-        _back_row(user_id),
+        {"type": 1, "components": [
+            *_lodge_button(user_id),
+            {"type": 2, "style": 2, "label": "How it works", "custom_id": f"idle:how:{user_id}"},
+            {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"}]},
     ]}]
 
-_HAUL_SPECIES_SHOWN = 15      # a camp that moved around can bring back animals from several regions at once
+def build_camp_how_components(user_id: str) -> list:
+    body = (f"### {emoji('idle_camp')} How the camp works\n"
+            f"- Your hunters bring back animals while you do something else. **Collect** puts them in your bag, with XP.\n"
+            f"- When the haul is full they stop, so collect now and then or buy more storage.\n"
+            f"- You can hire up to **{IDLE_MAX_HUNTERS}** hunters. Each one costs more than the last.\n"
+            f"- **Move the camp** to any region you've opened, if you own a tool that is good enough. "
+            f"Later regions are slower, but their animals are worth more.\n"
+            f"- Hunters use no ammo. A visitor sometimes leaves a gift and, after a few visits, a camp decoration.\n"
+            f"- You can't collect while you travel.")
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": body},
+        {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Camp", "custom_id": f"idle:camp:{user_id}"}]}]}]
+
+_HAUL_SPECIES_SHOWN = 8      # a camp that moved around can bring back animals from several regions at once
 
 def build_idle_haul_result_components(user_id: str, result: dict) -> list:
     d      = data[user_id]
@@ -16580,26 +16550,24 @@ def build_idle_haul_result_components(user_id: str, result: dict) -> list:
 
     if result["count"] == 0:
         body = (
-            f"### {emoji('idle_camp')} Hunting Camp — Nothing to Collect\n"
-            "Your hunters haven't brought anything back yet.\n"
-            "-# Check again later, or station more hunters."
+            f"### {emoji('idle_camp')} Nothing to collect yet\n"
+            "Your hunters haven't brought anything back. Look again later, or hire more hunters."
         )
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
             {"type": 10, "content": body},
-            {"type": 14, "divider": True, "spacing": 1},
             {"type": 1, "components": [
-                {"type": 2, "style": 2, "label": "◀ Back to Camp",
+                {"type": 2, "style": 2, "label": "◀ Camp",
                  "custom_id": f"idle:camp:{user_id}"}]},
         ]}]
 
     lines = []
     ranked = sorted(result["per_animal"].items(), key=lambda kv: -kv[1]["value"])
     for animal, e in ranked[:_HAUL_SPECIES_SHOWN]:
-        rare_tag = f" · {e['rare']}{emoji('sparkles')}" if e["rare"] else ""
-        lines.append(f"-# {animal_emoji(animal)} **{animal}** ×{e['count']}{rare_tag} · ◈ {e['value']:,}")
+        rare_tag = f" · {emoji('sparkles')} {e['rare']:,}" if e["rare"] else ""
+        lines.append(f"-# {animal_emoji(animal)} **{animal}** ×{e['count']:,}{rare_tag} · ◈ {e['value']:,}")
     rest = [e for _, e in ranked[_HAUL_SPECIES_SHOWN:]]
     if rest:
-        lines.append(f"-# …and **{len(rest)}** more species (×{sum(e['count'] for e in rest):,}) · ◈ {sum(e['value'] for e in rest):,}")
+        lines.append(f"-# and **{len(rest)}** more species (×{sum(e['count'] for e in rest):,}) · ◈ {sum(e['value'] for e in rest):,}")
 
     lvl_line = ""
     if result["level_ups"] == 1:
@@ -16611,28 +16579,25 @@ def build_idle_haul_result_components(user_id: str, result: dict) -> list:
     sell_val  = inv_sell_value(user_id)
     extra_line = ""
     if result.get("ration_bonus"):
-        extra_line += (f"\n-# {ITEMS['Camp Rations']['emoji']} Camp Rations kicked in — **+{int(CAMP_RATIONS_BONUS * 100)}%** "
+        extra_line += (f"\n-# {ITEMS['Camp Rations']['emoji']} Camp Rations: **+{int(CAMP_RATIONS_BONUS * 100)}%** "
                        f"on **{result['ration_bonus']}** of these animals.")
     if result.get("item_dropped"):
         it = ITEMS.get(result["item_dropped"], {})
         extra_line += f"\n-# {it.get('emoji', '')} Your hunters also found a **{result['item_dropped']}**!"
+    n = result["count"]
     body = (
-        f"### {d.get('_display_name', 'Hunter')}'s Hunting Camp — Haul Collected\n"
-        f"Your hunters brought back **{result['count']}** animals from "
-        f"{BIOME_EMOJIS[camp_b]} **{BIOME_NAMES[camp_b]}**:\n"
-        + "\n".join(lines)
-        + f"\n\n**+ {result['total_xp']:,} XP · Sell Value: ◈ {result['total_val']:,}**"
+        f"### {emoji('idle_camp')} Collected {n:,} animal{'s' if n != 1 else ''}\n"
+        f"**◈ {result['total_val']:,}** worth of animals · **+{result['total_xp']:,} XP**"
         f"{lvl_line}{extra_line}\n"
-        f"-# {emoji('inventory')} Inventory: **{inv_count}** · Sell value: **◈ {sell_val:,}**\n"
-        f"-# ◈ **{d['money']:,}** · Level **{d['level']:,}** "
-        f"({d['xp']:,}/{xp_for_level(d['level']):,})"
+        + "\n".join(lines)
+        + f"\n-# {_IDLE_AWAY_LINES[_zlib.crc32(f'{user_id}:{today_utc()}'.encode()) % len(_IDLE_AWAY_LINES)]}"
     )
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body},
-        {"type": 14, "divider": False, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 1, "label": "Sell All", "emoji": emoji_partial("coin_sample"), "custom_id": f"hunt:sell_all:{user_id}"},
-            {"type": 2, "style": 3, "label": "◀ Back to Camp", "custom_id": f"idle:camp:{user_id}"},
+            {"type": 2, "style": 3, "label": f"Sell all {inv_count:,} (◈ {_short_num(sell_val)})", "emoji": emoji_partial("money_bag"),
+             "custom_id": f"hunt:sell_all:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Camp", "custom_id": f"idle:camp:{user_id}"},
         ]},
     ]}]
 
@@ -22825,6 +22790,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await smart_update_v2(interaction, build_idle_components(owner_id))
             return
 
+        if sub == "how":
+            await smart_update_v2(interaction, build_camp_how_components(owner_id))
+            return
+
         if sub in ("lodge", "lodge_buy"):
             ok = True
             if sub == "lodge_buy":
@@ -22848,6 +22817,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         if sub == "collect":
+            if is_traveling(owner_id):           # the rule on every travel screen: no collecting until you land
+                await smart_update_v2(interaction, build_idle_components(owner_id))
+                return
             async with user_transaction(owner_id):
                 result = collect_idle_haul(owner_id)
             await smart_update_v2(interaction, build_idle_haul_result_components(owner_id, result))
@@ -22863,10 +22835,13 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 # handler that already passed any pre-lock check.
                 idle = data[owner_id]["idle"]
                 cost = idle_cost_for_stack(idle.get("stacks", 0))
-                if idle.get("stacks", 0) >= IDLE_MAX_HUNTERS:
+                if len(parts) > 3 and parts[2] != str(idle.get("stacks", 0)):
+                    pass                         # a second click on the same button: just show the camp as it is now
+                elif idle.get("stacks", 0) >= IDLE_MAX_HUNTERS:
                     _err = f"`👤` You've hit the max of **{IDLE_MAX_HUNTERS}** hunters."
                 elif data[owner_id]["money"] < cost:
-                    _err = f"{emoji('cross_mark')} You need **◈ {cost:,}** to hire another hunter."
+                    _err = (f"{emoji('cross_mark')} You need **◈ {cost:,}** to hire another hunter. "
+                            f"You're **◈ {cost - data[owner_id]['money']:,}** short.")
                 else:
                     idle_tick(owner_id)   # bank catches at the old rate first
                     if not spend_money(owner_id, cost, "idle: hire hunter"):
@@ -22890,7 +22865,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 idle = data[owner_id]["idle"]
                 cur  = idle.get("capacity_upgrades", 0)
                 cost = idle_capacity_upgrade_cost(cur)
-                if cur >= IDLE_MAX_CAPACITY_UPGRADES:
+                if len(parts) > 3 and parts[2] != str(cur):
+                    pass
+                elif cur >= IDLE_MAX_CAPACITY_UPGRADES:
                     _err = f"{emoji('idle_camp')} Storage is already fully upgraded."
                 elif data[owner_id]["money"] < cost:
                     _err = (f"{emoji('cross_mark')} You need **◈ {cost:,}** to expand storage "
@@ -26665,19 +26642,12 @@ async def equip_cmd(interaction: discord.Interaction):
     await send_v2_followup(interaction, build_equip_components(user_id))
     await check_everything(interaction, user_id)
 
-@bot.tree.command(name="idle", description="Manage your passive Hunting Camp")
+@bot.tree.command(name="camp", description="Your hunters catch animals while you're away: collect them")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-async def idle_cmd(interaction: discord.Interaction):
+async def camp_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id: return
-    if is_traveling(user_id):
-        t = data[user_id]["travel"]
-        await send_ephemeral_v2(interaction,
-            f"{emoji('plane')} You're in transit to **{BIOME_NAMES.get(t['dest'], t['dest'])}** — "
-            f"arrives <t:{int(t['arrive_ts'])}:R>. The Hunting Camp is on hold until you land.",
-            0xE67E22)
-        return
     async with user_transaction(user_id):
         idle_tick(user_id)
     await send_v2_followup(interaction, build_idle_components(user_id))

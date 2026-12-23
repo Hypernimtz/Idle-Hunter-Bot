@@ -4346,7 +4346,7 @@ TIPS = [
     "Join a tribe to get Luck, Sell, and XP boosts!",
     "Higher biomes give bigger money rewards per hunt!",
     "Rare catches triple your money and double your XP!",
-    "Use /idle to earn ◈ while you're away!",
+    "Hire hunters in /camp to earn ◈ while you're away!",
     "Stack idle hours for massive passive income!",
     "Unlock new biomes as you level up, then travel there with /world!",
     "Your color is purely cosmetic — change it any time with /color!",
