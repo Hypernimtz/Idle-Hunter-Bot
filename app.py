@@ -12191,12 +12191,14 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     mult    = ANIMAL_ENCOUNTER_REWARD_MULT * (1 + healthy_bonus) * bonus_mult
     xp_mult = ANIMAL_ENCOUNTER_XP_MULT * (1 + healthy_bonus) * bonus_mult
     explore_x = 0
-    if from_explore:                                  # a hard-won Explore catch never pays less than an ordinary Explore catch
+    if from_explore:                                  # a hard-won Explore catch never sells for less than an ordinary Explore catch
         _tool = data[user_id].get("tool", "Bare Hands")
-        explore_x = (EXPLORE_REWARD_MULT * explore_vehicle_mult(user_id) * TOOLS.get(_tool, {}).get("multi_catch", 1)
-                     / max(1, int(fight_.get("explore_hits", 1))))
-        mult    = max(mult, explore_x * (1 + healthy_bonus) * bonus_mult)
-        xp_mult = max(xp_mult, explore_x * (1 + healthy_bonus) * bonus_mult)
+        _hits = max(1, int(fight_.get("explore_hits", 1)))
+        explore_x, _ = explore_pay(user_id, _tool, _hits)
+        hand_x  = ACTIVE_HUNT_SELL_MULT * tool_pay(_tool) * get_world_modifiers(biome)["sell_mult"]     # as in run_hunt
+        mult    = max(mult, explore_x * hand_x * (1 + healthy_bonus) * bonus_mult)
+        xp_mult = max(xp_mult, (EXPLORE_REWARD_MULT * explore_vehicle_mult(user_id) * TOOLS.get(_tool, {}).get("multi_catch", 1)
+                                / _hits) * (1 + healthy_bonus) * bonus_mult)
     sell_value = int(animal_value * (1 + boosts.get("sell", 0) / 100) * mult * ev_sell_mult())
     xp_earned  = int(animal_xp * (1 + boosts.get("xp", 0) / 100) * xp_mult * ev_xp_mult())
     d = data[user_id]

@@ -3187,7 +3187,7 @@ def test_a_fight_won_from_explore_is_an_explore_catch_with_drops_and_a_way_back(
     assert out["shard_drops"] and out["crate_drops"]["Common Crate"] == app.EXPLORE_DROP_ROLLS
     assert st["bag"][-1]["name"] == animal
     mc = gd.TOOLS["Longbow"].get("multi_catch", 1)
-    assert out["explore_mult"] == app.EXPLORE_REWARD_MULT * mc >= app.ANIMAL_ENCOUNTER_REWARD_MULT
+    assert out["explore_mult"] == app.EXPLORE_MONEY_MULT * mc >= app.ANIMAL_ENCOUNTER_REWARD_MULT
     card = json.dumps(app.build_animal_fight_outcome_components(U, out), ensure_ascii=False)
     assert "Back to the map" in card and "Shards:" in card and "Crate:" in card
 
