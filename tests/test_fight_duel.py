@@ -238,7 +238,7 @@ def test_challenge_checks():
     assert "highest stake" in chk(bet=cap + 1)
     assert chk(bet=0) == ""                                       # a friendly needs no stake
     app.data[A]["money"] = 10
-    assert "can't cover" in chk(bet=1000)
+    assert "don't have enough" in chk(bet=1000)
     app.data[A]["money"] = 10 ** 6
     app.data[B]["level"] = 2
     assert "level" in chk()
