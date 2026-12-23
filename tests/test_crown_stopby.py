@@ -340,6 +340,296 @@ def test_one_line_about_somebody_per_card():
         assert app.ga_line(MIKA, full) is full and mika["_crown_lost"]            # no room: it waits for the next card
 
 
+# ═══ STOP BY ══════════════════════════════════════════════════
+def _camp(uid, hunters=1, haul=0, hours=0.0, gid="777", **over):
+    """A camp of somebody who hunted here lately."""
+    app.data[uid]["idle"] = {"active": hunters > 0, "stacks": hunters, "started_at": time.time() - hours * 3600 if hunters else 0,
+                             "camp_biome": "village", "haul": [RABBIT] * haul, "capacity_upgrades": 0, **over}
+    _here(uid, gid)
+
+
+def _here(uid, gid="777"):
+    app.data[uid]["_crew"] = {gid: int(time.time())}
+    app.data[uid]["stats"]["lifetime_hunts"] = 500
+    app.crew_load()
+
+
+def _others(n, first=9700):
+    out = []
+    for i in range(n):
+        u = str(first + i)
+        ga._player(u, f"p{i}", money=0, level=1)
+        _camp(u)
+        out.append(u)
+    return out
+
+
+def _haul(uid):
+    return len(app.data[uid]["idle"]["haul"])
+
+
+def _goods(uid):
+    d = app.data[uid]
+    return d["money"], sum(d.get("items", {}).values()) + sum(d.get("healing_inv", {}).values())
+
+
+def test_the_story_of_a_visit():
+    jay, mika, _ = _fresh()
+    with _Play() as c:
+        _camp(JAY, haul=2)
+        _here(MIKA)
+        card = c.hunt(MIKA, RABBIT)
+        assert "🏕️ **jay's camp** is near: 2/15 animals" in card and f"crew:visit:{JAY}:{MIKA}" in card
+        assert "is near" not in c.hunt(MIKA, RABBIT)                              # at most every half hour
+        money, things = _goods(MIKA)
+        out = c.click(MIKA, f"crew:visit:{JAY}:{MIKA}")
+        assert out[0][0] == "private" and "You put wood on jay's fire" in out[0][1] and "**3** more animals" in out[0][1]
+        assert "You have no camp yet" in out[0][1]                                # and what to do about it
+        assert _haul(JAY) == 5 and jay["idle"]["visitors_met"] == 1 and not jay["idle"].get("visitor")
+        m2, t2 = _goods(MIKA)
+        assert (m2 > money) != (t2 > things) and m2 - money <= 200 and t2 - things <= 1       # one small gift
+        assert "mika** put wood on the fire" in jay["inbox"][0]["t"] and "**3** more animals" in jay["inbox"][0]["t"]
+        assert jay["gems"] == mika["gems"] == 0
+        app._ix_guild.set("777")
+        blob = json.dumps(app.build_idle_components(JAY), ensure_ascii=False)
+        assert "**mika** helped here today: **+3** animals" in blob and "crew:camp" not in blob      # mika has no camp to visit
+        out = c.click(JAY, f"loose:thanks:{MIKA}:{JAY}")
+        assert "will see it" in out[0][1] and "thanks for your help at the camp" in mika["inbox"][0]["t"]
+        assert "already said thanks" in c.click(JAY, f"loose:thanks:{MIKA}:{JAY}")[0][1]
+
+
+def test_visit_back_from_the_camp_screen():
+    jay, mika, duy = _fresh()
+    with _Play() as c:
+        for u in (JAY, MIKA, DUY):
+            _camp(u)
+        c.click(MIKA, f"crew:visit:{JAY}:{MIKA}")
+        app._ix_guild.set("777")
+        blob = json.dumps(app.build_idle_components(JAY), ensure_ascii=False)
+        assert f"crew:camp:{MIKA}:{JAY}" in blob and "Stop by mika" in blob       # who helped you comes first
+        assert "They helped you today" in app._camp_line(JAY)[0]
+        out = c.click(JAY, f"crew:camp:{MIKA}:{JAY}")
+        assert [k for k, _ in out] == ["edit", "private"] and f"crew:camp:{DUY}:{JAY}" in out[0][1]
+        assert _haul(MIKA) == 3
+        out = c.click(DUY, f"crew:camp:{MIKA}:{JAY}")                             # a stranger on jay's screen: private, jay's screen stays
+        assert [k for k, _ in out] == ["private"] and _haul(MIKA) == 7            # 3.57 an hour: nothing is lost in between
+
+
+def test_limits_per_visitor_per_camp_and_per_pair():
+    jay, mika, _ = _fresh()
+    with _Play() as c:
+        _camp(JAY, hunters=1)
+        ps = _others(5)
+        _here(MIKA)
+        go = lambda u, h: c.click(u, f"crew:visit:{h}:{u}")[0][1]
+        assert "put wood" in go(MIKA, JAY)
+        n, goods = _haul(JAY), _goods(MIKA)
+        assert "You helped at **jay's** camp today" in go(MIKA, JAY) and (_haul(JAY), _goods(MIKA)) == (n, goods)
+        assert "own camp" in go(JAY, JAY)
+        assert "put wood" in go(ps[0], JAY) and "put wood" in go(ps[1], JAY)
+        assert "had 3 visitors today" in go(ps[2], JAY)
+        assert "put wood" in go(MIKA, ps[0]) and "put wood" in go(MIKA, ps[1])
+        goods = _goods(MIKA)
+        assert "at 3 camps today" in go(MIKA, ps[2]) and _goods(MIKA) == goods and _haul(ps[2]) == 0
+        app._ix_guild.set("777")
+        mika["_camp_ask"] = 0
+        assert app._camp_line(MIKA) is None                                       # no line about something that can't be done
+        app.apply_account_reset(MIKA)
+        _here(MIKA)
+        assert "at 3 camps today" in go(MIKA, ps[3])                              # a reset does not start the day again
+        jay["idle"]["haul"] = []
+        app.apply_account_reset(JAY)
+        _camp(JAY)
+        assert "had 3 visitors" in go(ps[3], JAY)
+        real = app.today_utc
+        app.today_utc = lambda: "2099-01-01"
+        try:
+            assert "put wood" in go(MIKA, JAY)
+        finally:
+            app.today_utc = real
+
+
+def test_double_click_and_two_visitors_at_once():
+    jay, mika, duy = _fresh()
+    with _Play() as c:
+        _camp(JAY)
+        ps = _others(5)
+        _here(MIKA)
+        c.together(*[(MIKA, f"crew:visit:{JAY}:{MIKA}")] * 4)
+        assert _haul(JAY) == 3 and len(mika["_stopby"]["to"]) == 1 and len(jay["inbox"]) == 1
+        c.together(*[(p, f"crew:visit:{JAY}:{p}") for p in ps])
+        assert len(jay["_stopby"]["by"]) == 3 and len(jay["inbox"]) == 3 and _haul(JAY) == 10          # 3 hours x 3.57
+        assert sum(bool(app.data[p].get("_stopby", {}).get("to")) for p in ps) == 2
+        c.together((MIKA, f"crew:visit:{ps[0]}:{MIKA}"), (ps[0], f"crew:visit:{MIKA}:{ps[0]}"))       # both ways: no deadlock
+
+
+def test_storage_is_the_limit():
+    jay, mika, duy = _fresh()
+    with _Play() as c:
+        _camp(JAY, hunters=12, haul=14)
+        _here(MIKA), _here(DUY)
+        assert "**1** more animal." in c.click(MIKA, f"crew:visit:{JAY}:{MIKA}")[0][1] and _haul(JAY) == 15
+        goods = _goods(DUY)
+        assert "camp is full" in c.click(DUY, f"crew:visit:{JAY}:{DUY}")[0][1] and _goods(DUY) == goods and _haul(JAY) == 15
+        _camp(JAY, hunters=1, haul=0, hours=48)                                   # full by itself, nobody has looked yet
+        jay["_stopby"] = {}
+        mika["_stopby"] = {}
+        assert "camp is full" in c.click(MIKA, f"crew:visit:{JAY}:{MIKA}")[0][1]
+
+
+def test_a_visit_is_exactly_one_hour():
+    """However often and at whatever moment friends come: the camp has what its own hours and the visits earn, no more."""
+    for hours in (0, 0.1, 0.27, 1.9):
+        jay, mika, _ = _fresh()
+        with _Play() as c:
+            _camp(JAY, hunters=3, hours=hours, capacity_upgrades=10)
+            for p in _others(3):
+                c.click(p, f"crew:visit:{JAY}:{p}")
+            rate = app.idle_catches_per_hour(JAY)
+            assert _haul(JAY) == int((3 + hours) * rate) and "visitor" not in {k for k, v in jay["idle"].items() if v}
+
+
+def test_who_can_not():
+    jay, mika, duy = _fresh()
+    with _Play() as c:
+        _camp(JAY)
+        _here(MIKA)
+        go = lambda u=MIKA, h=JAY, **k: c.click(u, f"crew:visit:{h}:{u}", **k)[0][1]
+        for guild in (None, 555, 778):                                            # DMs, no bot there, jay never hunted there
+            assert "not here any more" in go(guild=guild)
+        mika["stats"]["lifetime_hunts"] = 19
+        assert "After 20 hunts" in go()
+        mika["stats"]["lifetime_hunts"] = 20
+        assert "Hunt here first" in go(DUY) and "not here any more" in go(MIKA, DUY)              # duy never hunted here
+        assert "not here any more" in go(MIKA, "123") and "not here any more" in go(MIKA, "x")
+        jay["ban"] = {"active": True, "expires_ts": 0}
+        assert "not here any more" in go()
+        jay["ban"] = {"active": False}
+        jay["is_tester"] = True
+        assert "not here any more" in go()
+        jay["is_tester"] = False
+        app._crew["777"][JAY] -= app.CREW_S                                       # a week without a hunt here
+        assert "not here any more" in go()
+        app.crew_load()
+        real = app.bot.get_guild
+        app.bot.get_guild = lambda g: types.SimpleNamespace(id=777, chunked=True, get_member=lambda u: None if u == int(JAY) else object())
+        assert "not here any more" in go()                                        # left the server
+        app.bot.get_guild = real
+        app.apply_account_reset(JAY)
+        assert "not here any more" in go()                                        # the camp is gone
+        app.FEATURE_STOP_BY = False
+        try:
+            _camp(JAY)
+            assert "not here any more" in go() and app._camp_line(MIKA) is None and app.camp_friends_lines(MIKA) == ([], [])
+        finally:
+            app.FEATURE_STOP_BY = True
+        assert _haul(JAY) == 0 and "_stopby" not in mika
+        ga.tg._new("9790")
+        assert "onb:hunt:9790" in go("9790")                                      # a newcomer gets the tutorial
+
+
+def test_no_camp_and_hidden_camp():
+    jay, mika, _ = _fresh()
+    with _Play() as c:
+        _camp(JAY, hunters=0)
+        _here(MIKA)
+        app._ix_guild.set("777")
+        assert app.camps_here(MIKA) == [] and app._camp_line(MIKA) is None and "not here any more" in c.click(MIKA, f"crew:visit:{JAY}:{MIKA}")[0][1]
+        _camp(MIKA)
+        blob = json.dumps(app.build_idle_components(JAY), ensure_ascii=False)
+        assert "Other camps here: **mika** 0/15 animals" in blob and "When you have a hunter, friends can stop by" in blob
+        assert f"crew:camp:{MIKA}:{JAY}" in blob                                  # no camp of your own: you can help all the same
+        mika["profile_show"] = []
+        assert "0/15" not in "".join(app.camp_friends_lines(JAY)[0]) and "0/15" not in app._camp_line(JAY)[0]
+
+
+def test_a_failed_save_gives_nobody_anything():
+    jay, mika, _ = _fresh()
+    with _Play() as c:
+        _camp(JAY)
+        _here(MIKA)
+        before, real = json.dumps([jay["idle"], _goods(MIKA)]), backend._flush_atomic
+
+        async def broken(*a, **k):
+            raise backend.SaveFailed("disk full")
+        backend._flush_atomic = broken
+        try:
+            c.click(MIKA, f"crew:visit:{JAY}:{MIKA}")
+            raise AssertionError("the save error was swallowed")
+        except backend.SaveFailed:
+            pass
+        finally:
+            backend._flush_atomic = real
+        assert json.dumps([app.data[JAY]["idle"], _goods(MIKA)]) == before and "_stopby" not in app.data[MIKA] and not app.data[JAY].get("inbox")
+
+
+def test_a_ring_of_accounts_gains_no_more_than_three_friends():
+    """Eight accounts of one person press every possible visit, all day, for ten days. Compared with a camp nobody visits."""
+    _fresh()
+    random.seed(4)
+    days, real, clock = 10, app.today_utc, [time.time()]
+    real_time = app.time.time
+    with _Play() as c:
+        ring = _others(8)
+        app._ix_guild.set("777")
+        app.time.time = lambda: clock[0]
+        try:
+            for u in ring:
+                app.data[u]["idle"].update(stacks=1, started_at=clock[0], capacity_upgrades=15)
+            for day in range(days):
+                app.today_utc = lambda: f"day{day}"
+                for hour in range(24):
+                    clock[0] += 3600
+                    for u in ring:
+                        app.data[u]["_crew"] = {"777": int(clock[0])}
+                    app.crew_load()
+                    for u in ring:
+                        for h in ring:
+                            run(app.stop_by(u, h))
+            for u in ring:
+                app.idle_tick(u)
+            rate = app.idle_catches_per_hour(ring[0])
+            for u in ring:
+                d = app.data[u]
+                assert _haul(u) <= app.idle_capacity(u)
+                assert d["gems"] == 0 and d["idle"]["visitors_met"] <= 3 * days
+                money, things = _goods(u)
+                assert things <= 3 * days and money <= 3 * days * 0.8 * app.crate_value_scale(1)      # under three catches a day
+            total = sum(app.data[u]["idle"]["visitors_met"] for u in ring)
+            assert total <= 8 * 3 * days                                          # not 8 x 7 x 24 x 10
+            free = app.data[ring[0]]
+            free["idle"].update(haul=[], started_at=clock[0] - 24 * 3600)
+            app.idle_tick(ring[0])
+            own = _haul(ring[0])
+            free["idle"].update(haul=[], started_at=clock[0])
+            app.today_utc = lambda: "later"
+            for h in ring[1:]:
+                run(app.stop_by(h, ring[0]))
+            assert _haul(ring[0]) == int(3 * rate) and _haul(ring[0]) <= own / 7                   # three hours on top of 24
+        finally:
+            app.time.time, app.today_utc = real_time, real
+
+
+def test_the_cards_fit():
+    jay, mika, _ = _fresh()
+    with _Play():
+        for u in (JAY, MIKA, DUY):
+            app.data[u]["username"] = "W" * 32
+        _camp(JAY, hunters=5, haul=9, visitor={"name": "Old Marta the trapper", "gift": "x", "ts": 1}, visitors_met=30)
+        jay["lodge"] = 40
+        ps = _others(6)
+        for p in ps:
+            app.data[p]["username"] = "M" * 32
+        jay["_stopby"] = {"day": app.today_utc(), "to": [], "by": {p: 40 for p in ps[:3]}}
+        app._crowns["777"] = {"day": app.today_utc(), "r": {b: [JAY, app.BIOME_ANIMALS[b][0], time.time()] for b in app.CROWN_REGIONS}}
+        app._ix_guild.set("777")
+        for p in (app.build_idle_components(JAY), app.build_world_regions_components(JAY), app.build_world_components(JAY),
+                  app.build_camp_how_components(JAY), app._travel_confirm_components(JAY, "forest"), app.build_profile_components(JAY, "W" * 32)):
+            n, chars = ga._size(p)
+            assert n <= 40 and chars < 4000, (n, chars)
+            for row in p[0]["components"]:
+                assert row.get("type") != 1 or len(row["components"]) <= 5
+
 
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())

@@ -397,6 +397,7 @@ FEATURE_HUNT_CLAIM       = _flag("FEATURE_HUNT_CLAIM")        # "Claim quest" ri
 FEATURE_GOT_AWAY         = _flag("FEATURE_GOT_AWAY")          # a Mythical that beat a player stays loose in that server for others
 FEATURE_HELP_FRIEND      = _flag("FEATURE_HELP_FRIEND")       # a friend can look at a Mythical fight and point at a move
 FEATURE_CROWN            = _flag("FEATURE_CROWN")             # one crown per region, server and day for the rarest catch
+FEATURE_STOP_BY          = _flag("FEATURE_STOP_BY")           # help at a friend's camp: an hour of camp work for them, a small gift for you
 
 # Feature-gated background loops defined later in the file register themselves
 # here; on_ready starts every entry. Keeps task wiring next to its own code.
@@ -6690,6 +6691,19 @@ def camp_look_line(user_id: str) -> str:
     return " · ".join(bits)
 
 
+def _camp_gift(user_id: str, source: str) -> str:
+    """One small thing from a camp fire: a Bandage, a Scent Lure or a few coins. Mutates (call in a transaction)."""
+    roll = random.random()
+    if roll < 0.40 and _ex_give_bandage(user_id):
+        return "a **Bandage**"
+    if roll < 0.60:
+        add_item(user_id, "Scent Lure", 1)
+        return "a **Scent Lure**"
+    amt = max(1, int(crate_value_scale(data[user_id].get("level", 1)) * random.uniform(0.3, 0.8)))
+    add_money(user_id, amt, source)
+    return f"**◈ {amt:,}**"
+
+
 def idle_visitor_collect(user_id: str) -> str:
     """Welcome the visitor: one free small gift. Mutates (call in a user_transaction)."""
     idle = data[user_id]["idle"]
@@ -6698,16 +6712,7 @@ def idle_visitor_collect(user_id: str) -> str:
         return "Nobody is waiting at the camp right now."
     idle["visitor"] = None
     idle["visitors_met"] = idle.get("visitors_met", 0) + 1
-    roll = random.random()
-    if roll < 0.40 and _ex_give_bandage(user_id):
-        gift = "a **Bandage**"
-    elif roll < 0.60:
-        add_item(user_id, "Scent Lure", 1)
-        gift = "a **Scent Lure**"
-    else:
-        amt = max(1, int(crate_value_scale(data[user_id].get("level", 1)) * random.uniform(0.3, 0.8)))
-        add_money(user_id, amt, "camp visitor")
-        gift = f"**◈ {amt:,}**"
+    gift = _camp_gift(user_id, "camp visitor")
     new = [n for need, n in IDLE_DECORATIONS if idle["visitors_met"] == need]
     mark_user_dirty(user_id)
     return f"🧳 **{v['name']}** {v['gift']} — you receive {gift}." + (f"\n-# New camp decoration: {new[0]}" if new else "")
@@ -13613,14 +13618,15 @@ def build_loose_help_components(cid: str, user_id: str, name: str) -> list:
 def ga_line(user_id: str, panel: list) -> list:
     """``panel`` (a hunt result) with at most ONE line about another hunter in this server, and maybe one button. The most
     urgent one that is due goes first; the others keep their turn for a later card:
-    a crown won by this very catch, a creature that is loose (or being fought), a crown somebody else has.
+    a crown won by this very catch, a creature that is loose (or being fought), a crown somebody else has, a friend's camp.
     Nothing to tell, nothing changes."""
     if not _bot_server() or onboarding_active(user_id):
         return panel
     text = json.dumps(panel, ensure_ascii=False)
     if text.count('"type"') > 34 or len(text) > 6500:          # a very full card has no room for a story
         return panel
-    line, btn, seen = _crown_news_line(user_id) or _loose_line(user_id) or _crown_other_line(user_id) or ("", None, None)
+    line, btn, seen = (_crown_news_line(user_id) or _loose_line(user_id) or _crown_other_line(user_id) or _camp_line(user_id)
+                       or ("", None, None))
     if not line:
         return panel
     seen()
@@ -13668,10 +13674,12 @@ async def _loose_component(interaction: discord.Interaction, parts: list[str]) -
         ok = False
         if parts[-1] == user_id and cid in data:
             async with multi_user_transaction(user_id, cid):
-                ok = cid in data[user_id].get("_ga_thanks", [])
+                box = next((k for k in ("_ga_thanks", "_camp_thanks") if cid in data[user_id].get(k, [])), "")
+                ok = bool(box)
                 if ok:
-                    data[user_id]["_ga_thanks"].remove(cid)
-                    notify_player(cid, f"🙏 **{get_username(user_id)}** says thanks for the 🥾 boot!")
+                    data[user_id][box].remove(cid)
+                    what = "the 🥾 boot" if box == "_ga_thanks" else "your help at the camp"
+                    notify_player(cid, f"🙏 **{get_username(user_id)}** says thanks for {what}!")
         await send_ephemeral_v2(interaction, f"🙏 **{get_username(cid)}** will see it the next time they play." if ok
                                 else "🙏 You already said thanks.", 0x2ECC71)
         return
@@ -13854,9 +13862,10 @@ async def crown_prune() -> None:
 async def crew_after_hunt(user_id: str, biome: str, animal: str) -> None:
     """After every hunt: what it means for the others in this server. It must never break the hunt itself."""
     try:
+        crew_note(user_id)
         await crown_try(user_id, biome, animal)
     except Exception:
-        logger.exception("crown: this catch was not counted")
+        logger.exception("this hunt was not counted for the others in the server")
 
 
 # ── what players read ─────────────────────────────────────────
@@ -13925,6 +13934,192 @@ def _crown_other_line(user_id: str) -> tuple | None:
         d["_crown_told"] = {**told, "goal": [*told["goal"], biome]}
     return (f"👑 **{get_username(h[0])} holds the {BIOME_NAMES[biome]}** with {animal_emoji(h[1])} {h[1]}.\n"
             f"-# Catch {_a_rarity(h[1])} animal here and it is yours.", None, seen)
+
+
+# ═══════════════════════════════════════════════════════════════
+# STOP BY  ·  put wood on the fire at a friend's camp: they get an hour of camp work, the visitor a small gift
+# ═══════════════════════════════════════════════════════════════
+# data[uid]["_stopby"] = {"day": UTC date, "to": [camps they helped at], "by": {visitor: animals}}. It is not part of the camp,
+# so an account reset does not start the day again. The limits count across all servers.
+#   - a visitor: STOP_BY_PER_DAY visits a day, one per camp. A camp: STOP_BY_PER_DAY visitors a day.
+#   - the storage of the camp stays the limit: a full camp can't be helped.
+#   - only between people who hunted in this server in the last week, and only after STOP_BY_FROM_HUNT hunts.
+# So a ring of accounts gives nobody more than three friends would: three hours of camp and three small gifts a day, no gems.
+STOP_BY_PER_DAY   = 3
+STOP_BY_HOURS     = 1
+STOP_BY_FROM_HUNT = 20
+STOP_BY_LINE_S    = 30 * 60     # the line on the hunt card, at most this often
+CREW_S            = 7 * 86400   # how long somebody who hunted here still belongs to the people of this server
+_crew: dict[str, dict] = {}     # server -> {uid: last hunt there}, built from data[uid]["_crew"]
+
+
+def camps_server() -> str:
+    """The server whose camps can be visited from this click or command ("" = nowhere)."""
+    return _bot_server() if FEATURE_STOP_BY else ""
+
+
+def crew_note(user_id: str) -> None:
+    """This player hunted here."""
+    gid, now = camps_server(), int(time.time())
+    if not gid or user_id not in data:
+        return
+    seen = data[user_id].get("_crew") or {}
+    if now - seen.get(gid, 0) > 3600:                                   # saved once an hour, not on every hunt
+        newest = sorted({**seen, gid: now}.items(), key=lambda kv: -kv[1])[:5]
+        data[user_id]["_crew"] = dict(newest)
+        mark_user_dirty(user_id)
+    _crew.setdefault(gid, {})[user_id] = now
+
+
+def crew_load() -> None:
+    _crew.clear()
+    for uid, d in data.items():
+        for gid, ts in (d.get("_crew") or {}).items():
+            _crew.setdefault(gid, {})[uid] = ts
+
+
+def _in_crew(gid: str, uid: str) -> bool:
+    return (uid in data and time.time() - _crew.get(gid, {}).get(uid, 0) < CREW_S and not is_banned(uid)
+            and not data[uid].get("is_tester") and _in_server(gid, uid))
+
+
+def _stopby(user_id: str) -> dict:
+    s = data[user_id].get("_stopby") or {}
+    return s if s.get("day") == today_utc() else {"day": today_utc(), "to": [], "by": {}}
+
+
+def _has_camp(user_id: str) -> bool:
+    idle = data[user_id].get("idle", {})
+    return bool(idle.get("active") and idle.get("stacks", 0) > 0 and idle.get("started_at", 0) > 0)
+
+
+def stop_by_refusal(user_id: str, host: str) -> str:
+    """Why this player can't help at that camp now ("" = they can). Asked again inside the lock."""
+    gid = camps_server()
+    if user_id == host:
+        return "🏕️ This is your own camp. This button is for your friends."
+    if not gid or not _in_crew(gid, host) or not _has_camp(host):
+        return "🏕️ This camp is not here any more."
+    if data[user_id].get("stats", {}).get("lifetime_hunts", 0) < STOP_BY_FROM_HUNT or not _in_crew(gid, user_id):
+        return f"🏕️ Hunt here first. After {STOP_BY_FROM_HUNT} hunts you can help at a friend's camp."
+    name, mine, theirs = get_username(host), _stopby(user_id), _stopby(host)
+    if host in mine["to"] or user_id in theirs["by"]:
+        return f"🔥 You helped at **{name}'s** camp today. You can go there again tomorrow."
+    if len(mine["to"]) >= STOP_BY_PER_DAY:
+        return f"🔥 You helped at {STOP_BY_PER_DAY} camps today. Tomorrow you can do it again."
+    if len(theirs["by"]) >= STOP_BY_PER_DAY:
+        return f"🏕️ **{name}** had {STOP_BY_PER_DAY} visitors today. Tomorrow you can go there again."
+    if idle_pending_preview(host) >= idle_capacity(host):
+        return f"🏕️ **{name}'s** camp is full. There is no room for more animals."
+    return ""
+
+
+async def stop_by(user_id: str, host: str) -> tuple[bool, str]:
+    """Put wood on a friend's fire. (did it work, what the visitor reads)"""
+    why = stop_by_refusal(user_id, host)
+    if why:
+        return False, why
+    async with multi_user_transaction(user_id, host, atomic=True):
+        why = stop_by_refusal(user_id, host)
+        if why:
+            return False, why
+        idle = data[host]["idle"]
+        waiting, had = idle.get("visitor"), len(idle.get("haul", []))
+        idle_tick(host)                                                 # what they earned themselves comes first
+        own = len(idle["haul"]) - had
+        idle["started_at"] -= STOP_BY_HOURS * 3600
+        idle_tick(host)                                                 # stops at the storage of the camp
+        n = len(idle["haul"]) - had - own
+        idle["visitor"] = waiting                                       # a friend came, so no wandering visitor with it
+        idle["visitors_met"] = idle.get("visitors_met", 0) + 1
+        gift = _camp_gift(user_id, "stop by gift")
+        mine, theirs = _stopby(user_id), _stopby(host)
+        data[user_id]["_stopby"] = {**mine, "to": [*mine["to"], host]}
+        data[host]["_stopby"] = {**theirs, "by": {**theirs["by"], user_id: n}}
+        data[host]["_camp_thanks"] = [*(u for u in data[host].get("_camp_thanks", []) if u != user_id), user_id][-5:]
+        new = [x for need, x in IDLE_DECORATIONS if idle["visitors_met"] == need]
+        more = f"**{n}** more animal{'s' if n != 1 else ''}"
+        notify_player(host, f"🔥 **{get_username(user_id)}** put wood on the fire at your camp. Your hunters brought {more}."
+                            + (f" Your camp has something new: {new[0]}." if new else ""), thanks_to=user_id)
+    name = get_username(host)
+    analytics(user_id, "stop_by", animals=n)
+    return True, (f"🔥 **You put wood on {name}'s fire.** {name}'s hunters bring {more}.\nThe cook gives you {gift}."
+                  + ("" if _has_camp(user_id) else "\n-# You have no camp yet. Hire a hunter, then friends can help you too."))
+
+
+def camps_here(user_id: str) -> list[str]:
+    """The camps of the other people who hunted here lately, the best one to visit first: somebody who helped you today, then
+    one that can be helped now, then the last who hunted."""
+    gid = camps_server()
+    if not gid:
+        return []
+    crew, by = _crew.get(gid, {}), _stopby(user_id)["by"]
+    lately = sorted((u for u in crew if u != user_id), key=lambda u: -crew[u])[:40]
+    here = [u for u in dict.fromkeys([*by, *lately]) if _in_crew(gid, u) and _has_camp(u)]
+    return sorted(here, key=lambda u: (bool(stop_by_refusal(user_id, u)), u not in by))
+
+
+def _camp_fill(uid: str) -> str:
+    """"9/15 animals", "full", or "" for somebody who hides their camp on their profile."""
+    if "camp" not in profile_shown(uid):
+        return ""
+    n, cap = idle_pending_preview(uid), idle_capacity(uid)
+    return "full" if n >= cap else f"{n:,}/{cap:,} animals"
+
+
+def _camp_line(user_id: str) -> tuple | None:
+    """A friend's camp that can be helped now. (text, button, what to remember once it is on screen)"""
+    d, now = data[user_id], time.time()
+    if (not camps_server() or now - d.get("_camp_ask", 0) < STOP_BY_LINE_S
+            or d.get("stats", {}).get("lifetime_hunts", 0) < STOP_BY_FROM_HUNT):
+        return None
+    d["_camp_ask"] = now - STOP_BY_LINE_S + 300                         # nobody to visit: look again in five minutes
+    host = next(iter(camps_here(user_id)), "")
+    if not host or stop_by_refusal(user_id, host):
+        return None
+    came = "They helped you today. " if host in _stopby(user_id)["by"] else ""
+
+    def seen():
+        d["_camp_ask"] = now
+    return (f"🏕️ **{get_username(host)}'s camp** is near" + (f": {fill}." if (fill := _camp_fill(host)) else ".")
+            + f"\n-# {came}Put wood on the fire and their hunters work faster.",
+            _mbtn("Stop by", f"crew:visit:{host}:{user_id}", "🔥", 1), seen)
+
+
+def camp_friends_lines(user_id: str) -> tuple[list, list]:
+    """For the camp screen: (lines, buttons) about today's visitors and the camps of the others here."""
+    if not camps_server():
+        return [], []
+    by, here = _stopby(user_id)["by"], camps_here(user_id)
+    lines, btns = [], []
+    if by:
+        n = sum(by.values())
+        lines.append(f"🔥 {_join_and([f'**{get_username(u)}**' for u in by])} helped here today: **+{n:,}** animal{'s' if n != 1 else ''}.")
+    if here:
+        lines.append("🏕️ Other camps here: " + " · ".join(f"**{get_username(u)}**" + (f" {f}" if (f := _camp_fill(u)) else "")
+                                                         for u in here[:3]))
+        if not _has_camp(user_id):
+            lines.append("-# When you have a hunter, friends can stop by and help you too.")
+        if not stop_by_refusal(user_id, here[0]):
+            btns.append(_mbtn(f"Stop by {_clip(get_username(here[0]), 24)}", f"crew:camp:{here[0]}:{user_id}", "🔥"))
+    return lines, btns
+
+
+async def _crew_component(interaction: discord.Interaction, parts: list[str]) -> None:
+    """crew:visit:<whose camp>:<whose message> from a hunt card, crew:camp:... from the camp screen. Whoever presses it goes."""
+    user_id, host = str(interaction.user.id), parts[2] if len(parts) > 3 else ""
+    init_user(user_id)
+    if await _maybe_onboard(interaction, user_id, private=True):
+        return
+    ok, text = await stop_by(user_id, host)
+    if ok and parts[1] == "camp" and parts[-1] == user_id:
+        await smart_update_v2(interaction, build_idle_components(user_id))
+    elif ok:
+        await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
+            {"type": 10, "content": text},
+            {"type": 1, "components": [_mbtn("My camp", f"nav:idle:{user_id}", "idle_camp")]}]}], ephemeral=True)
+        return
+    await send_ephemeral_v2(interaction, text, 0xE67E22)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -17403,6 +17598,8 @@ def build_idle_components(user_id: str) -> list:
     v = idle.get("visitor")
     if v:
         lines.append(f"🧳 **{v['name']}** came by with a small gift.")
+    friend_lines, friend_btns = camp_friends_lines(user_id)
+    lines += friend_lines
     if camp_look_line(user_id):
         lines.append(f"-# {camp_look_line(user_id)}")
     lines.append(f"-# You have ◈ {d['money']:,}")
@@ -17421,6 +17618,7 @@ def build_idle_components(user_id: str) -> list:
         more.append({"type": 2, "style": 2, "label": "Storage is maxed" if up_max else
                      f"+{IDLE_CAPACITY_PER_UPGRADE} storage (◈ {_short_num(idle_capacity_upgrade_cost(up_cur))})",
                      "custom_id": f"idle:upgrade:{up_cur}:{user_id}", "disabled": up_max})
+    main += friend_btns
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
         {"type": 1, "components": main},
@@ -17440,7 +17638,10 @@ def build_camp_how_components(user_id: str) -> list:
             f"- You can **move the camp** to every region that is open for you, if you own a tool that is good enough. "
             f"Later regions are slower, but their animals pay more.\n"
             f"- Hunters use no ammo. Sometimes a visitor comes and leaves a gift.\n"
-            f"- You can't collect while you travel.")
+            + (f"- Friends from this server can **stop by** and put wood on your fire. Your hunters then bring the animals of "
+               f"{STOP_BY_HOURS} hour at once, and your friend gets a small gift. You can do the same at {STOP_BY_PER_DAY} camps a day.\n"
+               if FEATURE_STOP_BY else "")
+            + f"- You can't collect while you travel.")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body},
         {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Camp", "custom_id": f"idle:camp:{user_id}"}]}]}]
@@ -21811,6 +22012,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
     # ── THE ONE THAT GOT AWAY (anyone in the server may press it) ──
     if parts[0] == "loose":
         await _loose_component(interaction, parts)
+        return
+    if parts[0] == "crew":                         # "Stop by" at a friend's camp
+        await _crew_component(interaction, parts)
         return
 
     # ── /fight — TRAIL STANDOFF (public buttons, no baked-in owner) ──
@@ -34729,6 +34933,7 @@ async def on_ready():
     try:
         _crowns.update(await backend.crowns_load())
         await crown_prune()
+        crew_load()
     except Exception as e:
         print("crowns load failed:", e)
 
