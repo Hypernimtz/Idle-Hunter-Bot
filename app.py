@@ -23,7 +23,8 @@ from game_data import (
     REFERRAL_QUALIFY_LEVEL, REFERRAL_QUALIFY_HUNTS, REFERRAL_QUALIFY_DAYS, REFERRAL_MIN_AGE_DAYS,
     REFERRAL_CODE_MAX_LEVEL, REFERRAL_QUALIFY_GEMS, REFERRAL_MILESTONES,
     # Multiplayer (Idle Hunter V2)
-    GUILD_GOAL_PER_MEMBER, GUILD_GOAL_MIN, GUILD_GOAL_MAX, GUILD_GOAL_CONTRIB_MIN,
+    GUILD_GOAL_PER_HUNTER, GUILD_GOAL_MIN, GUILD_GOAL_MAX, GUILD_GOAL_CONTRIB_MIN, GUILD_GOAL_CONTRIB_MIN_OLD,
+    GUILD_GOAL_DAY_CAP, GUILD_GOAL_MAX_SERVERS,
     TRIBE_EXPEDITION_MIN_MEMBERS, TRIBE_EXPEDITION_VOTE_MIN, TRIBE_EXPEDITIONS,
     TRIBE_EXPEDITION_GOAL_PER_MEMBER, TRIBE_EXPEDITION_POINTS, TRIBE_EXPEDITION_COOLDOWN_H,
     # Player HP + animal combat (Idle Hunter V2.1)
@@ -121,8 +122,8 @@ from game_data import (
     CAMP_RATIONS_COLLECT_CAP, CAMP_REST_IDLE_SEC,
     SCRATCH_PAD_GRID_SIZE, SCRATCH_PAD_COLS, SCRATCH_PAD_PRIZE_COUNT, SCRATCH_PAD_MAX_PICKS,
     SCRATCH_PAD_REWARDS, roll_scratch_pad_prize,
-    VOTE_URL, VOTE_COOLDOWN_HOURS, VOTE_REWARD_CRATE, VOTE_REWARD_MONEY_X, VOTE_REWARD_GEMS,
-    VOTE_REWARD_CRATE_REPEAT, VOTE_CLAIM_WINDOW_HOURS, TOPGG_VOTE_URL, VOTE_GEM_CLAIMS_PER_DAY,
+    OWN_DROP_MIN_TOTAL, OWN_DROP_MIN_SHARE, OWN_DROP_PEOPLE, OWN_DROP_SECS,
+    VOTE_URL, VOTE_COOLDOWN_HOURS, VOTE_REWARDS, VOTE_CLAIM_WINDOW_HOURS, TOPGG_VOTE_URL, VOTE_GEM_CLAIMS_PER_DAY,
     DAILY_STREAK_FULL_DAYS, DAILY_STREAK_SLOW_PER_DAY, DAILY_STREAK_MAX_BONUS,
     # Quests
     QUEST_TEMPLATES, QUEST_TIERS, QUESTS_PER_DAY, QUESTS_MAX,
@@ -396,6 +397,13 @@ FEATURE_REGION_FOUND     = _flag("FEATURE_REGION_FOUND")      # all animals of a
 FEATURE_HUNT_CLAIM       = _flag("FEATURE_HUNT_CLAIM")        # "Claim quest" right on a hunt result
 FEATURE_GOT_AWAY         = _flag("FEATURE_GOT_AWAY")          # a Mythical that beat a player stays loose in that server for others
 FEATURE_HELP_FRIEND      = _flag("FEATURE_HELP_FRIEND")       # a friend can look at a Mythical fight and point at a move
+FEATURE_GOAL_ON_CARDS    = _flag("FEATURE_GOAL_ON_CARDS")     # the server's weekly goal on hunt cards, one card when it is reached
+FEATURE_OWNER_SCREEN     = _flag("FEATURE_OWNER_SCREEN")      # "For server owners": from /help and the welcome card
+FEATURE_OWN_DROPS        = _flag("FEATURE_OWN_DROPS")         # "Start a drop" there, paid from the presser's own money
+FEATURE_SHARE_FIRSTS     = _flag("FEATURE_SHARE_FIRSTS")      # Show Off for the first Rare, first Epic and every finished region, once each
+FEATURE_TRIP_BACK        = _flag("FEATURE_TRIP_BACK")         # an unfinished trip after 30 minutes away: Go on / New trip
+FEATURE_CLAIM_BOTH       = _flag("FEATURE_CLAIM_BOTH")        # one Claim all for quests and season rewards in /menu
+FEATURE_REMIND_ME        = _flag("FEATURE_REMIND_ME")         # "Remind me" buttons on /vote and /daily (a DM, only for players who press it)
 
 # Feature-gated background loops defined later in the file register themselves
 # here; on_ready starts every entry. Keeps task wiring next to its own code.
@@ -5765,16 +5773,26 @@ _GUILD_GOAL_TITLE        = "Community Hunter"
 # the member scan + rollover DB work to once per guild per week (+ restart).
 _guild_goal_seen: dict[str, dict] = {}
 
-def _guild_scale(guild) -> int:
-    """Active Idle Hunter players in this server (fallback: known players)."""
+def _goal_rule(st: dict | None) -> int:
+    """2 = counts hunts. 1 = a week that began before the change and counts animals: it ends the way it began. The rule
+    is saved with the week's row, so a restart can't mix the two."""
+    return int(((st or {}).get("data") or {}).get("rule", 1))
+
+def _goal_min(st: dict | None) -> int:
+    return GUILD_GOAL_CONTRIB_MIN if _goal_rule(st) >= 2 else GUILD_GOAL_CONTRIB_MIN_OLD
+
+def _goal_word(st: dict | None) -> str:
+    return "hunts" if _goal_rule(st) >= 2 else "animals"
+
+async def _guild_goal_size(gid: str) -> int:
+    """This week's goal, from the players who hunted in this server last week (members who only play elsewhere, or never,
+    don't make it bigger)."""
+    y, w, _ = (datetime.now(timezone.utc) - timedelta(days=7)).isocalendar()
     try:
-        hunters = get_server_user_ids(guild)
+        hunters = len(await backend.guild_goal_contributors(gid, f"{y}-W{w:02d}", 1))
     except Exception:
-        return 5
-    now = time.time()
-    active = sum(1 for uid in hunters
-                 if now - data.get(uid, {}).get("_last_hunt_ts", 0) < 7 * 86400)
-    return max(5, active or len(hunters))
+        hunters = 0
+    return max(GUILD_GOAL_MIN, min(GUILD_GOAL_MAX, hunters * GUILD_GOAL_PER_HUNTER))
 
 async def _guild_goal_finalize(gid: str, prev: dict) -> None:
     """Reward the previous week — exactly once, ever, for this (guild, week)."""
@@ -5794,7 +5812,7 @@ async def _guild_goal_finalize(gid: str, prev: dict) -> None:
         return
     try:
         contributors = await backend.guild_goal_contributors(
-            gid, prev["week_tag"], GUILD_GOAL_CONTRIB_MIN)
+            gid, prev["week_tag"], _goal_min(prev))
     except Exception:
         contributors = []
     for uid, amt in contributors:
@@ -5802,13 +5820,19 @@ async def _guild_goal_finalize(gid: str, prev: dict) -> None:
             continue
         try:
             async with user_transaction(uid):
+                # {week: [servers that paid]}: a player is paid by at most two servers for the same week
+                paid = data[uid].setdefault("sgoal_paid", {})
+                mine = paid.setdefault(prev["week_tag"], [])
+                if gid in mine or (_goal_rule(prev) >= 2 and len(mine) >= GUILD_GOAL_MAX_SERVERS):
+                    continue
+                mine.append(gid)
+                for old in sorted(paid)[:-6]:
+                    del paid[old]
                 ci = data[uid].setdefault("crate_inv", {})
                 ci[_GUILD_GOAL_REWARD_CRATE] = ci.get(_GUILD_GOAL_REWARD_CRATE, 0) + 1
-                _grant_title(uid, _GUILD_GOAL_TITLE)
-            await _dm_user(uid,
-                f"## {emoji('earth')} Server Goal Smashed!\nYour server hit its weekly hunting goal and "
-                f"you were one of the hunters who carried it. **1× {_GUILD_GOAL_REWARD_CRATE}** "
-                f"+ the *{_GUILD_GOAL_TITLE}* title are yours.")
+                new = _grant_title(uid, _GUILD_GOAL_TITLE)
+                notify_player(uid, f"{emoji('earth')} Your server reached its weekly goal, and you helped: "
+                                   f"**1× {_GUILD_GOAL_REWARD_CRATE}**" + (f" and the title **{_GUILD_GOAL_TITLE}**." if new else "."))
         except Exception as e:
             print("guild goal reward failed:", e)
     analytics(None, "guild_goal_met", guild=gid, contributors=len(contributors))
@@ -5830,16 +5854,15 @@ async def guild_goal_state(guild, *, ensure: bool = True) -> dict | None:
         return st
     if st and st.get("week_tag") != tag:
         await _guild_goal_finalize(gid, st)
-    goal = max(GUILD_GOAL_MIN, min(GUILD_GOAL_MAX,
-                                   _guild_scale(guild) * GUILD_GOAL_PER_MEMBER))
+    goal = await _guild_goal_size(gid)
     try:
-        await backend.guild_goal_set(gid, tag, 0, goal, {}, reward_sent=0)
+        await backend.guild_goal_set(gid, tag, 0, goal, {"rule": 2}, reward_sent=0)
         return await backend.guild_goal_get(gid)
     except Exception:
         return None
 
-async def _guild_goal_contribute(interaction, user_id: str, n: int) -> None:
-    """Feed a hunt's catches into the server's weekly goal. Best-effort; the
+async def _guild_goal_contribute(interaction, user_id: str, n: int, result: dict | None = None) -> None:
+    """Count one hunt that caught something (``n`` animals) for the server's weekly goal. Best-effort; the
     per-process cache keeps this off the DB except once per guild per week."""
     if not FEATURE_SERVER_GOALS or n <= 0:
         return
@@ -5853,15 +5876,77 @@ async def _guild_goal_contribute(interaction, user_id: str, n: int) -> None:
         st = await guild_goal_state(guild)          # rollover + create + member scan
         if not st:
             return
-        seen = {"tag": tag, "goal": st.get("goal", 0)}
+        seen = {"tag": tag, "goal": st.get("goal", 0), "rule": _goal_rule(st)}
         _guild_goal_seen[gid] = seen
     try:
-        gp, _uc = await backend.guild_goal_contribute(gid, str(user_id), tag, n)
+        async with _guild_goal_locks.setdefault(gid, asyncio.Lock()):      # one at a time: a quarter is crossed by exactly one hunt
+            if seen["rule"] >= 2:
+                gp, mine, n = await backend.guild_goal_contribute(gid, str(user_id), tag, 1, today_utc(), GUILD_GOAL_DAY_CAP)
+            else:
+                gp, mine, n = await backend.guild_goal_contribute(gid, str(user_id), tag, n)
     except Exception:
         return
     goal = seen.get("goal", 0)
-    if goal and (gp - n) < goal <= gp:
+    if not goal or not n:                          # over the daily limit: nothing moved
+        return
+    reached = (gp - n) < goal <= gp
+    if reached:
         analytics(None, "guild_goal_reached", guild=gid)
+    if not FEATURE_GOAL_ON_CARDS:
+        return
+    if result is not None:
+        result["server_line"] = goal_card_line(guild, seen, gp, mine, n)
+    if reached:
+        top = [(u, c) for u, c in await backend.guild_goal_contributors(gid, tag, 1) if _lb_eligible(u)][:3]
+        _keep_task(_post_later(interaction, build_goal_reached_card(guild, seen, top)))
+
+
+_guild_goal_locks: dict[str, asyncio.Lock] = {}
+_kept_tasks: set = set()
+
+def _keep_task(coro) -> None:
+    """Run it in the background; the reference keeps it from being thrown away half-way."""
+    t = asyncio.ensure_future(coro)
+    _kept_tasks.add(t)
+    t.add_done_callback(_kept_tasks.discard)
+
+async def _post_later(interaction, comps: list) -> None:
+    """A public message in the same channel, just after the hunt card it belongs to."""
+    await asyncio.sleep(1.5)
+    try:
+        await send_v2_followup(interaction, comps)
+    except Exception as e:
+        logger.warning("server goal card not posted: %s", e)
+
+def _guild_name(guild) -> str:
+    return discord.utils.escape_markdown(_clip(str(getattr(guild, "name", "") or "This server"), 40))
+
+def goal_card_line(guild, row: dict, now: int, mine: int, added: int) -> str:
+    """The server's goal in one short line for a hunt card: on every 5th hunt of a player here, and always on the hunt
+    that crosses 25, 50, 75 or 100%. "" most of the time."""
+    goal, st = row["goal"], {"data": {"rule": row["rule"]}}
+    crossed = max((q for q in (25, 50, 75, 100) if (now - added) * 100 < q * goal <= now * 100), default=0)
+    fifth = mine // 5 > (mine - added) // 5
+    need = _goal_min(st) - mine
+    if not crossed and (not fifth or (now >= goal and need <= 0)):
+        return ""
+    if now >= goal:
+        return (f"{emoji('earth')} {_guild_name(guild)} reached its weekly goal!"
+                + (f" {need} more {_goal_word(st)} here and you get the reward too." if need > 0 else ""))
+    note = {25: " A quarter done!", 50: " Half done!", 75: " Almost there!"}.get(crossed, "")
+    return f"{emoji('earth')} {_guild_name(guild)} this week: **{now:,}** of {goal:,} {_goal_word(st)}.{note}"
+
+def build_goal_reached_card(guild, row: dict, top: list) -> list:
+    """Posted once, in the channel of the hunt that reached the goal. Names, no pings."""
+    st = {"data": {"rule": row["rule"]}}
+    names = "\n".join(f"{medal} **{discord.utils.escape_markdown(get_username(u))}** · {n:,} {_goal_word(st)}"
+                      for medal, (u, n) in zip(("🥇", "🥈", "🥉"), top))
+    return [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [
+        {"type": 10, "content": f"### {emoji('party_popper')} {_guild_name(guild)} reached its weekly goal!\n"
+                                f"**{row['goal']:,} {_goal_word(st)}** together. The biggest helpers:\n{names}\n\n"
+                                f"Everyone with **{_goal_min(st)}** or more {_goal_word(st)} here this week gets a "
+                                f"**{_GUILD_GOAL_REWARD_CRATE}** when the week ends, <t:{int(_week_end_ts())}:R>. You can still join in."},
+        {"type": 1, "components": [_mbtn("Hunt", "announce:hunt:go", "bow", 3)]}]}]
 
 def build_guild_goal_line(st: dict | None) -> str:
     if not st or not st.get("goal"):
@@ -5869,9 +5954,10 @@ def build_guild_goal_line(st: dict | None) -> str:
     prog, goal = st.get("progress", 0), st["goal"]
     pct = min(100, int(100 * prog / goal)) if goal else 0
     done = f" {emoji('check_mark')}" if prog >= goal else ""
-    return (f"{emoji('earth')} **Weekly Server Goal** — catch {goal:,} animals\n"
-            f"-# {prog:,}/{goal:,} ({pct}%){done} · "
-            f"contribute **{GUILD_GOAL_CONTRIB_MIN}+** for a {_GUILD_GOAL_REWARD_CRATE} + title\n"
+    word = _goal_word(st)
+    return (f"{emoji('earth')} **Weekly server goal:** {goal:,} {word} together\n"
+            f"-# {prog:,} of {goal:,} {word} ({pct}%){done}. "
+            f"Do **{_goal_min(st)}** or more yourself and you get a {_GUILD_GOAL_REWARD_CRATE} and a title.\n"
             f"-# {_guide_bar(prog, goal)}")
 
 async def _world_goal_line(interaction: discord.Interaction) -> str:
@@ -8476,6 +8562,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
                           and not data[user_id]["stats"].get("first_rare_ts"))
         if is_first_rare:
             data[user_id]["stats"]["first_rare_ts"] = int(now)
+        first_of = note_first(user_id, animal)
 
         if forced_animal:                                       # Explore: paid per tool point, shared out over what one shot hit
             _n = max(1, len(_forced))
@@ -8488,7 +8575,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
                         "xp_earned": pay_xp, "is_rare": is_rare,
                         "is_new_species": is_new_species,
                         "is_personal_best": is_personal_best,
-                        "is_first_rare": is_first_rare})
+                        "is_first_rare": is_first_rare, "first_of": first_of})
         total_xp  += pay_xp
         total_val += pay_val
         data[user_id]["inv"].append(animal)
@@ -10342,7 +10429,7 @@ def explore_new(user_id: str) -> dict:
     if _ex_too_soon(st):
         return {"kind": "cooldown"}
     if st and st.get("biome") == _ex_biome(user_id) and not _ex_over(st) and st.get("steps", 0) > 0 \
-            and not st.get("confirm_new"):
+            and not st.get("confirm_new") and not st.get("back"):          # "back": they were just asked, see _ex_reopen
         st["confirm_new"] = True
         st["msg"] = ("🧭 **Start a new expedition?** This one isn't over yet — "
                      + _ex_summary(st, header=False) + "\nPress **New Expedition** again to confirm, or keep exploring.")
@@ -10520,8 +10607,7 @@ def _ex_note_finds(user_id: str, result: dict) -> None:
         hint = hunters_path_line(user_id)
         if hint:
             lines.append(f"-# {hint}")
-    if result.get("party_line"):
-        lines.append(f"-# {result['party_line']}")
+    lines += [f"-# {result[k]}" for k in ("party_line", "server_line") if result.get(k)]
     st = data[user_id].get("explore")
     if lines and isinstance(st, dict):
         st["msg"] = "\n".join([st.get("msg", ""), *lines])
@@ -11647,6 +11733,13 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
                 _b("▼", "s", disabled=over or "s" in blk), _b("▶", "e", disabled=over or "e" in blk)]
     if hp < mx * 0.6 and _ex_heal_item(user_id) and not over:
         move_row.append(_b("Heal", "heal", 3, "adhesive_bandage"))
+    if st.get("back") and not over:
+        so_far = _ex_summary(st, header=False)
+        text = f"**You are still on this trip.** {so_far[0].upper()}{so_far[1:]}\n🧭 **{steps_left}** steps left"
+        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+            *blocks, {"type": 10, "content": text},
+            {"type": 1, "components": [_b("Go on", "goon", 3), _b("New trip", "new", 1),
+                                       _mbtn("Menu", f"nav:menu:{user_id}", "home")]}]}]
     confirm = bool(st.get("confirm_new")) and not st.get("confirm_realm") and not over
     last_row = {"type": 1, "components": [
         _b("Really start new?" if confirm else "New Expedition", "new", 4 if confirm else (3 if over else 2)),
@@ -11781,13 +11874,48 @@ def make_share(owner_id: str, kind: str, **fields) -> str:
 # Show Off ("flex") rules. Only a PERFECT legendary catch or a mythical is worth a channel post, and the rarer the moment the
 # more of them a player may post: (max posts, per seconds) by tier, plus a minimum gap between any two posts so a lucky
 # streak can't flood the channel.
-SHARE_LIMITS = {"legendary": (2, 86400), "mythic": (5, 86400), "help": (2, 86400)}
+SHARE_LIMITS = {"legendary": (2, 86400), "mythic": (5, 86400), "first": (1, 86400), "help": (2, 86400)}
 SHARE_MIN_GAP = 900
+
+
+def note_first(user_id: str, animal: str) -> str:
+    """"rare" or "epic" when this is the player's first animal of that rarity ever, else "". Call it BEFORE the catch goes
+    into the record. (`firsts` stays through a prestige; the record tells who already had one before this existed.)"""
+    rarity = ANIMAL_DATA.get(animal, {}).get("rarity", "common")
+    d = data[user_id]
+    seen = d.setdefault("firsts", {}).setdefault("seen", [])
+    if rarity not in ("rare", "epic") or rarity in seen:
+        return ""
+    seen.append(rarity)
+    had = any(ANIMAL_DATA.get(a, {}).get("rarity") == rarity and r.get("count", 0) > 0 for a, r in d.get("record", {}).items())
+    return "" if had or d.get("prestige", 0) else rarity
+
+
+def first_share_row(user_id: str, first: str = "", animal: str = "", region: str = "") -> dict | None:
+    """The Show Off button for a first: a finished region, else the first Epic or Rare animal. Each only once per player."""
+    key = f"region:{region}" if region else first
+    if not FEATURE_SHARE_FIRSTS or not FEATURE_SHARE_CARDS or not key or key in data[user_id].get("firsts", {}).get("posted", []):
+        return None
+    sid = make_share(user_id, "first", first=key, animal=animal, biome=region or data[user_id].get("biome", ""))
+    return _share_row(sid, user_id, "Show Off")
+
+
+async def explore_first_note(interaction, user_id: str, result: dict) -> None:
+    """Explore Mode has no room on the map for it: a private line with the Show Off button."""
+    c = next((c for c in result.get("catches", []) if c.get("first_of")), None)
+    region = result.get("region_found", "")
+    row = first_share_row(user_id, c["first_of"] if c else "", c["animal"] if c else "", region)
+    if row:
+        what = f"You found every animal of the {BIOME_NAMES.get(region, region)}" if region else f"Your first {c['first_of'].title()} animal"
+        await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xF1C40F, "spoiler": False, "components": [
+            {"type": 10, "content": f"{emoji('sparkles')} **{what}!** Show the others in this channel."}, row]}], ephemeral=True)
 
 
 def _share_tier(sh: dict) -> str:
     if sh.get("kind") == "got_away":              # "Ask for help" with a creature that is still loose
         return "help"
+    if sh.get("kind") == "first":
+        return "first"
     return "mythic" if sh.get("kind") == "myth_kill" or sh.get("rarity") == "mythic" else "legendary"
 
 
@@ -11837,7 +11965,16 @@ def build_share_public_components(sid: str) -> list:
     kind  = sh.get("kind", "")
     biome_nm = BIOME_NAMES.get(sh.get("biome", ""), sh.get("biome", ""))
 
-    if kind == "myth_kill":
+    if kind == "first":
+        animal, key = sh.get("animal", ""), sh.get("first", "")
+        if key.startswith("region:"):
+            body = (f"## {emoji('party_popper')} Region finished\n**{name}** found all {len(_region_species(sh.get('biome', '')))} "
+                    f"animals of the **{biome_nm}**.")
+        else:
+            body = f"## {animal_emoji(animal)} First {key.title()} animal\n**{name}** caught a **{animal}**, the first {key.title()} one."
+        body += "\n\nPress **Start Hunting** to play too."
+        color = 0xF1C40F
+    elif kind == "myth_kill":
         creature = sh.get("creature", "a mythical creature")
         ico = creature_emoji(creature)
         hp = sh.get("php")
@@ -11846,7 +11983,7 @@ def build_share_public_components(sid: str) -> list:
         body = (f"## {ico} The boot is back!\n"
                 f"**{name}** beat the **{creature}** that had {sh['boot_of']}'s 🥾 boot{hp_line}.\n"
                 f"-# {emoji('location_pin')} {biome_nm}{drop_line}") if sh.get("boot_of") else (f"## {ico} Mythical Hunt\n"
-                f"**{name}** tracked down and killed **{creature}**{hp_line}.\n"
+                f"**{name}** tracked down and killed **{creature}**{hp_line}.{' The first Mythical ever!' if sh.get('first_kill') else ''}\n"
                 f"-# {emoji('location_pin')} {biome_nm}{drop_line}\n\n"
                 "Think you can find one?")
         color = 0x9B59B6
@@ -12000,22 +12137,17 @@ async def _referral_deliver(referred_id: str) -> None:
         def _g1():
             add_gems(uid, REFERRAL_QUALIFY_GEMS, "referral")
             _grant_title(uid, "Brought In")
-        if await _referral_grant_once(uid, f"ref:{uid}:referred", _g1):
-            try:
-                await _dm_user(uid, f"## {emoji('handshake')} Referral reward!\nYou hit Level {REFERRAL_QUALIFY_LEVEL} "
-                                    f"— you and the hunter who invited you each earned "
-                                    f"**{emoji('gem')} {REFERRAL_QUALIFY_GEMS}** and a title.")
-            except Exception:
-                pass
+            notify_player(uid, f"{emoji('handshake')} You reached level {REFERRAL_QUALIFY_LEVEL}. You and the friend who invited "
+                               f"you each get **{REFERRAL_QUALIFY_GEMS} gems**, and you get the title **Brought In**.")
+        await _referral_grant_once(uid, f"ref:{uid}:referred", _g1)
         await backend.referral_mark_paid(uid, "referred")
 
     if not rec["referrer_paid"]:
         ms = REFERRAL_MILESTONES.get(seq)          # this referral's own milestone — fixed by its sequence number
-        got: list[str] = []
 
         def _g2():
+            got: list[str] = []
             add_gems(referrer, REFERRAL_QUALIFY_GEMS, "referral")
-            notify_player(referrer, f"{emoji('handshake')} A friend you referred qualified: **{REFERRAL_QUALIFY_GEMS} gems** for you.")
             if ms:
                 if ms.get("title") and _grant_title(referrer, ms["title"]):
                     got.append(f'title "{ms["title"]}"')
@@ -12023,19 +12155,12 @@ async def _referral_deliver(referred_id: str) -> None:
                     got.append(f'the {SPECIAL_BADGES.get(ms["badge"], {}).get("label", ms["badge"])} badge')
                 if ms.get("gems"):
                     add_gems(referrer, ms["gems"], "referral milestone")
-                    notify_player(referrer, f"{emoji('handshake')} Referral milestone reached: **{ms['gems']} gems**.")
                     got.append(f"{ms['gems']} gems")
+            notify_player(referrer, f"{emoji('handshake')} A friend you invited reached level {REFERRAL_QUALIFY_LEVEL}: "
+                                    f"**{REFERRAL_QUALIFY_GEMS} gems** for you."
+                                    + (f" Friends so far: **{seq}**. Extra reward: {', '.join(got)}." if got else ""))
         if await _referral_grant_once(referrer, f"ref:{uid}:referrer", _g2):
             analytics(referrer, "referral_reward", qualified_total=seq)
-            try:
-                extra = (" You also unlocked " + " + ".join(got) + "!") if got else ""
-                await _dm_user(referrer,
-                    f"## {emoji('handshake')} One of your hunters made it!\n"
-                    f"A hunter you referred just reached Level {REFERRAL_QUALIFY_LEVEL}. "
-                    f"You earned **{emoji('gem')} {REFERRAL_QUALIFY_GEMS}**.{extra}\n"
-                    f"-# Qualified referrals: **{seq}**")
-            except Exception:
-                pass
         await backend.referral_mark_paid(uid, "referrer")
 
 
@@ -12052,6 +12177,14 @@ async def _referral_recover() -> int:
         except Exception:
             logger.exception("referral recovery failed for %s", rid)
     return n
+
+def friend_message(code: str = "") -> str:
+    """A message to copy and send to a friend, in a box that is easy to copy."""
+    return ("**Send this to a friend** (copy it):\n```\n"
+            "there's a hunting game on discord, you press a button and sometimes bigfoot fights back. try /hunt with me\n"
+            f"add it here: {user_install_url()}\n"
+            + (f"then type /refer {code} and we both get a reward when you reach level {REFERRAL_QUALIFY_LEVEL}\n" if code else "") + "```")
+
 
 def build_refer_components(user_id: str, code: str,
                            stats: dict | None = None, note: str = "") -> list:
@@ -12070,7 +12203,8 @@ def build_refer_components(user_id: str, code: str,
         f"Your code:\n# `{code or '—'}`\n"
         f"They type it in `/refer` before level {REFERRAL_CODE_MAX_LEVEL + 1}. You **both** get gems and a title once they reach "
         f"**level {REFERRAL_QUALIFY_LEVEL}** with **{REFERRAL_QUALIFY_HUNTS} hunts** on **{REFERRAL_QUALIFY_DAYS} different days**.\n\n"
-        f"Invited: **{st['invited']}** · Done: **{st['qualified']}**\n"
+        + friend_message(code)
+        + f"\nInvited: **{st['invited']}** · Done: **{st['qualified']}**\n"
         + ladder
     )
     if note:
@@ -12215,6 +12349,7 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     shard_drops, crate_drops, auto_opened, region_decor = {}, {}, [], ""
     mode_tok = _hunt_mode.set("explore" if from_explore else "quick")
     new_species = [] if d.get("record", {}).get(name, {}).get("count", 0) > 0 else [name]
+    first_of = note_first(user_id, name)
     try:
         record_catch(user_id, name, tool_, sell_value,
                      best=int(animal_value * (1 + boosts.get("sell", 0) / 100) * ev_sell_mult()))
@@ -12254,7 +12389,7 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
             "level_ups": level_ups, "level": d["level"], "hp": hp, "max_hp": mx,
             "dropped_items": dropped, "explore": from_explore, "explore_mult": round(explore_x, 1),
             "shard_drops": shard_drops, "crate_drops": crate_drops, "auto_opened": auto_opened, "region_decor": region_decor,
-            "region_found": region_found(user_id, biome, new_species)}
+            "region_found": region_found(user_id, biome, new_species), "first_of": first_of}
 
 def _animal_fight_ko(user_id: str, name: str, biome: str) -> dict:
     data[user_id]["fight"] = None
@@ -12476,6 +12611,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
                 + (f"It hit you once while you ran: **-{outcome['hurt']} HP**.\n" if outcome.get("hurt") else "")
                 + "-# You caught nothing this time.")
         color = 0xE67E22
+    show_off = first_share_row(user_id, outcome.get("first_of", ""), name, outcome.get("region_found", "")) if kind == "win" else None
     if _emoji_cdn_url(ico, size=256):          # the art sits top right, so drop the inline emoji from the heading
         body = body.replace(f"### {ico} ", "### ", 1)
     return [{"type": 17, "accent_color": color, "spoiler": False, "components": [
@@ -12489,6 +12625,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
             *(_hunt_claim_btns(user_id) if kind == "win" else []),
             *_region_go_btns(user_id, outcome.get("region_found", "")),
         ]},
+        *([show_off] if show_off else []),
     ]}]
 
 # ═══════════════════════════════════════════════════════════════
@@ -13081,7 +13218,7 @@ def _myth_fight_win(user_id: str, name: str, c: dict, biome: str, b: dict) -> di
     if level_ups:
         quest_progress(user_id, "levels_gained_quest", level_ups)
     mark_user_dirty(user_id)
-    _sid = make_share(user_id, "myth_kill", creature=name, biome=biome, drop=drop, php=php_left)
+    _sid = make_share(user_id, "myth_kill", creature=name, biome=biome, drop=drop, php=php_left, first_kill=is_first_kill)
     return {"kind": "kill", "creature": name, "bounty": bounty, "gems": gems_gain, "xp": xp_gain,
             "drop": drop, "drop_value": c.get("drop_value", 0), "myth_shard": myth_shard,
             "trophy_count": trophy_count, "is_new_discovery": is_new_discovery,
@@ -14236,14 +14373,17 @@ def menu_todo(user_id: str) -> list:
     if d.get("last_daily_date", "") != today_utc():
         out.append((f"{emoji('daily')} **Your daily reward is ready.**", "daily reward",
                     _mbtn("Claim daily", f"daily:claim:{user_id}", "daily", 3)))
-    n = quests_ready(user_id)
-    if n:
+    n, ns = quests_ready(user_id), season_ready(user_id)
+    both = bool(FEATURE_CLAIM_BOTH and n and ns)
+    if both:
+        out.append((f"{emoji('gift')} **{n} finished quest{'s' if n != 1 else ''} and your season rewards** are ready.",
+                    "quests and season rewards", _mbtn("Claim all", f"menu:claimall:{user_id}", "gift", 3)))
+    elif n:
         many = f"{n} quests are" if n != 1 else "1 quest is"
         out.append((f"{emoji('quests')} **{many} finished.** Collect the reward{'s' if n != 1 else ''}.",
                     f"{n} quest{'s' if n != 1 else ''}",
                     _mbtn(f"Claim {n} quest{'s' if n != 1 else ''}", f"quests:claimall:{user_id}", "quests", 3)))
-    n = season_ready(user_id)
-    if n:
+    if ns and not both:
         out.append((f"{SEASON_PASS['emoji']} **Season rewards are waiting for you.**", "season rewards",
                     _mbtn("Claim season", f"season:claim:{user_id}", "gift", 3)))
     if d.get("idle", {}).get("stacks", 0) and idle_pending_preview(user_id) >= idle_capacity(user_id):
@@ -14438,6 +14578,9 @@ def build_menu_topic_components(user_id: str, topic: str) -> list:
     level = data[user_id].get("level", 1)
     if topic == "goals" and level < PRESTIGE_MIN_LEVEL:
         lines.append(f"-# Long goal: **Prestige** at level {PRESTIGE_MIN_LEVEL:,} (start again and stay stronger). You are level {level:,}.")
+    if topic == "goals" and FEATURE_CLAIM_BOTH and quests_ready(user_id) and season_ready(user_id):
+        btns.insert(0, _mbtn("Claim all", f"menu:claimall:{user_id}", "gift", 3))
+        lines.append("-# Claim all: your quests and your season rewards.")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": f"### {emoji(t['icon'])} {t['title']}\n" + "\n".join(lines)},
         {"type": 14, "divider": True, "spacing": 1},
@@ -14877,8 +15020,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
     auto_opened = result.get("auto_opened") or []
     for _ao in auto_opened:   # one block per crate: name on the first line, a bullet per reward
         drop_bits.append(f"{emoji('crate_sample')} **Auto-opened:** {_ao}")
-    if result.get("party_line"):
-        extra_bits.append(f"-# {result['party_line']}")
+    extra_bits += [f"-# {result[k]}" for k in ("party_line", "server_line") if result.get(k)]
     for _ln in result.get("event_lines", []):
         extra_bits.append("-# " + _ln.replace("\n-# ", " ").replace("\n", " "))
     _ae = result.get("animal_encounter")
@@ -14956,6 +15098,11 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
                           rarity=_share_rarity, biome=result.get("biome", ""),
                           personal_first=(d.get("record", {}).get(_share_animal, {}).get("count", 0) <= 1))
         _sr = _share_row(_sid, user_id, f"Show Off ({_share_rarity.title()})")
+        if _sr:
+            comps.append(_sr)
+    else:
+        _fc = next((c for c in result["catches"] if c.get("first_of")), {})
+        _sr = first_share_row(user_id, _fc.get("first_of", ""), _fc.get("animal", ""), result.get("region_found", ""))
         if _sr:
             comps.append(_sr)
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
@@ -15449,7 +15596,7 @@ def build_onboarding_components(user_id: str, tour: int | None = None) -> list:
             "Press **Start Hunting**. You learn it in one minute."
         )
         rows = [{"type": 1, "components": [
-            _onb_btn(user_id, "hunt", "Start Hunting", 3, "bow"),
+            _onb_btn(user_id, "hunt", "Go!", 3, "bow"),
             _onb_btn(user_id, "skip", "Skip Tutorial", 2),
         ]}]
 
@@ -16552,9 +16699,11 @@ _TUTORIAL_GO = {
 }
 
 def init_notif(user_id: str):
-    n = data[user_id].setdefault("notif", {"daily_dm": False, "leaderboard_dm": False})
-    n.setdefault("daily_dm",       False)
-    n.setdefault("leaderboard_dm", False)
+    n = data[user_id].setdefault("notif", {})
+    for key in _DM_SETTINGS:
+        n.setdefault(key, False)
+
+_DM_SETTINGS = ("daily_dm", "vote_dm", "leaderboard_dm")      # settings that live in d["notif"]; all off until switched on
 
 # Every on/off setting: (group, key, icon, name, one plain sentence)
 SETTINGS = [
@@ -16564,6 +16713,8 @@ SETTINGS = [
     ("Hunting", "no_helpers", "shield", "Fight alone", "Friends can't point at moves in your Mythical fights."),
     ("Hunting", "tips_enabled", "tip", "Hunt tips", "A short tip now and then while you hunt."),
     ("Messages to you", "daily_dm", "daily", "Daily reminder", "A DM when your daily reward is ready."),
+    *([("Messages to you", "vote_dm", "ballot_box", "Vote reminder", "A DM when you can vote again. At most one every 12 hours.")]
+      if FEATURE_REMIND_ME else []),
     ("Messages to you", "leaderboard_dm", "leaderboard", "Rank alerts", "A DM when you drop out of the global top 3."),
     ("Your profile", "profile_editor", "profile", "Profile Editor", "Write a bio and choose what `/profile` shows."),
 ]
@@ -16571,13 +16722,13 @@ SETTINGS = [
 
 def setting_on(user_id: str, key: str) -> bool:
     d = data[user_id]
-    if key in ("daily_dm", "leaderboard_dm"):
+    if key in _DM_SETTINGS:
         return bool(d.get("notif", {}).get(key, False))
     return bool(d.get(key, key == "tips_enabled"))
 
 
 def set_setting(user_id: str, key: str, on: bool) -> None:
-    if key in ("daily_dm", "leaderboard_dm"):
+    if key in _DM_SETTINGS:
         init_notif(user_id)
         data[user_id]["notif"][key] = bool(on)
     elif key in {k for _g, k, *_ in SETTINGS}:
@@ -17234,16 +17385,10 @@ def build_idle_haul_result_components(user_id: str, result: dict) -> list:
         ]},
     ]}]
 
-def vote_crate_for(user_id: str) -> str:
-    """The crate the player's NEXT vote claim pays: Epic for the first claim of a UTC day, Rare after."""
-    vd = data[user_id].get("vote_day") or {}
-    return VOTE_REWARD_CRATE if vd.get("tag") != today_utc() or vd.get("n", 0) <= 0 else VOTE_REWARD_CRATE_REPEAT
-
-
 VOTE_SITES = {
     # "action" is the button's custom_id verb: vote:<action>:<user id>
     "dbl":   {"name": "discordbotlist.com", "cd": "vote_cd",       "action": "claim"},
-    "topgg": {"name": "Top.gg",             "cd": "vote_cd_topgg", "action": "claimtg"},
+    "topgg": {"name": "top.gg",             "cd": "vote_cd_topgg", "action": "claimtg"},
 }
 
 
@@ -17271,40 +17416,147 @@ def vote_ready_sites(user_id: str) -> list:
     return [s for s in vote_sites() if time.time() >= vote_next_ts(user_id, s)]
 
 
-def vote_money_for(user_id: str) -> int:
+def vote_money_for(user_id: str, site: str = "dbl") -> int:
     """Cash for the player's next vote claim: level-scaled, raised by the /daily streak they hold."""
-    base = VOTE_REWARD_MONEY_X * crate_value_scale(data[user_id].get("level", 1))
+    base = VOTE_REWARDS[site]["money_x"] * crate_value_scale(data[user_id].get("level", 1))
     return int(base * (1 + daily_streak_bonus(lb_daily_streak(user_id))))
 
 
-def vote_gems_for(user_id: str) -> int:
+def vote_pay(user_id: str, site: str, later: int = 0) -> dict:
+    """What a claim on this site pays: {"crates", "money", "gems", "items"}. The screen and the payout both read it.
+    ``later`` = how many other claims come first (the second site on the screen pays as the second claim)."""
     vd = data[user_id].get("vote_day") or {}
-    claims = vd.get("n", 0) if vd.get("tag") == today_utc() else 0
-    return VOTE_REWARD_GEMS if claims < VOTE_GEM_CLAIMS_PER_DAY else 0
+    nth = (vd.get("n", 0) if vd.get("tag") == today_utc() else 0) + later
+    r = VOTE_REWARDS[site]
+    return {"crates": {r["crate"] if nth <= 0 else r["crate_repeat"]: 1}, "money": vote_money_for(user_id, site),
+            "gems": r["gems"] if nth < VOTE_GEM_CLAIMS_PER_DAY else 0, "items": dict(r["items"])}
 
 
-def vote_reward_line(user_id: str) -> str:
-    crate, gems = vote_crate_for(user_id), vote_gems_for(user_id)
-    return (f"{CRATE_TIERS[crate]['emoji']} 1× {crate} · ◈ {vote_money_for(user_id):,}"
-            + (f" · {emoji('gem')} {gems}" if gems else "")
-            + f" · {ITEMS['Scratch Pad']['emoji']} 1× Scratch Pad")
+def vote_pay_text(pay: dict) -> str:
+    return " · ".join([*(f"{CRATE_TIERS[c]['emoji']} {n}× {c}" for c, n in pay["crates"].items()), f"◈ {pay['money']:,}",
+                       *([f"{emoji('gem')} {pay['gems']} gems"] if pay["gems"] else []),
+                       *(f"{ITEMS[i]['emoji']} {n}× {i}" for i, n in pay["items"].items())])
 
 
+def _vote_grant(user_id: str, site: str) -> dict | None:
+    """Pay one vote claim. Only inside user_transaction: the cooldown is read again here, so a double click, or both
+    sites claimed at the same moment, can never pay twice or pay the first-claim crate twice."""
+    d, cd_key = data[user_id], VOTE_SITES[site]["cd"]
+    if time.time() < d.get(cd_key, 0):
+        return None
+    pay = vote_pay(user_id, site)
+    add_money(user_id, pay["money"], "vote")
+    d["total_money_earned"] = d.get("total_money_earned", 0) + pay["money"]
+    if pay["gems"]:
+        add_gems(user_id, pay["gems"], "vote")
+    ci = d.setdefault("crate_inv", {})
+    for crate, n in pay["crates"].items():
+        ci[crate] = ci.get(crate, 0) + n
+    for item, n in pay["items"].items():
+        add_item(user_id, item, n)
+    vd = d.get("vote_day") or {}
+    d["vote_day"] = {"tag": today_utc(), "n": (vd.get("n", 0) if vd.get("tag") == today_utc() else 0) + 1}
+    d[cd_key] = time.time() + VOTE_COOLDOWN_HOURS * 3600
+    return pay
 
 
+async def _vote_claim(interaction, user_id: str, wanted: list) -> None:
+    """The Claim buttons on /vote. ``wanted``: one site, or every site for "Claim all"."""
+    if not vote_checking_enabled() or (len(wanted) == 1 and wanted[0] not in vote_sites()):
+        # No honor system: without the site's token a vote can't be verified, so nothing is paid.
+        await send_ephemeral_v2(interaction,
+            f"{emoji('cross_mark')} Vote rewards are paused right now, because votes can't be checked.", 0xE74C3C)
+        return
+    todo = [s for s in wanted if s in vote_ready_sites(user_id)]
+    if not todo:
+        await smart_update_v2(interaction, build_vote_components(user_id))
+        return
 
-def vote_buttons(user_id: str, site: str, claim: bool) -> list:
-    """Link to a site's vote page, plus its claim button when a reward is waiting."""
-    only = len(vote_sites()) < 2
-    btns = [{"type": 2, "style": 5, "label": f"Vote on {VOTE_SITES[site]['name']}",
-             "emoji": emoji_partial("ballot_box"), "url": vote_url(site)}]
-    if claim:
-        # "star" in the EMOJI registry is "★" (U+2605), which Discord's button validator rejects: use a real emoji.
-        btns.append({"type": 2, "style": 3,
-                     "label": "Claim" if only else f"Claim {VOTE_SITES[site]['name']}",
-                     "emoji": emoji_partial("⭐"),
-                     "custom_id": f"vote:{VOTE_SITES[site]['action']}:{user_id}"})
-    return btns
+    async def seen(site: str) -> bool | None:
+        # A vote counts from the last claim on (the cooldown is always "last claim + 12 h") and never when it is old,
+        # not even for a first claim.
+        cd = data[user_id].get(VOTE_SITES[site]["cd"], 0)
+        since = max(cd - VOTE_COOLDOWN_HOURS * 3600 if cd else 0, time.time() - VOTE_CLAIM_WINDOW_HOURS * 3600)
+        return await check_vote(site, user_id, since)
+
+    # The websites are slow, so they are asked before the lock is taken; _vote_grant checks the rest again inside it.
+    answers = dict(zip(todo, await asyncio.gather(*(seen(s) for s in todo))))
+    missing = [VOTE_SITES[s]["name"] for s in todo if answers[s] is False]
+    silent = [VOTE_SITES[s]["name"] for s in todo if answers[s] is None]
+    why = []
+    if silent:
+        why.append(f"{emoji('cross_mark')} Couldn't reach {' and '.join(silent)} to check your vote. Try again in a minute.")
+    if missing:
+        why.append(f"{emoji('cross_mark')} We haven't seen your vote yet. Vote on {' and '.join(missing)} first, then press Claim again.")
+    got = {}
+    if any(answers.values()):
+        async with user_transaction(user_id):
+            for s in todo:
+                pay = _vote_grant(user_id, s) if answers[s] else None
+                if pay:
+                    got[s] = pay
+    if why and not got:
+        await send_ephemeral_v2(interaction, "\n".join(why), 0xE74C3C)
+        return
+    await smart_update_v2(interaction, build_vote_components(user_id, got, "\n".join(why)))
+    if got:
+        analytics(user_id, "vote_claimed", sites=list(got))
+        await check_achievements_and_badges(interaction, user_id)
+
+
+# "Remind me": what -> (setting, name on the button screens, how to open the panel it belongs to)
+_REMIND = {"vote": ("vote_dm", "Vote reminder", "nav:vote"), "daily": ("daily_dm", "Daily reminder", "nav:daily")}
+
+
+def _remind_btn(user_id: str, what: str) -> dict:
+    """Switches the reminder DM on or off, right on the screen where it is useful. The id says where it switches to."""
+    on = setting_on(user_id, _REMIND[what][0])
+    return _mbtn("Stop reminding me" if on else "Remind me", f"remind:{'off' if on else 'on'}:{what}:{user_id}", "" if on else "🔔")
+
+
+def build_reminder_dm(user_id: str, what: str, off: bool = False) -> list:
+    """The reminder DM, and what it turns into after "Stop reminding me"."""
+    _key, name, panel = _REMIND[what]
+    if off:
+        body = f"### {name}: off\nYou get no more of these messages."
+        btns = [_mbtn("Turn it on again", f"remind:dm-on:{what}:{user_id}", "🔔")]
+    else:
+        text, label, icon = {
+            "vote": ("You can vote again\nVote on the website, then claim your reward.", "Vote", "ballot_box"),
+            "daily": ("Your daily reward is ready\nClaim it today to keep your streak.", "Open Daily", "daily")}[what]
+        body = f"### {emoji(icon)} {text}"
+        btns = [_mbtn(label, f"{panel}:{user_id}", icon, 3),
+                _mbtn("Stop reminding me", f"remind:dm-off:{what}:{user_id}")]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": body}, {"type": 1, "components": btns}]}]
+
+
+def vote_reminder_due(user_id: str, now: float) -> bool:
+    """One DM per 12 hours at most, for both sites together, and only when a site became free since the last one:
+    somebody who doesn't vote any more gets one message, not two a day."""
+    d = data[user_id]
+    if not d.get("notif", {}).get("vote_dm"):
+        return False
+    last = d.get("vote_dm_ts", 0)
+    free = [d.get(VOTE_SITES[s]["cd"], 0) for s in vote_sites()]
+    return (now - last >= VOTE_COOLDOWN_HOURS * 3600 and any(last < ts <= now for ts in free)
+            and not any(now < ts <= now + 1800 for ts in free))          # the other site follows soon: one DM for both
+
+
+async def send_vote_reminders() -> int:
+    """The time of the DM is saved before it is sent: a restart in between loses one DM instead of repeating it."""
+    sent = 0
+    for uid in list(data):
+        if not vote_reminder_due(uid, time.time()):
+            continue
+        async with user_transaction(uid):
+            due = vote_reminder_due(uid, time.time())
+            if due:
+                data[uid]["vote_dm_ts"] = time.time()
+        if due:
+            await _dm_user_v2(uid, build_reminder_dm(uid, "vote"), "vote reminder")
+            sent += 1
+    return sent
 
 
 def _next_thing_btn(user_id: str) -> dict:
@@ -17322,6 +17574,7 @@ def build_daily_components(user_id: str, claimed: bool = False,
     """/daily: what today's reward can be and a Claim button; once claimed, when the next one comes and what to do now."""
     d = data[user_id]
     last_date, cur_streak, pres = d.get("last_daily_date", ""), d.get("daily_streak", 0), d.get("prestige", 0)
+    remind: list = []
     if claimed or last_date == today_utc():
         streak = streak or cur_streak
         got = f"You got **{'◈' if reward_type == 'money' else emoji('gem')} {reward_amt:,}**.\n" if claimed else ""
@@ -17329,6 +17582,10 @@ def build_daily_components(user_id: str, claimed: bool = False,
                 f"{emoji('fire')} Streak (days in a row): {_days(streak)}, so you get **x{daily_multiplier(streak, pres):.2f}**\n"
                 f"Next reward <t:{next_midnight_ts()}:R> (new day at <t:{next_midnight_ts()}:t>)")
         main = _next_thing_btn(user_id)
+        if FEATURE_REMIND_ME:
+            remind = [_remind_btn(user_id, "daily")]
+            body += ("\n-# You get a DM when it is ready." if setting_on(user_id, "daily_dm")
+                     else "\n-# **Remind me:** the bot sends you a DM when it is ready.")
     else:
         tier = get_daily_tier(d["level"])
         kept = calc_streak(last_date, cur_streak)
@@ -17347,7 +17604,7 @@ def build_daily_components(user_id: str, claimed: bool = False,
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": btns},
-        {"type": 1, "components": [_how_btn("daily", user_id), _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
+        {"type": 1, "components": [*remind, _how_btn("daily", user_id), _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
     ]}]
 
 
@@ -17371,8 +17628,8 @@ def _howto_vote(uid: str) -> str:
     return ("Voting is free and helps other people find the bot.\n"
             "1. Press **Vote** and vote on the website.\n2. Come back here and press **Claim**.\n"
             f"- You can vote every **{VOTE_COOLDOWN_HOURS} hours** on each site, and each site pays its own reward.\n"
-            f"- The first claim of the day pays one **{VOTE_REWARD_CRATE}**, later claims one **{VOTE_REWARD_CRATE_REPEAT}**.\n"
-            f"- The first {VOTE_GEM_CLAIMS_PER_DAY} claims of the day also pay {VOTE_REWARD_GEMS} gems.\n"
+            f"- The first claim of the day pays the better crate: one **{VOTE_REWARDS['dbl']['crate']}**. Later claims pay one **{VOTE_REWARDS['dbl']['crate_repeat']}**.\n"
+            f"- The first {VOTE_GEM_CLAIMS_PER_DAY} claims of the day also pay gems.\n"
             f"- Your daily streak raises the money: now **+{daily_streak_bonus(lb_daily_streak(uid)):.0%}**.")
 
 RESET_GEM_CAP = 100
@@ -18764,34 +19021,112 @@ def _help_category_row(user_id: str, chosen: int | None = None) -> dict:
                     for i, (name, e, _) in enumerate(HELP_CATEGORIES)]}]}
 
 
+# The six things a new player needs, and nothing else: (button, icon, where it goes, what it is for)
+_HELP_FIRST = (("Hunt", "bow", "hunt:again", "catch animals."), ("My bag", "inventory", "nav:inv", "sell them for money."),
+               ("Shop", "shop", "nav:shop", "buy a better tool."), ("Quests", "quests", "nav:quests", "small jobs that pay extra."),
+               ("Daily reward", "daily", "nav:daily", "a gift every day."),
+               ("World", "earth", "nav:world", "travel to new places with new animals."))
+
+
 def build_help_start_components(user_id: str, cat: int | None = None) -> list:
-    """/help: where to start, plus one category at a time. The full list is one button away."""
+    """/help: the six things you need first. Every command, by topic, is one button away."""
+    menu = {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}
     if cat is not None and 0 <= cat < len(HELP_CATEGORIES):
         name, icon, names = HELP_CATEGORIES[cat]
         desc = dict(_help_commands())
         body = f"### {icon} {name}\n" + "\n".join(f"`/{n}` — {desc[n]}" for n in names if n in desc)
-        first = {"type": 2, "style": 2, "label": "◀ Start here", "custom_id": f"help:start:{user_id}"}
+        rows = [_help_category_row(user_id, cat), {"type": 1, "components": [
+            _mbtn("◀ Start here", f"help:start:{user_id}"), _mbtn("All commands", f"help:all:{user_id}"), menu]}]
     else:
-        cat = None
-        body = (f"### {emoji('book')} Start here\n"
-                "Hunt animals, sell them, buy a better tool, repeat. Everything else opens when you level up.")
-        first = None
-    go = [{"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
-          {"type": 2, "style": 1, "label": "Daily Reward", "emoji": emoji_partial("gift"), "custom_id": f"nav:daily:{user_id}"},
-          {"type": 2, "style": 1, "label": "Quests", "emoji": emoji_partial("quests"), "custom_id": f"nav:quests:{user_id}"}]
-    if hunters_path_active(user_id):
-        go.append({"type": 2, "style": 1, "label": "Beginner Track", "emoji": emoji_partial("world_map"),
-                   "custom_id": f"nav:hpath:{user_id}"})
+        body = f"### {emoji('book')} Start here\n" + "\n".join(
+            f"{i}. **{label}:** {what}" for i, (label, _ic, _go, what) in enumerate(_HELP_FIRST, 1))
+        rows = _btn_rows([_mbtn(label, f"{go}:{user_id}", icon, 3 if i == 0 else 2)
+                          for i, (label, icon, go, _what) in enumerate(_HELP_FIRST)])
+        if hunters_path_active(user_id):
+            rows.append({"type": 1, "components": [_mbtn("Beginner Track", f"nav:hpath:{user_id}", "world_map", 1)]})
+        rows += [{"type": 14, "divider": True, "spacing": 1}, {"type": 1, "components": [
+            _mbtn("All commands", f"help:all:{user_id}"),
+            *([_mbtn("For server owners", f"owner:info:{user_id}")] if FEATURE_OWNER_SCREEN else []), menu]}]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False,
+             "components": [{"type": 10, "content": body}, *rows]}]
+
+
+OWNER_PITCH = "There is a hunting game in this server. Type /hunt, catch animals, sell them, buy better gear. Sometimes Bigfoot fights back."
+
+
+def can_manage_server(interaction) -> bool:
+    """The presser may change this server's settings (Discord says so with every click)."""
+    if getattr(interaction, "guild", None) is None:
+        return False
+    for p in (getattr(interaction, "permissions", None), getattr(interaction.user, "guild_permissions", None)):
+        if p is not None and (getattr(p, "manage_guild", False) or getattr(p, "administrator", False)):
+            return True
+    return False
+
+
+def build_owner_components(user_id: str, manager: bool = False, back: bool = True, note: str = "", guild_id=None) -> list:
+    """For server owners: what the bot does by itself in their server and what they can do with it."""
+    body = (f"### {emoji('hammer_and_wrench')} For server owners\n"
+            "**What the bot posts by itself**\n"
+            "- One hello card when you add it.\n"
+            "- One card when your server reaches its weekly goal.\n"
+            "Everything else is an answer to a player who used a command or a button.\n"
+            "**Pings:** never @everyone and never a role. Only a fight request pings the one player it is for.\n"
+            "**Permissions:** see the channel, send messages, show pictures and emoji. The bot can't read what people write.\n"
+            "**Only in some channels?** Open **Server Settings > Integrations > Idle Hunter** and choose the channels. "
+            "You can also switch off single commands there, for example `/gamble` (it uses game money only, never real money).\n\n"
+            "**What your server gets**\n"
+            "- A **weekly goal** you all hunt for together.\n"
+            "- Your own **top list**: `/leaderboard` shows the best hunters of this server first.\n"
+            + ("- **Drops:** people who can manage the server give away some of their own game money. The first to press get it.\n"
+               if FEATURE_OWN_DROPS else "") + "\n"
+            f"**Tell your server about it** (copy this):\n```\n{OWNER_PITCH}\n```")
+    rows = [{"type": 1, "components": [
+        _mbtn("Weekly goal", f"sgoal:view:{user_id}", "earth"),
+        _mbtn("Top list", f"nav:leaderboard:{user_id}", "leaderboard"),
+        {"type": 2, "style": 5, "label": "Support Server", "url": SUPPORT_SERVER_URL}]}]
+    run = own_drop_running(guild_id) if guild_id else None
+    if FEATURE_OWN_DROPS and manager and not run:
+        rows.insert(0, {"type": 1, "components": [_mbtn("Start a drop", f"owner:drop:{user_id}", "money_bag", 3)]})
+    elif run and run["host"] == user_id:
+        rows.insert(0, {"type": 1, "components": [_mbtn("Stop my drop", f"owner:dropstop:{run['id']}:{user_id}", "", 4)]})
+    rows.append({"type": 1, "components": [*([_mbtn("◀ Help", f"help:start:{user_id}")] if back else []),
+                                           _mbtn("Menu", f"nav:menu:{user_id}", "home")]})
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": body},
-        *([] if first else [{"type": 1, "components": go}]),
-        {"type": 14, "divider": True, "spacing": 1},
-        _help_category_row(user_id, cat),
-        {"type": 1, "components": [
-            *([first] if first else []),
-            {"type": 2, "style": 2, "label": "All commands", "custom_id": f"help:all:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]},
-    ]}]
+        *([{"type": 10, "content": note}] if note else []), {"type": 10, "content": body},
+        {"type": 14, "divider": True, "spacing": 1}, *rows]}]
+
+
+async def _owner_component(interaction: discord.Interaction, parts: list[str], values: list) -> None:
+    """owner:<what>:...:<owner>, and welcome:owners:go on the public hello card (then the screen is only for the presser)."""
+    uid = str(interaction.user.id)
+    if parts[0] == "welcome":
+        init_user(uid)
+        await send_v2_followup(interaction, build_owner_components(uid, can_manage_server(interaction), back=False,
+                                                                    guild_id=interaction.guild_id), ephemeral=True)
+        return
+    if parts[-1] != uid:
+        await send_ephemeral_v2(interaction, show_incorrect_user_message(parts[-1]), 0xE74C3C)
+        return
+    note = ""
+    if parts[1].startswith("drop") and parts[1] != "dropstop" and not (FEATURE_OWN_DROPS and can_manage_server(interaction)):
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Only people who can manage this server can start a drop.", 0xE74C3C)
+        return
+    if parts[1] == "drop":
+        why = "A drop is already running in this server." if own_drop_running(interaction.guild_id) else _money_gift_block(uid, 0)
+        if why:
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
+        else:
+            await interaction.response.send_modal(OwnDropModal(uid))
+        return
+    if parts[1] == "dropgo":
+        ok, msg = await own_drop_start(uid, interaction.guild_id, interaction.channel_id, parts[2])
+        note = f"{emoji('check_mark' if ok else 'cross_mark')} {msg}"
+    elif parts[1] == "dropstop":
+        g = _giveaways.get(parts[2])
+        if g and g.get("own_money") and g["host"] == uid:
+            note = (await gw_cancel(parts[2]))[1]
+    await smart_update_v2(interaction, build_owner_components(uid, can_manage_server(interaction), note=note, guild_id=interaction.guild_id))
 
 
 def build_help_components(user_id: str, page: int = 0) -> list:
@@ -18819,6 +19154,7 @@ def build_help_components(user_id: str, page: int = 0) -> list:
         {"type": 10, "content": content},
         {"type": 14, "divider": True, "spacing": 1},
         nav_row,
+        _help_category_row(user_id),
         {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Start here", "custom_id": f"help:start:{user_id}"}]},
     ]}]
 
@@ -19853,6 +20189,32 @@ def _lb_name(name: str) -> str:
     return name if len(name) <= 18 else name[:17].rstrip() + "…"
 
 
+def lb_scope_for(user_id: str, guild) -> str:
+    """In a server, /leaderboard opens on that server: friends are more fun to beat than strangers. Global when Discord
+    doesn't tell us who is in it (a private chat, or a server that only has the player's own copy of the app)."""
+    return "server" if guild is not None and user_id in get_server_user_ids(guild) else "global"
+
+
+def open_leaderboard(user_id: str, guild) -> list:
+    scope = lb_scope_for(user_id, guild)
+    _lb_state[user_id] = {"mode": "hunter", "scope": scope, "stat": "Level", "page": 0, "period": "all", "guild": guild}
+    return build_leaderboard_v2_components(user_id, guild, "hunter", scope, "Level", 0, "all")
+
+
+def lb_place_line(user_id: str, ranked: list, pos: int | None, stat: str, val_fn) -> str:
+    """Your place, and what it takes to pass the player in front of you."""
+    if pos is None:
+        return "You are not on this list yet."
+    if pos == 0:
+        return "You are **#1**!" + (" Everybody is behind you." if len(ranked) > 1 else "")
+    ahead = ranked[pos - 1]
+    gap, name = val_fn(ahead) - val_fn(user_id) + 1, f"`{_lb_name(get_username(ahead))}`"
+    if stat == "Level" and gap <= 1:
+        return f"You are **#{pos + 1:,}**. You need a little more XP to pass {name}."
+    more = {"Level": f"**{gap:,}** more level{'s' if gap != 1 else ''}", "Money": f"**◈ {gap:,}** more"}.get(stat, f"**{gap:,}** more")
+    return f"You are **#{pos + 1:,}**. You need {more} to pass {name}."
+
+
 def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
                                      scope: str = "global", stat: str = "Level",
                                      page: int = 0, period: str = "all") -> list:
@@ -19887,13 +20249,13 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
             fb = featured_badge_suffix(uid)
             lines.append(f"{medals.get(pos, f'**#{pos+1}**')} `{_lb_name(get_username(uid))}`{fb} — {val_str}{you}")
         vpos   = next((i for i, u in enumerate(ranked) if u == user_id), None)
-        footer = f"-# Your rank: **#{vpos+1:,}**" if vpos is not None else "-# Not ranked."
+        footer = lb_place_line(user_id, ranked, vpos, stat, val_fn)
         scope_label  = _clip(guild.name, 40) if scope == "server" and guild else "Global"
         period_label = "Current" if current_only else LB_PERIOD_LABELS.get(period, "All-Time")
         content = (
             f"### {emoji('leaderboard')} {scope_label} Leaderboard — {stat} ({period_label})\n\n"
             + ("\n".join(lines) or "Nobody is on this list yet.")
-            + f"\n\n{footer} · Page **{page+1:,}/{max(1,(total+PS-1)//PS):,}**"
+            + f"\n\n{footer}\n-# Page {page+1:,}/{max(1,(total+PS-1)//PS):,}"
         )
     else:
         def _rank_tribes():
@@ -20390,10 +20752,7 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
     elif panel == "gamble":
         await smart_update_v2(interaction, build_gamble_menu(user_id))
     elif panel == "leaderboard":
-        _lb_state[user_id] = {"mode": "hunter", "scope": "global", "stat": "Level",
-                               "page": 0, "period": "all", "guild": interaction.guild}
-        await smart_update_v2(interaction, build_leaderboard_v2_components(
-            user_id, interaction.guild, "hunter", "global", "Level", 0, "all"))
+        await smart_update_v2(interaction, open_leaderboard(user_id, interaction.guild))
     elif panel == "tribe":
         await smart_update_v2(interaction, build_tribe_home(user_id))
     elif panel == "profile":
@@ -21275,7 +21634,7 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
         return True
     if a == "ban" and b == "appeal":
         return True
-    if (a, b) in (("verify", "enter"), ("report", "bug"), ("report", "player"), ("refer", "code"), ("insp", "form"), ("gwa", "form")):
+    if (a, b) in (("owner", "drop"), ("verify", "enter"), ("report", "bug"), ("report", "player"), ("refer", "code"), ("insp", "form"), ("gwa", "form")):
         return True
     if a == "lottery" and b == "buy":
         return True
@@ -21439,7 +21798,7 @@ _CROSS_USER_PANELS = {
     "tribe":          lambda uid, it: build_tribe_home(uid),
     "tfind":          lambda uid, it: build_tribe_find_components(uid),
     "mail":           lambda uid, it: build_mail_components(uid),
-    "lb":             lambda uid, it: build_leaderboard_v2_components(uid, it.guild),
+    "lb":             lambda uid, it: open_leaderboard(uid, it.guild),
     "rules":          lambda uid, it: build_rules_short_components(uid),
     "help":           lambda uid, it: build_help_start_components(uid),
     "update":         lambda uid, it: build_update_components(uid),
@@ -21530,6 +21889,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         await _insp_component(interaction, parts, values)
         return
 
+    if parts[0] == "owner" or parts[:2] == ["welcome", "owners"]:
+        await _owner_component(interaction, parts, values)
+        return
+
     # ── GIVEAWAY / DROP / GUESS / RACE ────────
     if parts[0] == "gwa":
         await _gw_admin_component(interaction, parts, values)
@@ -21580,7 +21943,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             if result.get("ok"):
                 await track_activity(clicker, "hunt", catches=len(result.get("catches", [])),
                                      biome=result.get("biome", ""), result=result)
-                await _guild_goal_contribute(interaction, clicker, len(result.get("catches", [])))
+                await _guild_goal_contribute(interaction, clicker, len(result.get("catches", [])), result)
             if result.get("boss_pending"):
                 panel = build_myth_encounter_components(clicker, result["creature"])
             elif result.get("tracking_pending") or result.get("tracking_encounter") or tracking_active(clicker):
@@ -22339,7 +22702,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             if result.get("ok") and result.get("catches"):
                 await track_activity(owner_id, "hunt", catches=len(result["catches"]),
                                      biome=result.get("biome", ""), result=result)
-                await _guild_goal_contribute(interaction, owner_id, len(result["catches"]))
+                await _guild_goal_contribute(interaction, owner_id, len(result["catches"]), result)
                 c0 = result["catches"][0]
                 analytics(owner_id, "onboarding_first_catch", animal=c0["animal"], value=c0["sell_value"],
                           level_ups=result.get("level_ups", 0))
@@ -22459,10 +22822,16 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 out = {"kind": "ammo" if ok_ else "none"}
             elif sub == "new":
                 out = explore_new(owner_id)
+            elif sub == "goon":
+                out = {"kind": "goon"}
             elif sub in _EX_DIRS or sub == "wait":
                 out = explore_move(owner_id, sub)
             else:
                 out = {"kind": "none"}
+            _trip = data[owner_id].get("explore") or {}
+            _trip["seen"] = time.time()
+            _trip.pop("back", None)
+            mark_user_dirty(owner_id)
         if out.get("kind") in _EX_QUIET:
             # a wall, the border, a cooldown...: nothing in the world changed, so say it privately and leave the panel be
             async with user_transaction(owner_id):
@@ -22474,7 +22843,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if result and result.get("ok"):
             await track_activity(owner_id, "hunt", catches=len(result.get("catches", [])),
                                  biome=result.get("biome", ""), result=result)
-            await _guild_goal_contribute(interaction, owner_id, len(result.get("catches", [])))
+            await _guild_goal_contribute(interaction, owner_id, len(result.get("catches", [])), result)
             async with user_transaction(owner_id):
                 _ex_note_finds(owner_id, result)
         if animal_fight_active(owner_id):
@@ -22489,6 +22858,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await smart_update_v2(interaction, comps)
         if result and result.get("ok") and comps is None:
             await maybe_send_feature_note(interaction, owner_id, result)
+            await explore_first_note(interaction, owner_id, result)
         if result and result.get("ok"):
             await check_everything(interaction, owner_id)
         return
@@ -22547,7 +22917,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             if result.get("ok"):
                 await track_activity(actor, "hunt", catches=len(result.get("catches", [])),
                                      biome=result.get("biome", ""), result=result)
-                await _guild_goal_contribute(interaction, actor, len(result.get("catches", [])))
+                await _guild_goal_contribute(interaction, actor, len(result.get("catches", [])), result)
             if result.get("verify"):
                 await send_v2_followup(interaction, verify_needed_components(actor), ephemeral=True)
                 return
@@ -22785,6 +23155,14 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
 
+        if parts[1] == "claimall":       # quests first: a claimed quest can finish a season task
+            init_user(owner_id)
+            got = [t for t in (await _claim_all_quests(interaction, owner_id, say=False), await _season_claim_all(owner_id)) if t]
+            await send_ephemeral_v2(interaction, _clip("\n\n".join(got), 3800) if got else
+                                    f"{emoji('check_mark')} Everything is claimed already.", 0x2ECC71)
+            await smart_update_v2(interaction, build_menu_components(owner_id, interaction.user.display_name))
+            return
+
         if parts[1] == "topic":
             init_user(owner_id)
             if onboarding_active(owner_id):
@@ -22809,7 +23187,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 if result.get("ok"):
                     await track_activity(owner_id, "hunt", catches=len(result.get("catches", [])),
                                          biome=result.get("biome", ""), result=result)
-                    await _guild_goal_contribute(interaction, owner_id, len(result.get("catches", [])))
+                    await _guild_goal_contribute(interaction, owner_id, len(result.get("catches", [])), result)
                 if result.get("verify"):
                     await send_v2_followup(interaction, verify_needed_components(owner_id), ephemeral=True)
                     return
@@ -22918,8 +23296,16 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
         async with user_transaction(owner_id):                  # check + record under the lock: no double-click burst
             wait_ = _share_wait(owner_id, tier_)
-            if not wait_:
+            posted = data[owner_id].setdefault("firsts", {}).setdefault("posted", []) if tier_ == "first" else []
+            if sh.get("first") in posted:
+                sh["shared"] = True
+            elif not wait_:
                 _share_record(owner_id, tier_)
+                if tier_ == "first":
+                    posted.append(sh["first"])
+        if sh.get("shared"):
+            await send_ephemeral_v2(interaction, "-# You already showed this one.", 0xE67E22)
+            return
         if wait_:
             mins = max(1, -(-wait_ // 60))
             await send_ephemeral_v2(interaction,
@@ -23590,65 +23976,26 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         return
 
     # ── DAILY ─────────────────────────────────
-    if parts[0] == "vote" and parts[1] in ("claim", "claimtg"):
-        site = "topgg" if parts[1] == "claimtg" else "dbl"
-        site_name, cd_key = VOTE_SITES[site]["name"], VOTE_SITES[site]["cd"]
+    if parts[0] == "vote" and parts[1] in ("claim", "claimtg", "claimall"):
         owner_id = parts[2]
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
-        if time.time() < data[owner_id].get(cd_key, 0):
-            await smart_update_v2(interaction, build_vote_components(owner_id))
-            return
+        await _vote_claim(interaction, owner_id, {"claim": ["dbl"], "claimtg": ["topgg"]}.get(parts[1]) or list(VOTE_SITES))
+        return
 
-        # Verify the vote actually happened before touching the lock — this is
-        # a slow external HTTP call, and must never run while holding the user
-        # lock. "since_ts" derives this site's last successful claim time from its
-        # cooldown (always set to last_claim + VOTE_COOLDOWN_HOURS on a claim), so
-        # a brand-new account (cooldown 0) accepts any recent vote.
-        if site not in vote_sites():
-            # No honor system: without the site's token a vote can't be verified, so nothing is paid.
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Vote rewards are paused — vote checking isn't set up right now.", 0xE74C3C)
+    if parts[0] == "remind":                       # remind:<on|off|dm-on|dm-off>:<what>:<owner>
+        owner_id = parts[-1]
+        if str(interaction.user.id) != owner_id or parts[2] not in _REMIND:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
-        _cd = data[owner_id].get(cd_key, 0)
-        _last_claim = _cd - VOTE_COOLDOWN_HOURS * 3600 if _cd else 0
-        since_ts = max(_last_claim, time.time() - VOTE_CLAIM_WINDOW_HOURS * 3600)   # old votes never count, even for a first claim
-        verified = await check_vote(site, owner_id, since_ts)
-        if verified is None:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Couldn't reach {site_name} to check your vote. Try again in a minute.",
-                0xE74C3C)
-            return
-        if verified is False:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} We haven't seen your vote yet. Vote on {site_name} first, then press Claim again.",
-                0xE74C3C)
-            return
-
-        claimed = False
-        money_amt = gems_amt = 0
-        vcrate = VOTE_REWARD_CRATE
+        on = parts[1].endswith("on")
         async with user_transaction(owner_id):
-            # Re-check under the lock so a double-click can't claim twice.
-            if time.time() >= data[owner_id].get(cd_key, 0):
-                money_amt = vote_money_for(owner_id)
-                gems_amt = vote_gems_for(owner_id)
-                vcrate = vote_crate_for(owner_id)
-                add_money(owner_id, money_amt, "vote")
-                if gems_amt:
-                    add_gems(owner_id, gems_amt, "vote")
-                data[owner_id]["total_money_earned"] = data[owner_id].get("total_money_earned", 0) + money_amt
-                ci = data[owner_id].setdefault("crate_inv", {})
-                ci[vcrate] = ci.get(vcrate, 0) + 1
-                vd = data[owner_id].get("vote_day") or {}
-                data[owner_id]["vote_day"] = {"tag": today_utc(), "n": (vd.get("n", 0) if vd.get("tag") == today_utc() else 0) + 1}
-                add_item(owner_id, "Scratch Pad", 1)
-                data[owner_id][cd_key] = time.time() + VOTE_COOLDOWN_HOURS * 3600
-                claimed = True
-        await smart_update_v2(interaction, build_vote_components(owner_id, claimed, money_amt, vcrate, gems_amt))
-        if claimed:
-            await check_achievements_and_badges(interaction, owner_id)
+            set_setting(owner_id, _REMIND[parts[2]][0], on)
+        if parts[1] == "dm-off":
+            await smart_update_v2(interaction, build_reminder_dm(owner_id, parts[2], off=True))
+        else:
+            await smart_update_v2(interaction, build_vote_components(owner_id) if parts[2] == "vote" else build_daily_components(owner_id))
         return
 
     if parts[0] == "daily" and parts[1] == "claim":
@@ -25040,7 +25387,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         state  = _lb_state.get(owner_id, {
-            "mode": "hunter", "scope": "global",
+            "mode": "hunter", "scope": lb_scope_for(owner_id, interaction.guild),
             "stat": "Level", "page": 0, "period": "all",
             "guild": interaction.guild,
         })
@@ -26336,9 +26683,17 @@ async def _claim_all_quests(interaction, owner_id: str, *, say: bool = True) -> 
     return text
 
 
+EX_AWAY_SECS = 1800          # away this long from an unfinished trip: the map asks whether to go on
+
+
 def _ex_reopen(user_id: str) -> None:
-    """The map is opened again: the text of the last step (an old catch) is not news any more. Call inside a user_transaction."""
+    """The map is opened again: the text of the last step (an old catch) is not news any more, and after half an hour away
+    an unfinished trip asks "Go on" or "New trip". Call inside a user_transaction."""
     st = _ex_state(user_id)
+    if (FEATURE_TRIP_BACK and st.get("steps", 0) > 0 and not _ex_over(st)
+            and time.time() - st.get("seen", time.time()) > EX_AWAY_SECS):
+        st["back"] = True
+        mark_user_dirty(user_id)
     if st.get("msg") or st.get("confirm_new"):
         st["msg"], st["confirm_new"], st["confirm_realm"] = "", False, False
         mark_user_dirty(user_id)
@@ -26413,7 +26768,7 @@ async def hunt_cmd(interaction: discord.Interaction):
     if result.get("ok"):
         await track_activity(user_id, "hunt", catches=len(result.get("catches", [])),
                              biome=result.get("biome", ""), result=result)
-        await _guild_goal_contribute(interaction, user_id, len(result.get("catches", [])))
+        await _guild_goal_contribute(interaction, user_id, len(result.get("catches", [])), result)
 
     if result.get("verify"):
         await send_v2_followup(interaction, build_verify_v2(user_id))
@@ -27218,8 +27573,8 @@ async def season_show(interaction, user_id: str, page: int | None = None, *, new
             await smart_update_v2(interaction, plain)
 
 
-async def _season_claim_and_show(interaction, user_id: str, *, new: bool) -> None:
-    """Claim all: the XP of finished tasks first (it can reach new levels), then every reward unlocked."""
+async def _season_claim_all(user_id: str) -> str:
+    """Claim all: the XP of finished tasks first (it can reach new levels), then every reward unlocked. The text to show, or ""."""
     async with user_transaction(user_id):
         done, xp, lv0, lv1 = season_task_claim(user_id)
         lines = season_claim(user_id)
@@ -27229,7 +27584,14 @@ async def _season_claim_and_show(interaction, user_id: str, *, new: bool) -> Non
             text += f"\n✅ {len(done)} task{'s' if len(done) != 1 else ''}: **+{xp:,} Season XP**"
             if lv1 > lv0:
                 text += f"\n🎉 You reached season level **{lv1}**!"
-        await send_ephemeral_v2(interaction, _clip("\n".join([text, *lines]), 3800), 0x2ECC71)
+        return _clip("\n".join([text, *lines]), 3000)
+    return ""
+
+
+async def _season_claim_and_show(interaction, user_id: str, *, new: bool) -> None:
+    text = await _season_claim_all(user_id)
+    if text:
+        await send_ephemeral_v2(interaction, text, 0x2ECC71)
     else:
         await send_ephemeral_v2(interaction, f"{emoji('warning')} Nothing to claim yet. Finish season tasks first.", 0xE67E22)
     await season_show(interaction, user_id, None, new=new)
@@ -27384,41 +27746,53 @@ async def check_vote(site: str, user_id: str, since_ts: float) -> bool | None:
     return await check_dbl_recent_vote(user_id, since_ts)
 
 
-def build_vote_components(user_id: str, claimed: bool = False, money_amt: int = 0, crate_name: str = "",
-                          gems: int = VOTE_REWARD_GEMS) -> list:
-    """/vote: vote on the website, come back, claim. One row of buttons per site that is ready."""
+def build_vote_components(user_id: str, got: dict | None = None, note: str = "") -> list:
+    """/vote: every site in its own block (ready or when the next vote is, what you get, Vote, Claim), "Claim all" when
+    both are ready. ``got`` = {site: what it just paid}; ``note`` = why another site did not pay."""
     sites, ready = vote_sites(), vote_ready_sites(user_id)
     head = f"### {emoji('ballot_box')} "
-    if claimed:
-        crate_name = crate_name or vote_crate_for(user_id)
-        body = (f"{head}Thanks for voting!\nYou got {CRATE_TIERS[crate_name]['emoji']} **{crate_name}**, **◈ {money_amt:,}**, "
-                + (f"**{emoji('gem')} {gems}** " if gems else "") + f"and {ITEMS['Scratch Pad']['emoji']} a **Scratch Pad**.")
+    if got:
+        total = {"crates": Counter(), "money": 0, "gems": 0, "items": Counter()}
+        for pay in got.values():
+            total["money"] += pay["money"]
+            total["gems"] += pay["gems"]
+            total["crates"].update(pay["crates"])
+            total["items"].update(pay["items"])
+        body = f"{head}Thanks for voting!\n**You got:** {vote_pay_text(total)}"
     elif not sites:
         body = (f"{head}Vote for Idle Hunter\nVote rewards are **paused** right now, because votes can't be checked.\n"
                 "You can still vote to support the bot.")
     elif ready:
-        body = (f"{head}Your vote reward is ready\nPress **Vote**, vote on the website, then come back and press **Claim**.\n"
-                f"**You get:** {vote_reward_line(user_id)}")
+        body = f"{head}Vote for Idle Hunter\nPress **Vote**, vote on the website, then come back and press **Claim**."
     else:
         body = f"{head}You have voted\nThank you! Come back later for another reward."
-    waiting = [s for s in sites if s not in ready]
-    if waiting:
-        body += "\n" + "\n".join(f"Next vote on **{VOTE_SITES[s]['name']}** <t:{int(vote_next_ts(user_id, s))}:R>" for s in waiting)
-    if claimed and ready:
-        body += f"\nYou can vote on **{VOTE_SITES[ready[0]]['name']}** too, for another reward."
-    rows = [{"type": 1, "components": vote_buttons(user_id, s, True)} for s in ready]
+    comps: list = [{"type": 10, "content": body + (f"\n{note}" if note else "")}]
     if not sites:
-        rows = [{"type": 1, "components": [{"type": 2, "style": 5, "label": "Vote on discordbotlist.com",
-                                            "emoji": emoji_partial("ballot_box"), "url": VOTE_URL}]}]
-    elif not ready:
-        rows = [{"type": 1, "components": [_next_thing_btn(user_id)]}]
-    foot = [_how_btn("vote", user_id)] if sites else []
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": body},
-        {"type": 14, "divider": True, "spacing": 1},
-        *rows,
-        {"type": 1, "components": [*foot, _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
-    ]}]
+        comps.append({"type": 1, "components": [{"type": 2, "style": 5, "label": "Vote on discordbotlist.com",
+                                                 "emoji": emoji_partial("ballot_box"), "url": VOTE_URL}]})
+    for s in sites:
+        site, is_ready = VOTE_SITES[s], s in ready
+        state = (f"{emoji('check_mark')} **You can vote now**\n**You get:** {vote_pay_text(vote_pay(user_id, s, ready.index(s)))}" if is_ready
+                 else f"{emoji('cooldown')} Voted. Next vote <t:{int(vote_next_ts(user_id, s))}:R>")
+        comps += [{"type": 14, "divider": True, "spacing": 1},
+                  {"type": 10, "content": f"**{site['name']}**\n{state}"},
+                  {"type": 1, "components": [
+                      {"type": 2, "style": 5, "label": "Vote", "emoji": emoji_partial("ballot_box"), "url": vote_url(s)},
+                      _mbtn("Claim", f"vote:{site['action']}:{user_id}", "gift", 3 if is_ready else 2, disabled=not is_ready)]}]
+    comps.append({"type": 14, "divider": True, "spacing": 1})
+    row = []
+    if len(ready) > 1:
+        row.append(_mbtn("Claim all", f"vote:claimall:{user_id}", "gift", 3))
+    elif not ready and sites:
+        row.append(_next_thing_btn(user_id))
+    if FEATURE_REMIND_ME and sites and (len(ready) < len(sites) or setting_on(user_id, "vote_dm")):
+        comps.append({"type": 10, "content": "-# " + ("You get a DM when you can vote again." if setting_on(user_id, "vote_dm")
+                                                     else "**Remind me:** the bot sends you a DM when you can vote again.")})
+        row.append(_remind_btn(user_id, "vote"))
+    if sites:
+        row.append(_how_btn("vote", user_id))
+    comps.append({"type": 1, "components": [*row, _mbtn("Menu", f"nav:menu:{user_id}", "home")]})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
 @bot.tree.command(name="vote", description="Vote for the bot and claim a free crate")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -27559,13 +27933,16 @@ async def build_server_goal_components(user_id: str, guild) -> list:
     elif guild is None:
         body, rows = f"### {emoji('earth')} Server goal\nEvery server has its own weekly goal. Open this **in a server** to see it.", rows[1:]
     else:
-        line = build_guild_goal_line(await guild_goal_state(guild)) or "No goal yet this week. The first hunt starts it."
+        st = await guild_goal_state(guild)
+        line = build_guild_goal_line(st) or "No goal yet this week. The first hunt starts it."
         try:
             mine = dict(await backend.guild_goal_contributors(str(guild.id), _week_tag(), 1)).get(str(user_id), 0)
         except Exception:
             mine = 0
-        body = (f"### {emoji('earth')} {guild.name} — Weekly goal\n{line}\n\n"
-                f"Your catches this week: **{mine:,}**\n-# Every animal anyone here catches counts.")
+        body = (f"### {emoji('earth')} {guild.name}: weekly goal\n{line}\n\nYou this week: **{mine:,}** {_goal_word(st)}\n"
+                + (f"-# One hunt counts as 1, for everybody here. At most {GUILD_GOAL_DAY_CAP} hunts a day count for each player.\n"
+                   f"-# The reward comes when the week ends, from at most {GUILD_GOAL_MAX_SERVERS} servers."
+                   if _goal_rule(st) >= 2 else "-# Every animal anyone here catches counts."))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False,
              "components": [{"type": 10, "content": body}, *rows]}]
 
@@ -28453,13 +28830,7 @@ async def _mete(error): print("Market expiry task error:", error)
 async def leaderboard_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id: return
-    _lb_state[user_id] = {
-        "mode": "hunter", "scope": "global",
-        "stat": "Level", "page": 0, "period": "all",
-        "guild": interaction.guild,
-    }
-    await send_v2_followup(interaction,
-        build_leaderboard_v2_components(user_id, interaction.guild, "hunter", "global", "Level", 0, "all"))
+    await send_v2_followup(interaction, open_leaderboard(user_id, interaction.guild))
     await check_everything(interaction, user_id)
 
 # Gem gifts are the alt-farming exit: a fresh account collects ~395 gems of
@@ -28492,15 +28863,9 @@ def _gift_block(sender_id: str, recipient_id: str, fmt: str, amount: int) -> str
         if reason:
             return reason
     else:
-        d = data[sender_id]
-        if d.get("level", 1) < GIFT_GEMS_MIN_LEVEL:
-            return f"You need to be **level {GIFT_GEMS_MIN_LEVEL}** to gift money."
-        if _account_age_days(d) < GIFT_GEMS_MIN_AGE_DAYS:
-            return f"Your account must be **{GIFT_GEMS_MIN_AGE_DAYS} days old** to gift money."
-        cap  = _gift_money_cap(sender_id)
-        sent = _gift_day(d, "money_gift_day", {"sent": 0}).get("sent", 0)
-        if sent + amount > cap:
-            return f"You can give at most **◈ {cap:,}** per day (**◈ {max(0, cap - sent):,}** left today)."
+        reason = _money_gift_block(sender_id, amount)
+        if reason:
+            return reason
     r = data.get(recipient_id) or {}
     rec = _gift_day(r, "gift_recv_day", {"money": 0, "gems": 0})
     rcap = _gift_money_cap(recipient_id) if fmt == "money" else GIFT_GEMS_DAILY_CAP
@@ -28508,6 +28873,20 @@ def _gift_block(sender_id: str, recipient_id: str, fmt: str, amount: int) -> str
         most, left = (f"◈ {n:,}" if fmt == "money" else f"{n:,} gems" for n in (rcap, max(0, rcap - rec.get(fmt, 0))))
         return f"They can only receive **{most}** a day from gifts (**{left}** left today)."
     return None
+
+def _money_gift_block(sender_id: str, amount: int) -> str | None:
+    """Reason this player can't give this much money away today, or None. (/gift and "Start a drop" share the rule.)"""
+    d = data[sender_id]
+    if d.get("level", 1) < GIFT_GEMS_MIN_LEVEL:
+        return f"You need to be **level {GIFT_GEMS_MIN_LEVEL}** to gift money."
+    if _account_age_days(d) < GIFT_GEMS_MIN_AGE_DAYS:
+        return f"Your account must be **{GIFT_GEMS_MIN_AGE_DAYS} days old** to gift money."
+    cap  = _gift_money_cap(sender_id)
+    sent = _gift_day(d, "money_gift_day", {"sent": 0}).get("sent", 0)
+    if sent + amount > cap:
+        return f"You can give at most **◈ {cap:,}** per day (**◈ {max(0, cap - sent):,}** left today)."
+    return None
+
 
 def _account_age_days(d: dict) -> int:
     try:
@@ -28630,13 +29009,14 @@ async def invite_cmd(interaction: discord.Interaction):
     route = Route("POST", "/webhooks/{application_id}/{token}",
                   application_id=interaction.application_id,
                   token=interaction.token)
+    code = await _referral_get_code(user_id) if FEATURE_REFERRALS else ""
     comps = [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content":
             f"## {emoji('link')} Invite Idle Hunter\n"
             f"{emoji('sparkles')} **Add to Server**: for a server you manage.\n"
             f"{emoji('profile')} **Add to Account**: play in any server or DM.\n"
             f"{emoji('tribe')} **Support Server**: news, events and help.\n"
-            f"-# Bringing a friend? </refer:{COMMAND_ID.get('refer','0')}> earns you **both** {emoji('gem')} gems and a title."},
+            f"-# Bringing a friend? </refer:{COMMAND_ID.get('refer','0')}> earns you **both** {emoji('gem')} gems and a title.\n\n{friend_message(code)}"},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
             {"type": 2, "style": 5, "label": "Add to Server", "emoji": emoji_partial("link"), "url": url1},
@@ -30183,6 +30563,8 @@ def _gw_card(g: dict) -> list:
             lines.append("**Grabbed by:**\n" + "\n".join(f"{i}. <@{u}>" for i, u in enumerate(winners, 1)))
         if not active and not winners:
             lines.append("Nobody grabbed it in time.")
+        if not active and g.get("own_money") and len(winners) < n:
+            lines.append(f"-# The rest of the money went back to <@{g['host']}>.")
     else:
         if kind == "guess":
             lo, hi = g["range"]
@@ -30327,6 +30709,8 @@ async def gw_guess(gid: str, uid: str, value: int) -> tuple[bool, str]:
 
 async def gw_grab(gid: str, uid: str) -> tuple[bool, str, bool]:
     """Returns (ok, message, filled). The prize is paid on the spot."""
+    if (_giveaways.get(gid) or {}).get("own_money"):
+        return await own_drop_grab(gid, uid)
     async with _gw_lock(gid):
         g = _giveaways.get(gid)
         if g and g["status"] in ("active", "ending", "ended") and len(g["winners"]) >= g["winners_n"]:
@@ -30383,6 +30767,9 @@ async def gw_finish(gid: str) -> None:
     g = _giveaways.get(gid)
     if not g or g["status"] not in ("active", "ending"):
         return
+    if g.get("own_money"):
+        await own_drop_close(gid)
+        return
     async with _gw_lock(gid):
         if g["status"] == "active":
             if g["kind"] != "drop":
@@ -30431,6 +30818,8 @@ async def _gw_announce_result(g: dict, *, new_winners: list[str] | None = None, 
                    mentions=winners, reply_to=g.get("message_id"))
 
 async def gw_cancel(gid: str) -> tuple[bool, str]:
+    if (_giveaways.get(gid) or {}).get("own_money"):
+        return (True, "Stopped. The rest of the money went back.") if await own_drop_close(gid) else (False, "That drop isn't running.")
     async with _gw_lock(gid):
         g = _giveaways.get(gid)
         if not g or g["status"] != "active":
@@ -30506,6 +30895,177 @@ async def gw_create(interaction: discord.Interaction, kind: str, *, prize: dict,
         f"[Jump to it]({_gw_link(g)})\n-# Ends <t:{int(g['ends_ts'])}:R>. "
         f"End, cancel or reroll it from `/giveaway list`.", 0x2ECC71)
     return gid
+
+# ── "Start a drop": a loot drop paid by the player who starts it ──────────────
+# g["own_money"] marks it. The whole pot leaves the starter's balance when it starts and lives in the drop's row (the
+# escrow). Every step writes the players AND the row in ONE database transaction, so whatever happens in between, the
+# money is in exactly one place: with the starter, in the row, or with the hunter who pressed.
+
+_own_drop_drafts: dict[str, dict] = {}       # starter -> {"id", "share", "n"}; used up by the first press on Start
+_own_drop_start_locks: dict[int, asyncio.Lock] = {}
+
+
+def own_drop_running(guild_id) -> dict | None:
+    return next((g for g in _giveaways.values() if g.get("own_money") and g["status"] == "active" and g["guild_id"] == guild_id), None)
+
+
+def own_drop_block(uid: str, guild_id, share: int, n: int) -> str:
+    """'' if this player may start this drop now, else why not."""
+    lo, hi = OWN_DROP_PEOPLE
+    if own_drop_running(guild_id):
+        return "A drop is already running in this server. Wait until it is over."
+    if not lo <= n <= hi:
+        return f"Choose **{lo} to {hi}** people."
+    if share < OWN_DROP_MIN_SHARE or share * n < OWN_DROP_MIN_TOTAL:
+        return f"That is too little. Give at least **◈ {OWN_DROP_MIN_TOTAL:,}**, and **◈ {OWN_DROP_MIN_SHARE:,}** for each person."
+    if data[uid].get("money", 0) < share * n:
+        return f"You don't have that much money. You have **◈ {data[uid].get('money', 0):,}**."
+    return _money_gift_block(uid, share * n) or ""
+
+
+async def own_drop_start(uid: str, guild_id: int, channel_id: int, draft_id: str) -> tuple[bool, str]:
+    async with _own_drop_start_locks.setdefault(guild_id, asyncio.Lock()):
+        dr = _own_drop_drafts.get(uid)
+        if not dr or dr["id"] != draft_id:
+            return False, "This drop was already started, or the screen is old. Press **Start a drop** again."
+        _own_drop_drafts.pop(uid, None)                            # used up before anything is awaited: one press, one drop
+        share, n = dr["share"], dr["n"]
+        gid = secrets.token_hex(3)
+        while gid in _giveaways:
+            gid = secrets.token_hex(3)
+        g = {"id": gid, "kind": "drop", "own_money": True, "guild_id": guild_id, "channel_id": channel_id, "message_id": 0,
+             "host": uid, "created_ts": int(time.time()), "ends_ts": time.time() + OWN_DROP_SECS, "status": "active",
+             "prize": {"type": "money", "amount": share, "name": ""}, "winners_n": n, "min_level": 1,
+             "entrants": {}, "winners": [], "paid": []}
+        extra: list = []
+        async with multi_user_transaction(uid, extra=extra):
+            why = own_drop_block(uid, guild_id, share, n)          # read again under the lock
+            if why:
+                return False, why
+            spend_money(uid, share * n, "giveaway drop start")
+            day = _gift_day(data[uid], "money_gift_day", {"sent": 0})
+            day["sent"] = day.get("sent", 0) + share * n
+            data[uid]["money_gift_day"] = day
+            extra.append(backend.giveaway_stmt(g))
+        _giveaways[gid] = g
+    msg = await _gw_post(channel_id, _gw_card(g))
+    if not msg:
+        await own_drop_close(gid)
+        return False, ("I can't post in this channel, so you got your money back. I need **View Channel** and **Send Messages** here.")
+    async with _gw_lock(gid):
+        g["message_id"] = int(msg["id"])
+        await backend.giveaway_save(g)
+    _gw_dirty.add(gid)                                             # somebody may have pressed before the message had its ID
+    return True, f"Your drop is live in this channel. **{n}** people can get **◈ {share:,}** each."
+
+
+async def own_drop_grab(gid: str, uid: str) -> tuple[bool, str, bool]:
+    async with _gw_lock(gid):
+        g = _giveaways.get(gid)
+        if not g or uid in g["winners"]:
+            return False, "You already grabbed this one." if g else "That drop doesn't exist any more.", False
+        if uid == g["host"]:
+            return False, "This is your own drop. It is for the others.", False
+        if g["status"] != "active" or time.time() >= g["ends_ts"] or len(g["winners"]) >= g["winners_n"]:
+            return False, "Too late, this drop is over.", False
+        share, extra = g["prize"]["amount"], []
+        new = {**g, "winners": [*g["winners"], uid], "paid": [*g["paid"], uid]}
+        if len(new["winners"]) >= g["winners_n"]:
+            new.update(status="ended", ended_ts=int(time.time()), announced=True)
+        async with multi_user_transaction(uid, extra=extra):
+            rec = _gift_day(data[uid], "gift_recv_day", {"money": 0, "gems": 0})
+            if rec.get("money", 0) + share > _gift_money_cap(uid):
+                return False, "You got as much money from other hunters today as you can. Come back tomorrow.", False
+            rec["money"] = rec.get("money", 0) + share
+            data[uid]["gift_recv_day"] = rec
+            add_money(uid, share, "giveaway drop", detail=f"from {g['host']}")
+            extra.append(backend.giveaway_stmt(new))
+        g.update(new)                                              # only after it is saved
+        over = g["status"] == "ended"
+        if not over:
+            _gw_dirty.add(gid)
+    if over:
+        await _gw_edit_card(g)
+    return True, f"You got **◈ {share:,}** from <@{g['host']}>!", False
+
+
+async def own_drop_close(gid: str) -> bool:
+    """Time is over, it was stopped, it could not be posted, or the bot restarted: what nobody grabbed goes back to the
+    starter, once (the status changes in the same write as the refund)."""
+    async with _gw_lock(gid):
+        g = _giveaways.get(gid)
+        if not g or not g.get("own_money") or g["status"] not in ("active", "ending"):
+            return False
+        host, back, extra = g["host"], g["prize"]["amount"] * (g["winners_n"] - len(g["winners"])), []
+        new = {**g, "status": "ended", "ended_ts": int(time.time()), "announced": True}
+        if host in data:
+            async with multi_user_transaction(host, extra=extra):
+                if back:
+                    add_money(host, back, "refund drop")
+                    day = _gift_day(data[host], "money_gift_day", {"sent": 0})
+                    day["sent"] = max(0, day.get("sent", 0) - back)
+                    data[host]["money_gift_day"] = day
+                    notify_player(host, f"{emoji('money_bag')} Your drop is over. **◈ {back:,}** that nobody grabbed came back to you.")
+                extra.append(backend.giveaway_stmt(new))
+        else:
+            await backend.giveaway_save(new)                       # the account is gone: nobody to pay back
+        g.update(new)
+    await _gw_edit_card(g)
+    return True
+
+
+async def own_drops_recover() -> int:
+    """On start: close every drop that was running and pay the rest back."""
+    n = 0
+    for gid, g in list(_giveaways.items()):
+        if g.get("own_money") and g["status"] in ("active", "ending"):
+            try:
+                n += await own_drop_close(gid)
+            except Exception:
+                logger.exception("own drop %s not refunded yet (the ticker tries again)", gid)
+                g["ends_ts"] = 0
+    return n
+
+
+def build_own_drop_confirm(user_id: str, dr: dict) -> list:
+    share, n = dr["share"], dr["n"]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": (
+            f"### {emoji('money_bag')} Start this drop?\n"
+            f"You pay **◈ {share * n:,}** of your own money now.\n"
+            f"The first **{n}** people who press the button get **◈ {share:,}** each.\n"
+            f"It is posted in this channel and stays open for {OWN_DROP_SECS // 60} minutes. What nobody takes comes back to you.")},
+        {"type": 1, "components": [
+            _mbtn("Start the drop", f"owner:dropgo:{dr['id']}:{user_id}", "money_bag", 3),
+            _mbtn("Change", f"owner:drop:{user_id}"),
+            _mbtn("Cancel", f"owner:info:{user_id}")]}]}]
+
+
+class OwnDropModal(_V2Modal, title="Start a drop"):
+    def __init__(self, user_id: str):
+        super().__init__()
+        self.user_id = str(user_id)
+        lo, hi = OWN_DROP_PEOPLE
+        self.total = discord.ui.TextInput(label="How much of your money, all together?", placeholder="e.g. 10,000 or 50k", max_length=20)
+        self.people = discord.ui.TextInput(label=f"How many people can get a part? ({lo} to {hi})", placeholder="e.g. 5", max_length=3)
+        self.add_item(self.total)
+        self.add_item(self.people)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.user_id):
+            return
+        total, n = parse_amount(self.total.value.strip()), parse_amount(self.people.value.strip())
+        if not can_manage_server(interaction):
+            why = "Only people who can manage this server can start a drop."
+        elif not total or not n or total <= 0 or n <= 0:
+            why = "Write two numbers, for example **10000** and **5**."
+        else:
+            why = own_drop_block(self.user_id, interaction.guild_id, total // n, n)
+        if why:
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
+            return
+        dr = _own_drop_drafts[self.user_id] = {"id": secrets.token_hex(3), "share": total // n, "n": n}
+        await smart_update_v2(interaction, build_own_drop_confirm(self.user_id, dr))
 
 # ── ticker ────────────────────────────────────
 
@@ -31496,6 +32056,7 @@ def build_guild_welcome_components() -> list:
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
             _mbtn("Start Hunting", "welcome:hunt:go", "bow", 3),
+            *([_mbtn("For server owners", "welcome:owners:go")] if FEATURE_OWNER_SCREEN else []),
             {"type": 2, "style": 5, "label": "Support Server", "url": SUPPORT_SERVER_URL},
         ]},
     ]}]
@@ -33155,14 +33716,27 @@ async def daily_reminder_task():
             continue  # already claimed today
         if d.get("_daily_dm_date") == today_str:
             continue  # already reminded today
-        d["_daily_dm_date"] = today_str
-        await _dm_user(uid,
-            f"## {emoji('daily')} Your daily reward is ready!\n"
-            "Use `/daily` in Idle Hunter to claim it.\n"
-            f"-# Turn this off any time in `/menu` → Settings.")
+        async with user_transaction(uid):               # saved before it is sent: a restart can't send it twice
+            d = data[uid]
+            due = d.get("notif", {}).get("daily_dm") and today_str not in (d.get("last_daily_date"), d.get("_daily_dm_date"))
+            if due:
+                d["_daily_dm_date"] = today_str
+        if due:
+            await _dm_user_v2(uid, build_reminder_dm(uid, "daily"), "daily reminder")
 
 @daily_reminder_task.error
 async def _drte(error): print("Daily reminder task error:", error)
+
+@tasks.loop(minutes=5)
+async def vote_reminder_task():
+    if _data_loaded_ok and not _lock_lost:
+        await send_vote_reminders()
+
+@vote_reminder_task.error
+async def _vrte(error): print("Vote reminder task error:", error)
+
+if FEATURE_REMIND_ME:
+    _V2_BACKGROUND_TASKS.append(vote_reminder_task)
 
 _lb_top3_cache: dict[str, set] = {}
 
@@ -33589,7 +34163,7 @@ FD_ROUND_SEC = 90
 FD_PENDING_SEC = 120
 FD_TAX = 0.10
 FD_MIN_BET = 500
-FD_MIN_LEVEL = 5
+FD_MIN_LEVEL = 5              # for a stake; a friendly duel is open from level 1
 FD_DAILY_LIMIT = 8
 FD_PAIR_DAILY = 2
 FD_SHARP_PTS, FD_SWEEP_PTS, FD_EVADE_PTS = 3, 1, 1
@@ -33809,6 +34383,11 @@ def _fd_is_settled(d: dict) -> bool:
     return any(d["id"] in (data.get(u, {}).get("fd_settled") or ()) for u in (d["a"], d["b"]))
 
 
+def _fd_counts(d: dict) -> bool:
+    """A duel with somebody under the stake level is practice: no rating, no wins, no titles (a new second account can't feed them)."""
+    return bool(d["bet"]) or all(data[u].get("level", 1) >= FD_MIN_LEVEL for u in (d["a"], d["b"]))
+
+
 async def _fd_finish(d: dict, verdict: str, reason: str = "") -> None:
     """Pay out and close a duel. verdict: 'a' | 'b' | 'draw' | 'void'. Idempotent.
     The payout, the stats and a persistent `fd_settled` marker are written to SQLite in ONE transaction, and the duel
@@ -33833,7 +34412,7 @@ async def _fd_finish(d: dict, verdict: str, reason: str = "") -> None:
                         add_money(a, bet, "fight refund")
                         add_money(b, bet, "fight refund")
                 sa, sb = _fd_stats(a), _fd_stats(b)
-                if winner:
+                if winner and _fd_counts(d):
                     loser = _fd_other(d, winner)
                     w, l = _fd_stats(winner), _fd_stats(loser)
                     w["w"] += 1; l["l"] += 1
@@ -33844,7 +34423,7 @@ async def _fd_finish(d: dict, verdict: str, reason: str = "") -> None:
                     for n, title in FD_TITLES:
                         if w["w"] >= n:
                             _grant_event_reward(winner, title=title)
-                elif verdict == "draw":
+                elif verdict == "draw" and _fd_counts(d):
                     sa["t"] += 1; sb["t"] += 1
                 for u in (a, b):                                   # the marker is saved in the same commit as the money
                     done_ids = data[u].setdefault("fd_settled", [])
@@ -33910,8 +34489,8 @@ def _fd_check_challenge(a: str, b: str, bet: int) -> str:
         return "That hunter hasn't started playing yet."
     for u in (a, b):
         who = "You" if u == a else f"<@{u}>"
-        if data[u].get("level", 1) < FD_MIN_LEVEL:
-            return f"{who} must be level {FD_MIN_LEVEL}+ to duel."
+        if bet and data[u].get("level", 1) < FD_MIN_LEVEL:
+            return f"{who} must be level {FD_MIN_LEVEL} or higher to play for a stake. A friendly duel is open to everybody."
         if is_banned(u):
             return f"{who} can't duel right now."
         if player_in_combat(u):
@@ -34077,11 +34656,9 @@ def build_fight_hub(user_id: str, note: str = "") -> list:
     text = ("### ⚔️ Trail Standoff\n" + (f"{note}\n\n" if note else "")
             + "Hide and seek against another hunter. Play for fun, or both put up ◈ and the winner takes it.\n\n"
             f"Your rating: **{s['rating']:,}** · Wins: **{s['w']:,}** · Losses: **{s['l']:,}**\n"
-            + (f"{emoji('warning')} You can duel from **level {FD_MIN_LEVEL}**. Keep hunting!" if low else
-               f"Duels left today: **{left}**" if left else f"You had all {FD_DAILY_LIMIT} duels for today. New ones start at midnight UTC."))
-    first = ({"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"} if low else
-             {"type": 5, "custom_id": f"fight:hub:pick:{user_id}", "placeholder": "Challenge a hunter…",
-              "min_values": 1, "max_values": 1, "disabled": not left})
+            + (f"Duels left today: **{left}**" + (f"\n-# Until level {FD_MIN_LEVEL} your duels are practice: no stakes, no ranking." if low else "") if left else f"You had all {FD_DAILY_LIMIT} duels for today. New ones start at midnight UTC."))
+    first = {"type": 5, "custom_id": f"fight:hub:pick:{user_id}", "placeholder": "Challenge a hunter…",
+             "min_values": 1, "max_values": 1, "disabled": not left}
     return _fight_box([{"type": 10, "content": text},
         {"type": 1, "components": [first]},
         {"type": 1, "components": [
@@ -34098,6 +34675,14 @@ def build_fight_stake(user_id: str, target: str, note: str = "") -> list:
     """Who is chosen; now friendly or for a stake. Choosing sends the challenge."""
     cap = min(gamble_max_bet(user_id), gamble_max_bet(target))
     top = min(cap, data[user_id]["money"], data[target]["money"])
+    young = next((u for u in (user_id, target) if data[u].get("level", 1) < FD_MIN_LEVEL), "")
+    if young:                                              # one of the two is new: only for fun, no word about money
+        text = (f"### ⚔️ Challenge {get_username(target)}\n" + (f"{note}\n\n" if note else "")
+                + "A friendly duel: just for fun, nobody pays anything.\n"
+                f"-# It is practice: it doesn't count for the ranking. {'You' if young == user_id else get_username(young)} can play for a stake "
+                f"and for the ranking from level {FD_MIN_LEVEL}.")
+        return _fight_box([{"type": 10, "content": text}, {"type": 1, "components": [
+            {"type": 2, "style": 3, "label": "Friendly duel", "custom_id": f"fight:go:{target}:0:{user_id}"}]}, _fight_back(user_id)])
     btns = [{"type": 2, "style": 1, "label": lbl, "custom_id": f"fight:go:{target}:{amount}:{user_id}"}
             for amount, lbl in _bet_steps(FD_MIN_BET, top)]
     text = (f"### ⚔️ Challenge {get_username(target)}\n" + (f"{note}\n\n" if note else "")
@@ -34149,7 +34734,7 @@ def build_fight_rules(user_id: str) -> list:
         f"- **Sweep** checks it and the next one, for **{FD_SWEEP_PTS}** point.\n\n"
         "You can't use the same place twice in a row. A tie goes to sudden death; a second tie is a draw.\n\n"
         f"**Stakes:** you both put up the same ◈. The winner takes it, minus {int(FD_TAX * 100)}% that is burned. A draw gives it back.\n"
-        f"-# From level {FD_MIN_LEVEL}. {FD_DAILY_LIMIT} duels a day, {FD_PAIR_DAILY} with the same hunter. The highest stake is the lower of your two "
+        f"-# Friendly duels from level 1, stakes and ranking from level {FD_MIN_LEVEL}. {FD_DAILY_LIMIT} duels a day, {FD_PAIR_DAILY} with the same hunter. The highest stake is the lower of your two "
         f"bet limits in Gamble. If the bot restarts, you both get your stake back.")}, _fight_back(user_id)])
 
 
@@ -34441,6 +35026,7 @@ async def on_ready():
             listing_levels(_l)                             # (once: listings from before they kept their crates' levels)
             await backend.market_save({k: v for k, v in _l.items() if k != "pending"})
         _giveaways.update(await backend.giveaways_load())
+        await own_drops_recover()
         print(f"✅ Market loaded ({len(_market)} listings)")
     except Exception as e:
         print("market load failed:", e)

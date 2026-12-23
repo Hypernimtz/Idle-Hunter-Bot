@@ -2597,10 +2597,14 @@ REFERRAL_MILESTONES = {
 # ─────────────────────────────────────────────
 # SERVER-WIDE WEEKLY GOALS  ·  Idle Hunter V2, Phase 33-34
 # ─────────────────────────────────────────────
-GUILD_GOAL_PER_MEMBER  = 120     # target catches per non-bot member
-GUILD_GOAL_MIN         = 1500
+# Rule 2: one hunt (or one Explore catch) = 1, whatever the tool catches, so a strong player can't fill the goal alone.
+GUILD_GOAL_PER_HUNTER  = 60      # goal: this many hunts for each player who hunted in the server last week
+GUILD_GOAL_MIN         = 100     # ... but at least this many
 GUILD_GOAL_MAX         = 250_000
-GUILD_GOAL_CONTRIB_MIN = 25      # personal catches needed to earn the reward
+GUILD_GOAL_DAY_CAP     = 30      # hunts of one person that count per day and server
+GUILD_GOAL_CONTRIB_MIN = 15      # hunts of your own here to earn the reward
+GUILD_GOAL_MAX_SERVERS = 2       # servers that can pay the same player for one week
+GUILD_GOAL_CONTRIB_MIN_OLD = 25  # rule 1 (counted animals): only for a week that began before the change
 
 
 # ─────────────────────────────────────────────
@@ -5953,6 +5957,19 @@ VOTE_CLAIM_WINDOW_HOURS = 24               # a vote older than this never counts
 VOTE_REWARD_MONEY_X  = 10   # multiples of crate_value_scale(level)
 VOTE_REWARD_GEMS     = 5    # small on purpose — see the gem-faucet budget (100 gems ≈ $1)
 VOTE_GEM_CLAIMS_PER_DAY = 2  # with two sites a player can claim 4x a day; only the first 2 pay gems
+# ── "Start a drop" for server owners: their own game money, never the bot's ───────────
+OWN_DROP_MIN_TOTAL = 1_000      # the most is what the /gift rules let this player give away today
+OWN_DROP_MIN_SHARE = 100
+OWN_DROP_PEOPLE    = (2, 20)
+OWN_DROP_SECS      = 3600       # nobody pressed in this time: the rest goes back
+# What one claim pays, per site: the only place to change vote rewards. "crate" is for the first claim of a UTC day
+# (both sites count together), "crate_repeat" for later claims that day.
+VOTE_REWARDS = {
+    "dbl":   {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "money_x": VOTE_REWARD_MONEY_X,
+              "gems": VOTE_REWARD_GEMS, "items": {"Scratch Pad": 1}},
+    "topgg": {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "money_x": VOTE_REWARD_MONEY_X,
+              "gems": VOTE_REWARD_GEMS, "items": {"Scratch Pad": 1}},
+}
 
 # Gold-shop items price_x (see healing_item_price()/item_shop_price() in app.py)
 ITEM_GOLD_SHOP = {

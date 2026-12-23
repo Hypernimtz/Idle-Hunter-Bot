@@ -173,6 +173,22 @@ def test_friendly_duels_move_no_money_but_still_count():
     assert app._fd_stats(B)["w"] == 1 and app._fd_stats(B)["net"] == 0
 
 
+def test_a_duel_with_a_beginner_is_practice():
+    """A second account under the stake level can't feed wins, rating or titles."""
+    for verdict in ("a", "draw"):
+        _reset()
+        app.data[B]["level"] = app.FD_MIN_LEVEL - 1
+        d = _duel(0)
+        run(app._fd_finish(d, verdict))
+        for u in (A, B):
+            s = app._fd_stats(u)
+            assert (s["w"], s["l"], s["t"], s["rating"], s["streak"]) == (0, 0, 0, 1000, 0)
+            assert d["id"] in app.data[u]["fd_settled"]
+    app.data[B]["level"] = app.FD_MIN_LEVEL
+    run(app._fd_finish(_duel(0), "a"))
+    assert app._fd_stats(A)["w"] == 1 and app._fd_stats(A)["rating"] > 1000
+
+
 def test_a_player_who_spent_their_stake_in_the_meantime_cancels_the_duel_cleanly():
     _reset()
     d = app._fd_new(A, B, 500_000, 1)

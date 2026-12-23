@@ -150,12 +150,12 @@ def test_daily_panel_reminds_you_to_vote():
     assert "vote reward is ready" in blob and "nav:vote:9" in blob
     vote = json.dumps(app.build_vote_components("9"), ensure_ascii=False)
     assert "vote:claim:9" in vote and app.VOTE_URL in vote
-    d["vote_cd"] = __import__("time").time() + 3600       # already claimed -> just a countdown, no buttons
+    d["vote_cd"] = __import__("time").time() + 3600       # already claimed -> a countdown and a grey Claim
     waiting = app.build_daily_components("9")
     blob = json.dumps(waiting, ensure_ascii=False)
     assert "nav:vote" not in blob
     vote = json.dumps(app.build_vote_components("9"), ensure_ascii=False)
-    assert "Next vote on" in vote and "vote:claim" not in vote and app.VOTE_URL not in vote
+    assert "Next vote" in vote and '"custom_id": "vote:claim:9", "emoji"' in vote and vote.count('"disabled": true') == 1
     claimed = app.build_daily_components("9", claimed=True, reward_type="money", reward_amt=5, streak=2)
     assert "Daily reward claimed" in json.dumps(claimed, ensure_ascii=False)
 
@@ -164,7 +164,7 @@ def test_intro_is_tiny_and_the_tour_lives_in_tutorial():
     import json
     d = _fresh("12", onboarding={"version": 2, "completed": False, "step": "intro", "starter_pack": None})
     intro = json.dumps(app.build_onboarding_components("12"), ensure_ascii=False)
-    for needle in ("Start Hunting", "Skip Tutorial"):
+    for needle in ("Go!", "Skip Tutorial"):
         assert needle in intro, needle
     for needle in ("Mythical creatures", "Hunting Camp", "Tribes", "Quick Tour"):
         assert needle not in intro, needle            # no feature catalog in the first screen
