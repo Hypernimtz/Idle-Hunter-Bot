@@ -439,6 +439,55 @@ def test_equip_without_ammo_offers_the_fix_and_the_menus_still_work():
     assert d["vehicle"] == "Bicycle"
 
 
+# ───────── /use ─────────
+def test_use_lists_what_you_own_and_uses_it_once_per_click():
+    tr._reset()
+    d = new()
+    assert "nothing to use" in fits(app.build_use_components(U)) and f"hunt:again:{U}" in ids(app.build_use_components(U))
+    crate = list(app.CRATE_TIERS)[0]
+    d.update(crate_inv={crate: 30}, healing_inv={"Bandage": 2}, items={"Lucky Hammer": 2, "Scratch Pad": 1}, crates_opened=0)
+    app.refresh_health(U)
+    d["health"]["hp"] = 10
+    comps = app.build_use_components(U)
+    fits(comps)
+    for kind in ("crate", "heal", "item"):
+        assert f"use:pick_{kind}:{U}" in ids(comps)
+    card = click(U, f"use:pick_crate:{U}", [crate])[0][-1]
+    fits(card)
+    assert [b for b in buttons(card) if b.startswith("Open")] == ["Open 1", "Open 5", "Open 10", "Open 25"]
+    with tr.Harness():
+        run(tr._double_click(U, f"use:go:30:5:{crate}:{U}"))
+    assert d["crate_inv"][crate] == 25
+    assert "Open all 25" in buttons(app.build_use_card_components(U, crate))
+    app._use_busy.clear()
+    with tr.Harness() as h:
+        run(tr._double_click(U, f"use:go:2:1:Bandage:{U}"))
+    app._use_busy.clear()
+    assert d["healing_inv"] == {"Bandage": 1} and d["health"]["hp"] == 35 and "35/" in fits(h.panels[-1])
+    with tr.Harness() as h:
+        run(tr._double_click(U, f"use:go:2:1:Lucky Hammer:{U}"))
+    app._use_busy.clear()
+    assert d["items"]["Lucky Hammer"] == 1 and any("double" in json.dumps(p) for p in h.panels)
+    panels, _ = click(U, f"use:go:1:1:Scratch Pad:{U}")
+    assert d["scratch_pad"] and "Scratch Pad" not in d["items"] and fits(panels[-1])
+    assert "Finish Scratch Pad" in buttons(app.build_use_components(U))
+
+
+def test_use_fits_with_everything_owned_and_every_card_reads_well():
+    tr._reset()
+    d = maxed()
+    d.update(crate_inv={c: 9999 for c in app.CRATE_TIERS}, healing_inv={c: 9999 for c in app.HEALING_ITEMS},
+             items={c: 9999 for c in app.ITEMS}, myth_items={c: 9999 for c in app.TROPHY_EFFECTS})
+    comps = app.build_use_components(U)
+    fits(comps)
+    assert f"collection:trophies:{U}" in ids(comps)
+    for name in [*app.CRATE_TIERS, *app.HEALING_ITEMS, *app.ITEMS, *app.TROPHY_EFFECTS]:
+        assert ":" not in name                                                       # the name travels in the button id
+        fits(app.build_use_card_components(U, name))
+        assert all(len(i) <= 100 for i in ids(app.build_use_card_components(U, name)))
+    assert app._use_resolve("mythic") and app._use_resolve("medkit") == "Field Medkit" and app._use_resolve("nope") is None
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())

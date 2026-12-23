@@ -20804,6 +20804,7 @@ _CROSS_USER_PANELS = {
     "tools":          lambda uid, it: build_equip_components(uid),
     "gamble":         lambda uid, it: build_gamble_menu(uid),
     "inv":            lambda uid, it: build_inventory_components(uid, it.user.display_name),
+    "use":            lambda uid, it: build_use_components(uid),
     "crate":          lambda uid, it: build_crate_shop_components(uid),
     "craft":          lambda uid, it: build_craft_components(uid),
     "idle":           lambda uid, it: build_idle_components(uid),
@@ -21399,6 +21400,14 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await _open_crate_and_show(interaction, owner_id, crate_name)
             return
 
+        return
+
+    # ── USE ────────────────────────────────────
+    if parts[0] == "use":
+        if str(interaction.user.id) != parts[-1]:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(parts[-1]), 0xE74C3C)
+            return
+        await use_click(interaction, parts, values)
         return
 
     # ── SCRATCH PAD ────────────────────────────
@@ -28373,9 +28382,11 @@ def _pouch_ammo_for(user_id: str) -> str | None:
     return min(basics)[1] if basics else None
 
 
-async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: str, item_name: str):
+async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: str, item_name: str, say=None):
+    """`say(text, color)` shows the result: a private message for the typed command, a note on the card for the button."""
+    say = say or (lambda text, color: send_ephemeral_v2(interaction, text, color))
     if item_count(user_id, item_name) <= 0:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
+        await say(f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
         return
     it = ITEMS[item_name]
 
@@ -28388,21 +28399,21 @@ async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: 
         # _flush_tribes().
         tribe_name = data[user_id].get("tribe")
         if not tribe_name or tribe_name not in tribe_data:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You need to be in a tribe to sound the horn.", 0xE74C3C)
+            await say(f"{emoji('cross_mark')} You need to be in a tribe to sound the horn.", 0xE74C3C)
             return
         async with user_tribe_transaction(user_id, tribe_name):
             if item_count(user_id, item_name) <= 0:
-                await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
+                await say(f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
                 return
             if tribe_name not in tribe_data:
-                await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That tribe no longer exists.", 0xE74C3C)
+                await say(f"{emoji('cross_mark')} That tribe no longer exists.", 0xE74C3C)
                 return
             _append_temp_boost(tribe_data[tribe_name], "luck", WAR_HORN_LUCK, WAR_HORN_HOURS * 60)
             iv = data[user_id]["items"]
             iv[item_name] -= 1
             if iv[item_name] <= 0:
                 del iv[item_name]
-        await send_ephemeral_v2(interaction,
+        await say(
             f"{it['emoji']} You sound the horn — **{tribe_name}** gets **+{WAR_HORN_LUCK}% Luck** for {WAR_HORN_HOURS}h.",
             0x2ECC71)
         return
@@ -28411,7 +28422,7 @@ async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: 
 
     async with user_transaction(user_id):
         if item_count(user_id, item_name) <= 0:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
+            await say(f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
             return
 
         if item_name == "Smoke Bomb":
@@ -28548,23 +28559,24 @@ async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: 
                 del iv[item_name]
             mark_user_dirty(user_id)
 
-    await send_ephemeral_v2(interaction, msg, color)
+    await say(msg, color)
 
-async def _use_healing_item_and_show(interaction: discord.Interaction, user_id: str, item_name: str):
+async def _use_healing_item_and_show(interaction: discord.Interaction, user_id: str, item_name: str, say=None):
+    """`say(text, color)` shows the result: a private message for the typed command, a note on the card for the button."""
+    say = say or (lambda text, color: send_ephemeral_v2(interaction, text, color))
     inv = data[user_id].get("healing_inv", {})
     if inv.get(item_name, 0) <= 0:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
+        await say(f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
         return
     if player_in_combat(user_id):
-        await send_ephemeral_v2(interaction,
-            f"{emoji('warning')} You can't patch yourself up between blows. Use **Heal** inside the fight "
-            "— it costs your turn.", 0xE74C3C)
+        await say(
+            f"{emoji('warning')} You're in a fight. Use **Heal** on the fight screen, it costs your turn.", 0xE74C3C)
         return
     refresh_health(user_id)
     hp, mx = player_hp(user_id)
     if hp >= mx:
-        await send_ephemeral_v2(interaction,
-            f"`❤️` You're already at full HP (**{hp}/{mx}**) — save your **{item_name}** for later.", 0x2ECC71)
+        await say(
+            f"`❤️` You're already at full health (**{hp}/{mx}**). Save your **{item_name}** for later.", 0x2ECC71)
         return
     async with user_transaction(user_id):
         inv = data[user_id]["healing_inv"]
@@ -28577,64 +28589,171 @@ async def _use_healing_item_and_show(interaction: discord.Interaction, user_id: 
         healed = h["hp"] - before
         new_hp, new_mx = h["hp"], effective_max_hp(user_id)
     ico = emoji("hp") or "❤️"
-    await send_ephemeral_v2(interaction,
+    await say(
         f"{HEALING_ITEMS[item_name]['emoji']} You use a **{item_name}** (+{healed} HP).\n"
         f"{ico} **{new_hp}/{new_mx}**", 0x2ECC71)
 
-@bot.tree.command(name="use", description="Open a crate, use a trophy or a healing item you own")
+def _use_owned(user_id: str) -> dict:
+    """{kind: {name: count}} of everything a player can use right now."""
+    d = data[user_id]
+    return {"crate":  {n: d.get("crate_inv", {}).get(n, 0) for n in CRATE_TIERS if d.get("crate_inv", {}).get(n, 0) > 0},
+            "heal":   {n: d.get("healing_inv", {}).get(n, 0) for n in HEALING_ITEMS if d.get("healing_inv", {}).get(n, 0) > 0},
+            "item":   {n: d.get("items", {}).get(n, 0) for n in ITEMS if d.get("items", {}).get(n, 0) > 0},
+            "trophy": {n: c for n, c in (d.get("myth_items") or {}).items() if c > 0 and n in TROPHY_EFFECTS}}
+
+
+def _use_info(name: str) -> tuple:
+    """(kind, emoji, what it does) for a crate, healing item, item or trophy."""
+    if name in CRATE_TIERS:
+        return "crate", CRATE_TIERS[name]["emoji"], CRATE_TIERS[name]["description"]
+    if name in HEALING_ITEMS:
+        return "heal", HEALING_ITEMS[name]["emoji"], f"Heals up to {HEALING_ITEMS[name]['heal']} HP."
+    if name in ITEMS:
+        return "item", ITEMS[name]["emoji"], ITEMS[name]["description"]
+    if name in TROPHY_EFFECTS:
+        return "trophy", trophy_emoji(name), f"{TROPHY_EFFECTS[name]['desc']} Lasts {trophy_duration_hours(name)} hours."
+    return "", "", ""
+
+
+def _use_resolve(raw: str) -> str | None:
+    return (_canon_crate_name(raw) or _canon_healing_name(raw) or _canon_item_name(raw)
+            or next((t for t in TROPHY_EFFECTS if t.lower() == raw.strip().lower()), None))
+
+
+def build_use_components(user_id: str, note: str = "") -> list:
+    """/use: everything you own that can be used, one menu per kind."""
+    own  = _use_owned(user_id)
+    pad  = data[user_id].get("scratch_pad")
+    menu = {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"}
+    note = f"{note}\n" if note else ""
+    if not any(own.values()) and not pad:
+        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+            {"type": 10, "content": f"## 🎒 Use an item\n{note}You have nothing to use yet. Crates drop while you hunt, and the shop sells healing and other items."},
+            {"type": 1, "components": [
+                {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
+                {"type": 2, "style": 2, "label": "Shop", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop:{user_id}"}, menu]}]}]
+    hp, mx = player_hp(user_id)
+    lines  = ["## 🎒 Use an item"]
+    rows   = []
+    for kind, title, hint in (("crate", "Crates", "Open a crate"), ("heal", f"Healing · {hp}/{mx} HP", "Heal yourself"),
+                              ("item", "Items", "Use an item"), ("trophy", "Trophies", "")):
+        have = own[kind]
+        if not have:
+            continue
+        total = sum(have.values())
+        lines.append(f"**{title}** · {total:,}")
+        if hint:
+            rows.append({"type": 1, "components": [{"type": 3, "custom_id": f"use:pick_{kind}:{user_id}", "placeholder": hint,
+                "min_values": 1, "max_values": 1, "flows": {}, "options": [
+                    {k: v for k, v in (("label", f"{n} ×{c:,}"), ("value", n), ("emoji", emoji_partial(_use_info(n)[1])),
+                                       ("description", _clip(_use_info(n)[2], 100))) if v} for n, c in list(have.items())[:25]]}]})
+    btns = []
+    if pad:
+        btns.append({"type": 2, "style": 1, "label": "Finish Scratch Pad", "custom_id": f"scratch:again:{user_id}"})
+    if own["trophy"]:
+        btns.append({"type": 2, "style": 2, "label": "Use a trophy", "emoji": emoji_partial("trophy"), "custom_id": f"collection:trophies:{user_id}"})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": note + "\n".join(lines) if not note else f"{lines[0]}\n{note}" + "\n".join(lines[1:])},
+        *rows, {"type": 1, "components": btns + [menu]}]}]
+
+
+def build_use_card_components(user_id: str, name: str, note: str = "") -> list:
+    """One item: what it does, how many you have, and the amounts as buttons. The count you have is in each button's id,
+    so a double click uses one, not two."""
+    kind, em, what = _use_info(name)
+    have = _use_owned(user_id).get(kind, {}).get(name, 0)
+    body = (f"### {em} {name}\n" + (f"{note}\n" if note else "") + f"-# {what}\nYou have **{have:,}**.")
+    if kind == "heal":
+        body += " Your health is **{}/{}**.".format(*player_hp(user_id))
+    btns = []
+    if have and kind == "crate":
+        amounts = [n for n in (1, 5, 10, 25) if n < have] + ([have] if have <= 25 else [])
+        for i, n in enumerate(amounts[-4:] if 1 in amounts[-4:] else [1] + amounts[-3:]):
+            btns.append({"type": 2, "style": 2 if i else 3, "label": f"Open {n}" if n < have or n == 1 else f"Open all {n}",
+                         "custom_id": f"use:go:{have}:{n}:{name}:{user_id}"})
+    elif have:
+        btns.append({"type": 2, "style": 3, "label": "Use it", "custom_id": f"use:go:{have}:1:{name}:{user_id}"})
+    back = {"type": 2, "style": 2, "label": "◀ All items", "custom_id": f"use:open:{user_id}"}
+    rows = [btns + [back]] if len(btns) < 4 else [btns, [back]]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": body}, *({"type": 1, "components": r} for r in rows)]}]
+
+
+async def _use_now(interaction, user_id: str, name: str, qty: int = 1, say=None) -> None:
+    """Use `name` with the action every item already had. Crates and the Scratch Pad show their own result screen."""
+    kind = _use_info(name)[0]
+    if kind == "crate":
+        if qty > 1:
+            await _open_crates_bulk_and_show(interaction, user_id, name, qty)
+        else:
+            await _open_crate_and_show(interaction, user_id, name)
+    elif kind == "heal":
+        await _use_healing_item_and_show(interaction, user_id, name, say)
+    elif name == "Scratch Pad":
+        await _start_scratch_pad_and_show(interaction, user_id)
+    elif kind == "item":
+        await _use_generic_item_and_show(interaction, user_id, name, say)
+    elif kind == "trophy":
+        async with user_transaction(user_id):
+            res = use_trophy(user_id, name)
+        await (say or (lambda t, c: send_ephemeral_v2(interaction, t, c)))(_trophy_use_note(name, res), 0x2ECC71 if res.get("ok") else 0xE74C3C)
+
+
+_use_busy: dict[str, float] = {}         # user -> until when another click on a Use button is the same click
+
+
+async def use_click(interaction, parts: list, values: list) -> None:
+    """use:open | use:pick_<kind> | use:go:<count you had>:<amount>:<name>"""
+    uid = parts[-1]
+    if parts[1].startswith("pick_") and values and _use_info(values[0])[0]:
+        await smart_update_v2(interaction, build_use_card_components(uid, values[0]))
+        return
+    if parts[1] == "go" and len(parts) == 6:
+        name, kind = parts[4], _use_info(parts[4])[0]
+        if time.time() < _use_busy.get(uid, 0):                               # the second half of a double click: keep the first one's result
+            return
+        if str(_use_owned(uid).get(kind, {}).get(name, 0)) != parts[2]:       # an old message: show it as it is now
+            await smart_update_v2(interaction, build_use_card_components(uid, name))
+            return
+        _use_busy[uid] = time.time() + 1.5
+
+        async def say(text, _color):
+            await smart_update_v2(interaction, build_use_card_components(uid, name, text))
+        await _use_now(interaction, uid, name, max(1, min(25, int(parts[3]))), say)
+        return
+    await smart_update_v2(interaction, build_use_components(uid))
+
+
+@bot.tree.command(name="use", description="Open a crate or use an item you own")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(item="What to use — start typing to pick a crate, trophy or healing item you own",
-                       quantity="How many crates to open at once (crates only, up to 25)")
-async def use_cmd(interaction: discord.Interaction, item: str, quantity: app_commands.Range[int, 1, 25] = 1):
+@app_commands.describe(item="What to use. Leave empty to pick from everything you own",
+                       quantity="How many crates to open at once (up to 25)")
+async def use_cmd(interaction: discord.Interaction, item: str | None = None, quantity: app_commands.Range[int, 1, 25] = 1):
     user_id = await _common_init(interaction)
     if not user_id:
         return
-    crate_name = _canon_crate_name(item)
-    if crate_name:
-        if quantity > 1:
-            await _open_crates_bulk_and_show(interaction, user_id, crate_name, quantity)
-        else:
-            await _open_crate_and_show(interaction, user_id, crate_name)
+    name = _use_resolve(item) if item else None
+    if name and (_use_owned(user_id)[_use_info(name)[0]].get(name) or (name == "Scratch Pad" and data[user_id].get("scratch_pad"))):
+        await _use_now(interaction, user_id, name, quantity)
         return
-    heal_name = _canon_healing_name(item)
-    if heal_name:
-        await _use_healing_item_and_show(interaction, user_id, heal_name)
-        return
-    item_name = _canon_item_name(item)
-    if item_name == "Scratch Pad":
-        await _start_scratch_pad_and_show(interaction, user_id)
-        return
-    if item_name:
-        await _use_generic_item_and_show(interaction, user_id, item_name)
-        return
-    trophy = next((t for t in TROPHY_EFFECTS if t.lower() == item.strip().lower()), None)
-    if trophy:
-        async with user_transaction(user_id):
-            res = use_trophy(user_id, trophy)
-        await send_ephemeral_v2(interaction, _trophy_use_note(trophy, res),
-                                0x2ECC71 if res.get("ok") else 0xE74C3C)
-        return
-    await send_ephemeral_v2(interaction,
-        f"{emoji('cross_mark')} `{item}` isn't something you can use. `/use` opens Hunting Crates, heals with items like a "
-        f"Bandage, or uses a consumable like a Smoke Bomb — buy them in </craft:{COMMAND_ID.get('craft','0')}> or "
-        f"the shop.", 0xE67E22)
+    note = ""
+    if name:
+        note = f"{emoji('cross_mark')} You don't have any **{name}**."
+    elif item:
+        note = f"{emoji('cross_mark')} **{_clip(discord.utils.escape_markdown(item), 60)}** isn't something you can use."
+    await send_v2_followup(interaction, build_use_components(user_id, note))
+    await check_everything(interaction, user_id)
 
 @use_cmd.autocomplete("item")
 async def _use_item_autocomplete(interaction: discord.Interaction, current: str):
     uid = str(interaction.user.id)
-    d = data.get(uid) or {}
+    if uid not in data:
+        return []
     cur = current.lower()
-    out = [app_commands.Choice(name=f"{n} (×{c})", value=n)
-           for n, c in (d.get("crate_inv") or {}).items() if c > 0 and cur in n.lower()]
-    out += [app_commands.Choice(name=f"{n} (×{c}) — heal {HEALING_ITEMS[n]['heal']} HP", value=n)
-            for n, c in (d.get("healing_inv") or {}).items() if c > 0 and cur in n.lower()]
-    out += [app_commands.Choice(name=f"{n} (×{c}) — trophy, {trophy_duration_hours(n)}h"[:100], value=n)
-            for n, c in (d.get("myth_items") or {}).items()
-            if c > 0 and n in TROPHY_EFFECTS and cur in n.lower()]
-    out += [app_commands.Choice(name=f"{n} (×{c})"[:100], value=n)
-            for n, c in (d.get("items") or {}).items() if c > 0 and cur in n.lower()]
-    return out[:25]
+    return [app_commands.Choice(name=_clip(f"{n} ×{c:,}" + (f" · heals {HEALING_ITEMS[n]['heal']} HP" if kind == "heal" else
+                                                          f" · trophy, {trophy_duration_hours(n)} hours" if kind == "trophy" else ""), 100), value=n)
+            for kind, have in _use_owned(uid).items() for n, c in have.items() if cur in n.lower()][:25]
 
 @bot.tree.command(name="rules", description="View the Idle Hunter rules")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
