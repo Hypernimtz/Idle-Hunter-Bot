@@ -376,7 +376,7 @@ def test_the_longest_update_message_fits():
                      {"title": "Short", "message": "Hello\n* one", "moderator": "1", "date": 1, "version": "1"}]
     try:
         assert "word…" in _fits(app.build_update_components("1", "view", 0))
-        assert "Hello\\n* one\\n" in _fits(app.build_update_components("1", "view", 1))         # a normal one is untouched
+        assert "Hello\\n* one" in _fits(app.build_update_components("1", "view", 1))         # a normal one is untouched
         _fits(app.build_update_components("1"))
     finally:
         app.UPDATE[:] = saved

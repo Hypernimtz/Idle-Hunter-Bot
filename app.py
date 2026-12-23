@@ -15926,87 +15926,42 @@ def build_rules_components(user_id: str, page: int = 0) -> list:
 # REMAINING PANELS (idle, daily, prestige, update, lottery, gamble, etc.)
 # ─────────────────────────────────────────────
 
-UPDATE_LINES_PER_PAGE = 15
+def _update_label(title: str) -> str:
+    """A title as plain text for a list choice (custom emoji and markdown don't draw there)."""
+    return re.sub(r"<a?:\w+:\d+>|[*`_]{1,3}", "", str(title)).strip() or "Update"
+
 
 def build_update_components(user_id: str, mode: str = "all", page: int = 0) -> list:
-    global UPDATE
-
+    """/updates: one update at a time, the newest first, with a list to jump to any of the others.
+    ``page`` counts from the newest; mode "view" takes an index into UPDATE instead (buttons on old messages)."""
     if not UPDATE:
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content": f"### {emoji('list')} Updates\n\n-# No updates posted yet."},
+            {"type": 10, "content": f"### {emoji('list')} Updates\nNothing here yet. New updates show up on this screen."},
             {"type": 14, "divider": True, "spacing": 1},
-            _back_row(user_id),
+            {"type": 1, "components": [_next_thing_btn(user_id), _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
         ]}]
-
-    if mode == "view":
-        # Single update view
-        update_id = page  # reuse page param as index
-        update_id = max(0, min(update_id, len(UPDATE) - 1))
-        u = UPDATE[update_id]
-        date_str = f"<t:{int(u.get('date', 0))}:F>" if u.get('date') else "Unknown"
-        foot = (
-            f"-# By: `{get_username(u['moderator'])}`\n"
-            f"-# {date_str}\n"
-            f"-# Version {u.get('version', '?')} · ID: {update_id + 1}"
-        )
-        head = f"### {_clip(u['title'], 240)}\n"
-        content = head + _clip(u["message"], 3950 - len(head) - len(foot)) + "\n\n" + foot      # Discord takes 4,000 in all
-        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content": content},
-            {"type": 14, "divider": True, "spacing": 1},
-            {"type": 1, "components": [
-                {"type": 2, "style": 2, "label": "◀ Back",
-                 "custom_id": f"update:back_to_list:{user_id}"},
-            ]},
-        ]}]
-
-    # List view — paginated
-    # Build all section components first, then paginate by line count
-    sections = []
-    for i, u in enumerate(reversed(UPDATE)):
-        actual_id = len(UPDATE) - i  # so ID still shows correctly (newest = highest ID)
-        date_str = f"<t:{int(u.get('date', 0))}:R>" if u.get('date') else "Unknown"
-        section = {
-            "type": 9,
-            "components": [{"type": 10, "content": (
-                f"**{u['title']}**\n"
-                f"-# By: `{get_username(u['moderator'])}`\n"
-                f"-# {date_str} · v{u.get('version', '?')} · ID: {actual_id}"
-            )}],
-            "accessory": {
-                "type": 2, "style": 1, "label": "View",
-                "custom_id": f"update:view:{len(UPDATE) - 1 - i}:{user_id}",
-            }
-        }
-        sections.append(section)
-
-    # Paginate: each section = 3 lines
-    lines_per_section = 3
-    sections_per_page = max(1, UPDATE_LINES_PER_PAGE // lines_per_section)
-    total_pages = max(1, (len(sections) + sections_per_page - 1) // sections_per_page)
-    page = max(0, min(page, total_pages - 1))
-
-    start = page * sections_per_page
-    end   = start + sections_per_page
-    page_sections = sections[start:end]
-
-    nav_row = {"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀ Prev",
-         "custom_id": f"update:prev:{user_id}", "disabled": page == 0},
-        {"type": 2, "style": 2, "label": f"{page + 1}/{total_pages}",
-         "custom_id": f"update:noop:{user_id}", "disabled": True},
-        {"type": 2, "style": 2, "label": "Next ▶",
-         "custom_id": f"update:next:{user_id}", "disabled": page >= total_pages - 1},
-    ]}
-
+    total = len(UPDATE)
+    pos = max(0, min(total - 1 - page if mode == "view" else page, total - 1))
+    _update_page[user_id] = pos
+    u = UPDATE[total - 1 - pos]
+    date = f" · <t:{int(u['date'])}:D>" if u.get("date") else ""
+    head = f"### {_clip(str(u.get('title') or 'Update'), 240)}\n-# Version {u.get('version', '?')}{date}"
+    part = pos // 25 * 25
+    jump = []
+    for i in range(part, min(part + 25, total)):
+        x = UPDATE[total - 1 - i]
+        jump.append({"label": _clip(_update_label(x.get("title")), 80), "value": str(i), "default": i == pos,
+                     "description": (time.strftime("%b %d, %Y", time.gmtime(int(x["date"]))) if x.get("date") else f"Version {x.get('version', '?')}")})
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": f"### {emoji('list')} Updates"},
+        {"type": 10, "content": head},
+        {"type": 1, "components": [_mbtn("◀ Newer", f"update:prev:{user_id}", disabled=pos == 0),
+                                   _mbtn(f"{pos + 1}/{total}", f"update:noop:{user_id}", disabled=True),
+                                   _mbtn("Older ▶", f"update:next:{user_id}", disabled=pos >= total - 1)]},
+        {"type": 10, "content": _clip(str(u.get("message") or "No details."), 3900 - len(head))},          # Discord takes 4,000 in all
         {"type": 14, "divider": True, "spacing": 1},
-        *page_sections,
-        {"type": 14, "divider": True, "spacing": 1},
-        nav_row,
-        {"type": 14, "divider": True, "spacing": 1},
-        _back_row(user_id),
+        {"type": 1, "components": [{"type": 3, "custom_id": f"update:jump:{user_id}", "placeholder": "Jump to an update",
+                                    "min_values": 1, "max_values": 1, "flows": {}, "options": jump}]},
+        {"type": 1, "components": [_mbtn("Menu", f"nav:menu:{user_id}", "home")]},
     ]}]
 
 
@@ -21076,6 +21031,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if action == "view":
             update_idx = int(parts[2])
             await smart_update_v2(interaction, build_update_components(owner_id, "view", update_idx))
+            return
+
+        elif action == "jump":
+            await smart_update_v2(interaction, build_update_components(owner_id, "all", int(values[0]) if values and str(values[0]).isdigit() else 0))
             return
 
         elif action == "back_to_list":
@@ -28968,14 +28927,14 @@ async def _announce_edit(channel_id: int, message_id: int, body_md: str, color: 
         return False
 
 async def _broadcast_update(u: dict) -> None:
-    """Post a /update log entry to the announcements channel."""
+    """Post an update-log entry to the announcements channel."""
     mod = get_username(str(u.get("moderator", ""))) or "the developers"
     _ensure_update_versions()
     await _announce(
         f"## {emoji('announcement')} {u.get('title', 'Update')}\n"
         f"{u.get('message', '')}\n\n"
         f"-# v{u.get('version', '?')} · <t:{int(u.get('date', time.time()))}:D> · by {mod} · "
-        f"see the full log with `/update view`")
+        f"see the full log with `/updates`")
 
 async def _broadcast_expedition_result(tname: str, success: bool) -> None:
     """Post a public COMMUNITY RESULT card when a tribe's expedition wraps up
@@ -29089,22 +29048,15 @@ class UpdateEditModal(_V2Modal, title="📢 Edit Update"):
             self.admin_id, page, f"{emoji('check_mark')} Saved changes to update **#{self.idx + 1}** (not re-announced)."))
 
 
+# Players read the log with /updates; the staff half is the /update group (control, add, change). Two names, so a public
+# command and a staff group can exist side by side, also when the staff-server sync fails and the group goes global.
 update_group = app_commands.Group(
     name="update",
-    description="Developer update log",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
-)
-
-# /update view is for everyone; when a staff server is configured the admin half lives in its own
-# staff-only group (/updates control|add|change) instead of the public /update.
-updates_staff_group = app_commands.Group(
-    name="updates",
     description="Staff: manage the developer update log",
     allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
     allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
 )
-_update_admin_grp = updates_staff_group if _STAFF is not None else update_group
+_update_admin_grp = update_group
 
 @_update_admin_grp.command(name="control", description="Admin: add / edit / delete updates via a form")
 @app_commands.check(is_admin)
@@ -29114,7 +29066,9 @@ async def update_control_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     await send_v2_followup(interaction, build_update_admin_components(admin_id, 0), ephemeral=True)
 
-@update_group.command(name="view", description="View the latest updates from the developers")
+@bot.tree.command(name="updates", description="See what is new in Idle Hunter")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
 async def update_view_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id:
@@ -29353,9 +29307,7 @@ async def update_change_cmd(
             0x2ECC71
         )
 
-bot.tree.add_command(update_group)
-if _STAFF is not None:
-    _add_staff_command(updates_staff_group)
+_add_staff_command(update_group)
 
 
 # ─────────────────────────────────────────────
