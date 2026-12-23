@@ -609,6 +609,7 @@ EMOJI = {
     "signal_flare":     "🔦",
     "bloodhound_scent": "🐾",
     "scent_lure":       "🧉",
+    "fresh_tracks":     "👣",
     "danger_whistle":   "📯",
     "rare_bait":        "🪱",
     "trail_map":        "🗺️",
@@ -1540,6 +1541,17 @@ ANIMAL_DATA = {
     "Tibetan Brown Bear":   {"value": 75_000, "xp": 22500, "rarity": "legendary","emoji": "🐻"},
 }
 
+# Rare animals sell for far more than common ones, so the cheapest rare of a region beats an average perfect common.
+# Only the money: XP stays. The last three regions have no commons, so their step is smaller. Crates, bet limits, camp
+# and quests read the values below, so they follow by themselves.
+RARE_VALUE_X     = 2.2
+RARE_VALUE_X_TOP = 1.5
+RARE_TOP_BIOMES  = ("rainbow", "abyssal_depths", "celestial_peaks")
+for _b, _roster in BIOME_ANIMALS.items():
+    for _a in _roster:
+        if ANIMAL_DATA[_a]["rarity"] in ("rare", "epic", "legendary"):
+            ANIMAL_DATA[_a]["value"] = round(ANIMAL_DATA[_a]["value"] * (RARE_VALUE_X_TOP if _b in RARE_TOP_BIOMES else RARE_VALUE_X))
+
 # Fallback icon for any animal whose own "emoji" is blank (currently all of them),
 # so inventory / profile / record lines don't render a gap where an icon belongs.
 ANIMAL_EMOJI = EMOJI["animal_fallback"]
@@ -1763,6 +1775,23 @@ TOOLS = {
         "ammo_type": "nuke_only",
     },
 }
+
+# What a tool multiplies the MONEY of every hunted animal by (never XP, never the camp). Each tool earns more than the one
+# before it, best coin ammo bought and paid, with no sell boost and with +500% (tests/test_better_pay.py checks this).
+# The number drops where a tool starts to catch one more animal, so players are shown money per hunt, never this number.
+TOOL_PAY = {
+    "Bare Hands": 1.00, "Slingshot": 1.20, "Hunting Knife": 1.40, "Spear": 1.70,
+    "Shortbow": 1.25, "Longbow": 1.35, "Crossbow": 1.30, "Musket": 1.56,
+    "Hunting Rifle": 1.25, "Shotgun": 1.35, "Sniper Rifle": 1.45, "Tranq Gun": 1.95,
+    "Plasma Caster": 1.42, "Gravity Trap": 1.50, "Soul Snare": 1.58, "Void Bow": 1.65,
+    "Celestial Lance": 1.40, "Mythic Net": 1.50, "Dragon Cannon": 1.60, "Cosmic RPG": 1.50,
+    "Nuke Launcher": 1.00,
+}
+
+
+def tool_pay(tool_name: str) -> float:
+    return TOOL_PAY.get(tool_name, 1.0)
+
 
 BIOME_TOOL_TIER = {
     "village":             1,
@@ -3064,9 +3093,9 @@ MYTHIC_CREATURES = {
 
 # ── Cash-bounty rescale (2026-09-09) ────────────────────────────
 # `value` (the cash paid on a fight win) is retuned so the Celestial Peaks
-# roster pays a 10M base; every other biome keeps its relative shape, scaled by
+# roster pays a 20M base; every other biome keeps its relative shape, scaled by
 # the same factor. `xp` and `drop_value` (the sellable trophy) are untouched.
-MYTH_BOUNTY_PEAKS_BASE = 10_000_000
+MYTH_BOUNTY_PEAKS_BASE = 20_000_000
 _myth_top_value = max(c["value"] for c in MYTHIC_CREATURES.values())   # celestial_peaks
 _myth_bounty_scale = MYTH_BOUNTY_PEAKS_BASE / _myth_top_value
 for _c in MYTHIC_CREATURES.values():
@@ -3494,6 +3523,7 @@ for _vname in VEHICLES:
 # HUNTING CRATES
 # ─────────────────────────────────────────────
 
+import math as _math
 import random as _random
 
 # Crafting / material economy
@@ -3504,7 +3534,7 @@ COINFLIP_PAYOUT        = 2.0
 COINFLIP_WIN_CHANCE    = 0.475            # 47.5% x 2 = 95% return
 RPS_PAYOUT             = 2.0              # ties refund the stake
 RPS_ODDS               = (31, 33, 36)     # win / tie / lose weights -> 0.31*2 + 0.33*1 = 95% return
-GAMBLE_BET_PER_SCALE   = 400    # max bet = this many 'x' (crate_value_scale) ...
+GAMBLE_BET_PER_SCALE   = 250    # max bet = this many 'x' (crate_value_scale) ...
 GAMBLE_BET_FLOOR       = 5_000  # ... never below this ...
 GAMBLE_BET_WEALTH_PCT  = 0.02   # ... but at least this share of the player's balance (so the rich can still play)
 GAMBLE_MAX_WIN_MULT    = 12     # net profit on a single wager is capped at this x the max bet
@@ -3618,8 +3648,8 @@ CRATE_RARITY = {k: v["rarity"] for k, v in CRATE_TIERS.items()}
 
 CRATE_REWARDS = {
     "Common Crate": [
-        (36, "money",      {"min_x": 5,    "max_x": 20}),
-        (27, "money",      {"min_x": 10,   "max_x": 40}),
+        (36, "money",      {"min_x": 6,   "max_x": 25}),
+        (27, "money",      {"min_x": 12,   "max_x": 50}),
         (5,  "gems",       {"min": 3,            "max": 8}),
         (9,  "temp_boost", {"stat": "luck",  "amount": 10, "minutes": 15}),
         (9,  "temp_boost", {"stat": "sell",  "amount": 10, "minutes": 15}),
@@ -3634,8 +3664,8 @@ CRATE_REWARDS = {
         (4,  "item",       {"name": "Ammo Pouch",   "qty": 1, "bag": "items"}),
     ],
     "Uncommon Crate": [
-        (34, "money",      {"min_x": 10,   "max_x": 40}),
-        (23, "money",      {"min_x": 20,   "max_x": 80}),
+        (34, "money",      {"min_x": 12,   "max_x": 50}),
+        (23, "money",      {"min_x": 25,   "max_x": 100}),
         (6,  "gems",       {"min": 5,            "max": 12}),
         (11, "temp_boost", {"stat": "luck",  "amount": 15, "minutes": 30}),
         (11, "temp_boost", {"stat": "sell",  "amount": 15, "minutes": 30}),
@@ -3649,7 +3679,7 @@ CRATE_REWARDS = {
         (5,  "item",       {"name": "Scent Lure",   "qty": 1, "bag": "items"}),
     ],
     "Rare Crate": [
-        (23, "money",      {"min_x": 40,   "max_x": 160}),
+        (23, "money",      {"min_x": 50,   "max_x": 200}),
         (8,  "gems",       {"min": 8,            "max": 18}),
         (12, "temp_boost", {"stat": "luck",  "amount": 20, "minutes": 45}),
         (12, "temp_boost", {"stat": "sell",  "amount": 20, "minutes": 45}),
@@ -3668,7 +3698,7 @@ CRATE_REWARDS = {
         (3,  "item",       {"name": "Weather Vane",   "qty": 1, "bag": "items"}),
     ],
     "Epic Crate": [
-        (31, "money",      {"min_x": 60,   "max_x": 240}),
+        (31, "money",      {"min_x": 75,   "max_x": 300}),
         (10, "gems",       {"min": 12,           "max": 30}),
         (13, "temp_boost", {"stat": "luck",  "amount": 40, "minutes": 90}),
         (13, "temp_boost", {"stat": "sell",  "amount": 40, "minutes": 90}),
@@ -3686,7 +3716,7 @@ CRATE_REWARDS = {
         (3,  "item",       {"name": "Haul Wagon",    "qty": 1, "bag": "items"}),
     ],
     "Legendary Crate": [
-        (34, "money",      {"min_x": 150,  "max_x": 600}),
+        (34, "money",      {"min_x": 190,   "max_x": 750}),
         (12, "gems",       {"min": 20,           "max": 45}),
         (8,  "temp_boost", {"stat": "luck",  "amount": 60, "minutes": 120}),
         (8,  "temp_boost", {"stat": "sell",  "amount": 60, "minutes": 120}),
@@ -3706,7 +3736,7 @@ CRATE_REWARDS = {
         (3,  "item",       {"name": "Trail Map",        "qty": 1, "bag": "items"}),
     ],
     "Mythic Crate": [
-        (25, "money",      {"min_x": 400,  "max_x": 1_600}),
+        (25, "money",      {"min_x": 500,  "max_x": 2_000}),
         (15, "gems",       {"min": 40,           "max": 90}),
         (9,  "temp_boost", {"stat": "luck",  "amount": 100, "minutes": 180}),
         (9,  "temp_boost", {"stat": "sell",  "amount": 100, "minutes": 180}),
@@ -3728,6 +3758,34 @@ CRATE_REWARDS = {
 }
 
 
+# The very first crate of a new player is always the same, so it leads straight to a new species. An Epic or better crate
+# keeps its own prize and gives the items on top.
+FIRST_CRATE_MONEY_X = 30
+FIRST_CRATE_ITEMS   = [("Fresh Tracks", 1), ("Bandage", 2)]
+FIRST_CRATE_OWN_PRIZE = ("Epic Crate", "Legendary Crate", "Mythic Crate")
+
+# Every later crate gives its one prize as before. Some are PACKED: items on top (never gems, titles or permanent boosts, never
+# an item that is sold for gems). (chance, pool); a pool is {item: weight}.
+CRATE_PACK_ITEMS = 2
+_PACK_A = {"Scent Lure": 3, "Bandage": 3, "Smoke Bomb": 2, "Camp Rations": 2, "Ammo Pouch": 2, "Fresh Tracks": 1}
+_PACK_B = {"Rare Bait": 3, "First Aid Kit": 3, "Weather Vane": 2, "Iron Plating": 2, "Hunter's Stim": 2, "Fresh Tracks": 2}
+_PACK_C = {"Bloodhound Scent": 3, "Lucky Hammer": 2, "Field Medkit": 2, "Fresh Tracks": 3}
+CRATE_PACKED = {
+    "Common Crate": (0.06, _PACK_A), "Uncommon Crate": (0.08, _PACK_A), "Rare Crate": (0.10, _PACK_B),
+    "Epic Crate": (0.12, _PACK_B), "Legendary Crate": (0.25, _PACK_C), "Mythic Crate": (1.0, _PACK_C),
+}
+
+
+def crate_odds(crate_name: str) -> dict:
+    """{kind: chance} of a crate's main prize."""
+    pool = CRATE_REWARDS[crate_name]
+    total = sum(w for w, *_ in pool)
+    out: dict = {}
+    for w, kind, _d in pool:
+        out[kind] = out.get(kind, 0) + w / total
+    return out
+
+
 def crate_value_scale(level: int) -> int:
     """◈ value of one 'x' in a crate money roll: the average animal value of the
     best biome the player's level has unlocked (village ~174 … celestial ~30,750),
@@ -3744,9 +3802,9 @@ def crate_value_scale(level: int) -> int:
 # Hunting in person pays more than the same animal brought in by the idle camp, and every
 # level gained pays a cash bonus sized to the biome that level has unlocked. Neither touches
 # crate_value_scale, so crates, quests and bet caps keep their old size.
-ACTIVE_HUNT_SELL_MULT = 1.5
+ACTIVE_HUNT_SELL_MULT = 1.65
 ACTIVE_HUNT_XP_MULT   = 1.5
-LEVEL_UP_CASH_X       = 8      # catches' worth of ◈ per level gained
+LEVEL_UP_CASH_X       = 10     # catches' worth of ◈ per level gained
 
 
 # The camp lodge: something endless to spend ◈ on. Purely for show (camp screen + profile); it survives a prestige.
@@ -3770,6 +3828,21 @@ def lodge_name(level: int) -> str:
 def level_up_cash(level_before: int, level_after: int) -> int:
     """◈ paid for going from ``level_before`` to ``level_after``."""
     return sum(LEVEL_UP_CASH_X * crate_value_scale(lvl) for lvl in range(level_before + 1, level_after + 1))
+
+
+def crate_average_gems(crate_name: str) -> float:
+    pool = CRATE_REWARDS.get(crate_name, [])
+    return sum(w * (d["min"] + d["max"]) / 2 for w, kind, d in pool if kind == "gems") / max(1, sum(w for w, *_ in pool))
+
+
+def daily_card_gems(level: int, mult: float) -> dict:
+    """{stamp: gems} of one trail card for a daily multiplier of `mult`. Until 2026-12 every second /daily paid gems. A full
+    card pays the same as those seven claims did (0 to 10% more), and the gems inside its crates count toward that."""
+    tier = get_daily_tier(level)
+    old  = len(DAILY_CARD) * (tier["gems_min"] + tier["gems_max"]) / 4 * mult
+    left = max(0, _math.ceil(old * 1.03 - sum(crate_average_gems(c) for stamp in DAILY_CARD for c in stamp)))
+    a, b = DAILY_CARD_GEM_STAMPS
+    return {a: left // 2, b: left - left // 2}
 
 
 def crate_average_money(crate_name: str, level: int) -> int:
@@ -4234,19 +4307,49 @@ STARTER_PACKS = {
 # Each entry is a dict so bot.py can access tier["money_min"] etc.
 # get_daily_tier(level) returns the correct tier dict.
 
-DAILY_TIERS: list[dict] = [
-    {"min_level":    1, "money_min":         500, "money_max":         2_000, "gems_min":   3, "gems_max":    8},
-    {"min_level":   50, "money_min":       2_000, "money_max":        10_000, "gems_min":   5, "gems_max":   12},
-    {"min_level":  100, "money_min":      10_000, "money_max":        50_000, "gems_min":   8, "gems_max":   18},
-    {"min_level":  250, "money_min":      50_000, "money_max":       200_000, "gems_min":  12, "gems_max":   25},
-    {"min_level":  500, "money_min":     200_000, "money_max":     1_000_000, "gems_min":  18, "gems_max":   40},
-    {"min_level": 1000, "money_min":   1_000_000, "money_max":    10_000_000, "gems_min":  30, "gems_max":   65},
-    {"min_level": 1200, "money_min":   3_000_000, "money_max":    20_000_000, "gems_min":  40, "gems_max":   80},
+DAILY_TIERS: list[dict] = [          # gems: what one /daily is worth on average is (gems_min + gems_max) / 4, see daily_card_gems
+    {"min_level":    1, "gems_min":   3, "gems_max":    8},
+    {"min_level":   50, "gems_min":   5, "gems_max":   12},
+    {"min_level":  100, "gems_min":   8, "gems_max":   18},
+    {"min_level":  250, "gems_min":  12, "gems_max":   25},
+    {"min_level":  500, "gems_min":  18, "gems_max":   40},
+    {"min_level": 1000, "gems_min":  30, "gems_max":   65},
+    {"min_level": 1200, "gems_min":  40, "gems_max":   80},
 ]
+
+# /daily pays the money of this many of the player's own hunts. 50 at least, because real hunts with the best coin ammo pay up
+# to 1.43x the estimate it is sized with: 50 of these are more than 30 real ones at every level.
+DAILY_HUNTS          = (50, 70)
+DAILY_HUNTS_MISSED   = 10      # more for each day you did not claim ("your traps had more time") ...
+DAILY_HUNTS_MISSED_MAX = 30    # ... but never as much as claiming would have paid
+
+# The trail card: one stamp for each claim (never "in a row"), after the last stamp it starts again. Crates per stamp:
+DAILY_CARD = [("Rare Crate",), ("Rare Crate", "Uncommon Crate"), ("Epic Crate",), ("Rare Crate", "Rare Crate"),
+              ("Epic Crate",), ("Epic Crate", "Rare Crate"), ("Legendary Crate", "Epic Crate")]
+DAILY_CARD_GEM_STAMPS = (3, 7)
+
+# The gift: three of these are shown, the player takes one. need: "camp" / "ammo" / "species" (one of the region is missing).
+# (name, bag, how many, need, what it does)
+DAILY_GIFTS = [
+    ("Fresh Tracks",  "items", 1,   "species", "your next hunt finds an animal you do not have yet"),
+    ("Scent Lure",    "items", 2,   "",        "more luck for 15 minutes each"),
+    ("Rare Bait",     "items", 1,   "",        "more luck for 20 minutes"),
+    ("Weather Vane",  "items", 1,   "",        "more XP for 30 minutes"),
+    ("Bandage",       "heal",  3,   "",        "each one heals 25 HP"),
+    ("First Aid Kit", "heal",  1,   "",        "heals 60 HP"),
+    ("Smoke Bomb",    "items", 2,   "",        "run away from a fight and lose no HP"),
+    ("Camp Rations",  "items", 1,   "camp",    "your next 15 camp animals bring 25% more"),
+    ("Basic Ammo",    "ammo",  100, "ammo",    "for the tool you use now"),
+]
+DAILY_GIFTS_RARE = [                                        # sold for gems, so they only turn up now and then
+    ("Trail Map",  "items", 1, "",     "ends a trip at once"),
+    ("Haul Wagon", "items", 1, "camp", "gives your camp 3 hours of work at once"),
+]
+DAILY_GIFT_RARE_CHANCE = 1 / 14
 
 # Daily streak payout bonus: +1% per streak day up to DAILY_STREAK_FULL_DAYS, then only
 # +0.25% per extra day, never more than +DAILY_STREAK_MAX_BONUS (a 365-day streak is +1.66x, not +3.65x).
-# The streak itself keeps counting forever — only the payout bonus tapers.
+# The "streak" is the number of days claimed: it never falls, a missed day costs nothing. Only the payout bonus tapers.
 DAILY_STREAK_FULL_DAYS   = 100
 DAILY_STREAK_SLOW_PER_DAY = 0.0025
 DAILY_STREAK_MAX_BONUS   = 1.75
@@ -4373,7 +4476,7 @@ TIPS = [
     ("Use /leaderboard to see the best hunters.", ""),
     ("Better tools can catch more than one animal in a hunt.", ""),
     ("Open /profile and press Hunt log to see your last hunts.", ""),
-    ("Use /daily every day. The more days in a row, the more you get.", ""),
+    ("Use /daily every day. It pays money, a crate and a gift you pick. Missed a day? You lose nothing.", ""),
     ("Better ammo gives more Luck, money and XP. Change it in /equip.", "ammo"),
     ("Every hunt uses ammo. Buy enough before you hunt a lot.", "ammo"),
     ("Ammo for gems gives the biggest boosts.", "ammo"),
@@ -4964,7 +5067,7 @@ QUEST_TEMPLATES = [
         "icon":        emoji('money_bag'),
         "stat":        "money_earned_quest",
         "base_count":  100_000,   # fallback only; the real target is money_catches x crate_value_scale
-        "money_catches": 60,
+        "money_catches": 90,
         "base_xp":     600,
         "base_money":  8_000,
         # No max_count: a currency threshold scales with the player's actual
@@ -5041,9 +5144,7 @@ QUEST_TEMPLATES = [
 # WEEKLY QUESTS  ·  same engine as dailies (generate_quest), bigger targets,
 # a 7-day window, and rewards that lean harder into gems/crates so the
 # weekly panel feels like the "big" payout, not just a scaled-up daily.
-# `maintain_streak` lives here, not in the daily pool — a streak inherently
-# takes multiple real days to build, which never made sense as a quest that
-# resets every 24h.
+# `maintain_streak` (claim /daily 5 times) lives here, not in the daily pool: it takes several days.
 # ─────────────────────────────────────────────
 QUESTS_PER_WEEK = 2
 WEEKLY_QUESTS_MAX = 6   # 3 weeks' worth before rolls stop piling up unclaimed
@@ -5069,14 +5170,14 @@ DAILY_QUEST_WEEKLY_GEMS   = 50
 WEEKLY_QUEST_TEMPLATES = [
     {
         "id":          "maintain_streak",
-        "description": "Claim your daily reward **{count}** days in a row.",
+        "description": "Claim your daily reward **{count}** times.",
         "icon":        emoji('fire'),
-        "stat":        "daily_streak_reached",
+        "stat":        "dailies_claimed_quest",
         "base_count":  5,
         "base_xp":     3000,
         "base_money":  30_000,
         "bonus_gems":  4, "bonus_chance": 0.6,
-        "max_count":   7,    # a full week — matches the quest's own window
+        "max_count":   5,    # two days of the week may be missed
     },
     {
         "id":          "weekly_hunts",
@@ -5095,7 +5196,7 @@ WEEKLY_QUEST_TEMPLATES = [
         "icon":        emoji('money_bag'),
         "stat":        "money_earned_quest",
         "base_count":  1_000_000,
-        "money_catches": 400,
+        "money_catches": 600,
         "base_xp":     3500,
         "base_money":  35_000,
         "bonus_gems":  5, "bonus_chance": 0.5,
@@ -5137,6 +5238,14 @@ def daily_quest_money(template_id: str, income_per_min: float) -> int:
         return 0
     lo, hi = QUEST_WEIGHT_RANGE
     return _round_nice(income_per_min * QUEST_DAY_INCOME_MIN / QUESTS_PER_DAY * max(lo, min(hi, base / _QUEST_BASE_MONEY_AVG)))
+
+
+# Each weekly quest pays this many minutes of the player's own Quick Hunt income, fixed when the quest is made.
+WEEKLY_QUEST_INCOME_MIN = 10
+
+
+def weekly_quest_money(income_per_min: float) -> int:
+    return _round_nice(income_per_min * WEEKLY_QUEST_INCOME_MIN)
 
 
 # A rare+ crate tier is only quested if at least this % of drops at the player's best biome are it
@@ -5835,6 +5944,10 @@ ITEMS = {
         "emoji": "🐾", "tradable": True,
         "description": "A potent trail scent — a bigger, longer Luck boost than a Signal Flare.",
     },
+    "Fresh Tracks": {
+        "emoji": "👣", "tradable": False,
+        "description": "Your next hunt finds an animal you do not have yet in this region, as a Perfect Catch.",
+    },
     "Scent Lure": {
         "emoji": "🧉", "tradable": True,
         "description": "Draws animals in — a small temporary Luck boost.",
@@ -5954,7 +6067,6 @@ VOTE_COOLDOWN_HOURS  = 12   # per site; matches the sites' own per-vote cooldown
 VOTE_REWARD_CRATE    = "Epic Crate"        # the first claim of each UTC day ...
 VOTE_REWARD_CRATE_REPEAT = "Rare Crate"    # ... later claims that same day give this (two votes/day is allowed)
 VOTE_CLAIM_WINDOW_HOURS = 24               # a vote older than this never counts, even for a first claim
-VOTE_REWARD_MONEY_X  = 10   # multiples of crate_value_scale(level)
 VOTE_REWARD_GEMS     = 5    # small on purpose — see the gem-faucet budget (100 gems ≈ $1)
 VOTE_GEM_CLAIMS_PER_DAY = 2  # with two sites a player can claim 4x a day; only the first 2 pay gems
 # ── "Start a drop" for server owners: their own game money, never the bot's ───────────
@@ -5962,14 +6074,26 @@ OWN_DROP_MIN_TOTAL = 1_000      # the most is what the /gift rules let this play
 OWN_DROP_MIN_SHARE = 100
 OWN_DROP_PEOPLE    = (2, 20)
 OWN_DROP_SECS      = 3600       # nobody pressed in this time: the rest goes back
-# What one claim pays, per site: the only place to change vote rewards. "crate" is for the first claim of a UTC day
-# (both sites count together), "crate_repeat" for later claims that day.
+# What voting pays: the only place to change it. "hunts" = the money of that many of the player's own hunts (one_hunt_money in
+# app.py, raised by daily_streak_bonus). "crate" is for the first claim of a UTC day (both sites count together),
+# "crate_repeat" for later ones. "both" comes on top, once per every_hours, when a claim finds the other site's wait still
+# running (so both sites were used).
 VOTE_REWARDS = {
-    "dbl":   {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "money_x": VOTE_REWARD_MONEY_X,
+    "dbl":   {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "hunts": 20,
               "gems": VOTE_REWARD_GEMS, "items": {"Scratch Pad": 1}},
-    "topgg": {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "money_x": VOTE_REWARD_MONEY_X,
+    "topgg": {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "hunts": 20,
               "gems": VOTE_REWARD_GEMS, "items": {"Scratch Pad": 1}},
+    "both":  {"crate": "Rare Crate", "hunts": 10, "every_hours": VOTE_COOLDOWN_HOURS},
 }
+
+
+def vote_reward(site: str, claims_today: int = 0) -> dict:
+    """{"hunts", "crates", "gems", "items"} of one claim. site: "dbl", "topgg", or "both" for the extra."""
+    r = VOTE_REWARDS[site]
+    crate = r["crate"] if claims_today <= 0 or site == "both" else r["crate_repeat"]
+    return {"hunts": r["hunts"], "crates": {crate: 1},
+            "gems": r.get("gems", 0) if claims_today < VOTE_GEM_CLAIMS_PER_DAY else 0, "items": dict(r.get("items", {}))}
+
 
 # Gold-shop items price_x (see healing_item_price()/item_shop_price() in app.py)
 ITEM_GOLD_SHOP = {
@@ -6007,7 +6131,7 @@ ITEM_EMOJI_KEYS = {
     "Smoke Bomb": "smoke_bomb", "Ammo Pouch": "ammo_pouch", "Camp Rations": "camp_rations",
     "Gift Box": "gift_box", "Iron Plating": "iron_plating", "Hunter's Stim": "hunters_stim",
     "Signal Flare": "signal_flare", "Bloodhound Scent": "bloodhound_scent",
-    "Scent Lure": "scent_lure", "Danger Whistle": "danger_whistle", "Rare Bait": "rare_bait",
+    "Scent Lure": "scent_lure", "Fresh Tracks": "fresh_tracks", "Danger Whistle": "danger_whistle", "Rare Bait": "rare_bait",
     "Trail Map": "trail_map", "Weather Vane": "weather_vane", "Forge Coal": "forge_coal",
     "Lucky Hammer": "lucky_hammer", "War Horn": "war_horn", "Haul Wagon": "haul_wagon",
     "Scratch Pad": "scratch_pad",

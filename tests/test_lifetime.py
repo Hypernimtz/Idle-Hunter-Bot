@@ -135,15 +135,18 @@ def _day(ago):
     return (app.datetime.now(app.timezone.utc) - app.timedelta(days=ago)).strftime("%Y-%m-%d")
 
 
-def test_daily_streak_board_ranks_the_streak_still_held():
+def test_daily_streak_board_hides_who_stopped_claiming():
     _fresh()
     app._outages.clear()
     app._LB_CACHE.clear()
     tr._mk_user("20", daily_streak=12, last_daily_date=_day(0))
     tr._mk_user("21", daily_streak=30, last_daily_date=_day(1))     # yesterday: still intact
-    tr._mk_user("22", daily_streak=50, last_daily_date=_day(90))    # long gone: worn away
+    tr._mk_user("22", daily_streak=50, last_daily_date=_day(90))    # long gone: off the board, the number is kept
     tr._mk_user("23", daily_streak=0, last_daily_date="")
+    tr._mk_user("24", daily_streak=9, last_daily_date=_day(7))      # still on it ...
+    tr._mk_user("25", daily_streak=9, last_daily_date=_day(8))      # ... and a day later not
     fn = app.HUNTER_LB_STATS["Daily Streak"]
+    assert [fn(u) for u in ("24", "25")] == [9, 0] and app.data["22"]["daily_streak"] == 50
     assert [fn(u) for u in ("20", "21", "22", "23")] == [12, 30, 0, 0]
     blob = json.dumps(app.build_leaderboard_v2_components("20", None, "hunter", "global", "Daily Streak", 0, "weekly"),
                       ensure_ascii=False)

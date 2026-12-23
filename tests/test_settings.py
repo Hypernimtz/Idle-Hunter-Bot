@@ -156,8 +156,9 @@ def test_daily_panel_reminds_you_to_vote():
     assert "nav:vote" not in blob
     vote = json.dumps(app.build_vote_components("9"), ensure_ascii=False)
     assert "Next vote" in vote and '"custom_id": "vote:claim:9", "emoji"' in vote and vote.count('"disabled": true') == 1
-    claimed = app.build_daily_components("9", claimed=True, reward_type="money", reward_amt=5, streak=2)
-    assert "Daily reward claimed" in json.dumps(claimed, ensure_ascii=False)
+    assert app.claim_daily("9")
+    claimed = app.build_daily_components("9", claimed=True)
+    assert "Your traps caught" in json.dumps(claimed, ensure_ascii=False)
 
 
 def test_intro_is_tiny_and_the_tour_lives_in_tutorial():

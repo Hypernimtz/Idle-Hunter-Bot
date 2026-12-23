@@ -198,8 +198,8 @@ def _beginner_screens():
     out.update(equip=app.build_equip_components(U), camp=app.build_idle_components(U), camp_how=app.build_camp_how_components(U),
                daily=app.build_daily_components(U), quests=app.build_quests_components(U), track=app.build_hunters_path_components(U),
                menu=app.build_menu_components(U, "Lea"))
-    d["last_daily_date"] = app.today_utc()
-    out["claimed"] = app.build_daily_components(U, True, "money", 500, 1)
+    app.claim_daily(U)
+    out["claimed"] = app.build_daily_components(U, True)
     for i in range(len(app.TUTORIAL_GUIDE)):
         out[f"topic {i}"] = app.build_tutorial_guide_components(U, i)
     for i in range(4):

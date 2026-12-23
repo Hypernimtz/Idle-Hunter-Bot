@@ -103,19 +103,19 @@ def test_vote_panel_shows_each_site_in_its_own_block():
         comps = app.build_vote_components(A)
         t = _blob(comps)
         assert "**discordbotlist.com**" in t and "**top.gg**" in t and f"vote:claimall:{A}" in t and app.VOTE_URL in t
-        assert t.count("**You get:**") == 2 and t.count("Epic Crate") == 1 and t.count("Rare Crate") == 1
+        assert t.count("**You get:**") == 2 and t.count("Epic Crate") == 1 and t.count("Rare Crate") == 2 and "**Vote on both**" in t
         assert _count(comps) <= 40
         app.TOPGG_TOKEN = ""                                        # can't be checked: left out, nobody votes for nothing
         t = _blob(app.build_vote_components(A))
-        assert "top.gg" not in t and "claimall" not in t
+        assert "top.gg" not in t and "claimall" not in t and "Vote on both" not in t
 
 
 def test_claim_all_pays_both_sites_once_even_when_pressed_twice():
     d = _user(A, money=0, gems=0, level=50)
     with _Votes(), tr.Harness():
-        each = [app.vote_pay(A, "dbl"), app.vote_pay(A, "topgg", 1)]
+        each = [app.vote_pay(A, "dbl"), app.vote_pay(A, "topgg", 1), app.vote_both_extra(A)]
         run(tr._double_click(A, f"vote:claimall:{A}"))
-        want = (sum(p["money"] for p in each), sum(p["gems"] for p in each), {"Epic Crate": 1, "Rare Crate": 1}, 2)
+        want = (sum(p["money"] for p in each), sum(p["gems"] for p in each), {"Epic Crate": 1, "Rare Crate": 2}, 2)
         assert _loot(d) == want, (_loot(d), want)
         run(tr._click(A, f"vote:claimall:{A}"))                     # and later: nothing more
         assert _loot(d) == want
@@ -128,7 +128,7 @@ def test_both_sites_claimed_at_the_same_moment_pay_one_first_crate():
         await asyncio.gather(*(tr._click(A, f"vote:{a}:{A}") for a in ("claim", "claimtg", "claimall", "claim")))
     with _Votes(), tr.Harness():
         run(both())
-    assert d["crate_inv"] == {"Epic Crate": 1, "Rare Crate": 1} and d["items"]["Scratch Pad"] == 2 and d["vote_day"]["n"] == 2
+    assert d["crate_inv"] == {"Epic Crate": 1, "Rare Crate": 2} and d["items"]["Scratch Pad"] == 2 and d["vote_day"]["n"] == 2
 
 
 def test_a_claim_and_its_cooldown_are_saved_together():
@@ -139,7 +139,7 @@ def test_a_claim_and_its_cooldown_are_saved_together():
         money = app.data[A]["money"]
         _reload(A)
         run(tr._click(A, f"vote:claimall:{A}"))                     # after a restart: still claimed, nothing more
-        assert app.data[A]["money"] == money > 0 and app.data[A]["crate_inv"] == {"Epic Crate": 1, "Rare Crate": 1}
+        assert app.data[A]["money"] == money > 0 and app.data[A]["crate_inv"] == {"Epic Crate": 1, "Rare Crate": 2}
         real = backend._save_users_fn
 
         async def broken(only=()):
@@ -157,6 +157,23 @@ def test_a_claim_and_its_cooldown_are_saved_together():
         assert app.data[B]["money"] > 0
 
 
+def test_the_extra_for_both_sites_comes_once_per_round():
+    d = _user(A, money=0, gems=0, level=50)
+    real = time.time
+    start = real()
+    try:
+        with _Votes():
+            got = []
+            for hours, site in ((0, "dbl"), (1, "topgg"), (12.1, "dbl"), (13.2, "topgg"), (40, "dbl"), (60, "topgg")):
+                time.time = lambda h=hours: start + h * 3600
+                pay = app._vote_grant(A, site)
+                got.append(bool(pay and pay.get("both")))
+            assert got == [False, True, False, True, False, False], got
+            assert app._vote_grant(A, "topgg") is None
+    finally:
+        time.time = real
+
+
 def test_claim_all_with_one_vote_missing_pays_the_other_and_says_why():
     d = _user(A, money=0, gems=0)
     with _Votes(topgg=False):
@@ -169,7 +186,7 @@ def test_vote_amounts_come_from_the_table_per_site():
     _user(A, level=1)
     old = gd.VOTE_REWARDS["topgg"]
     try:
-        app.VOTE_REWARDS["topgg"] = {"crate": "Legendary Crate", "crate_repeat": "Epic Crate", "money_x": 99, "gems": 1, "items": {}}
+        app.VOTE_REWARDS["topgg"] = {"crate": "Legendary Crate", "crate_repeat": "Epic Crate", "hunts": 99, "gems": 1, "items": {}}
         p = app.vote_pay(A, "topgg")
         assert p["crates"] == {"Legendary Crate": 1} and p["gems"] == 1 and not p["items"] and p["money"] > app.vote_pay(A, "dbl")["money"]
     finally:

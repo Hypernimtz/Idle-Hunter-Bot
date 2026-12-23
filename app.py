@@ -53,7 +53,7 @@ from game_data import (
     MARKET_TAX, MARKET_MAX_LISTINGS, MARKET_LISTING_HOURS, MARKET_PRICE_CAP_X, crate_average_money,
     MARKET_MIN_LEVEL, MARKET_MIN_AGE_DAYS,
     # Tools
-    TOOLS, get_tool_tier, can_hunt_biome, get_all_tools_sorted,
+    TOOLS, TOOL_PAY, tool_pay, get_tool_tier, can_hunt_biome, get_all_tools_sorted,
     tool_needs_ammo, get_tool_ammo_type, get_ammo_for_tool, ammo_compatible_with_tool, tool_emoji,
     # Ammo
     AMMO, AMMO_TYPE_TOOLS, AMMO_TYPE_LABELS, AMMO_MAX_STACK, ammo_emoji,
@@ -62,7 +62,7 @@ from game_data import (
     # Shop
     SHOP_BOOST_ITEMS, shop_boost_price,
     # Daily
-    DAILY_TIERS, get_daily_tier,
+    DAILY_HUNTS, DAILY_HUNTS_MISSED, DAILY_HUNTS_MISSED_MAX, DAILY_CARD, DAILY_GIFTS, DAILY_GIFTS_RARE, DAILY_GIFT_RARE_CHANCE, daily_card_gems,
     # Onboarding (Idle Hunter V2)
     STARTER_PACKS,
     # Colors
@@ -89,6 +89,7 @@ from game_data import (
     # Rules
     RULES,
     # Hunting Crates + crafting economy
+    FIRST_CRATE_MONEY_X, FIRST_CRATE_ITEMS, FIRST_CRATE_OWN_PRIZE, CRATE_PACKED, CRATE_PACK_ITEMS, crate_odds,
     CRATE_TIERS, CRATE_REWARDS, open_crate, crate_value_scale, roll_catch_drops,
     ACTIVE_HUNT_SELL_MULT, ACTIVE_HUNT_XP_MULT, level_up_cash,
     hunt_crate_chance, pick_biome_animal,
@@ -129,7 +130,7 @@ from game_data import (
     QUEST_TEMPLATES, QUEST_TIERS, QUESTS_PER_DAY, QUESTS_MAX,
     WEEKLY_QUEST_TEMPLATES, QUESTS_PER_WEEK, WEEKLY_QUESTS_MAX, DAILY_QUEST_MILESTONES,
     DAILY_QUEST_WEEKLY_TARGET, DAILY_QUEST_WEEKLY_GEMS,
-    LODGE_MIN_LEVEL, LODGE_STAGES, lodge_price, lodge_name, TOOL_MONEY_PRICE, TOOL_MONEY_PRESTIGE, generate_quest, daily_quest_money, biome_catch_value, roll_daily_quests, roll_weekly_quests, get_quest_tier,
+    LODGE_MIN_LEVEL, LODGE_STAGES, lodge_price, lodge_name, TOOL_MONEY_PRICE, TOOL_MONEY_PRESTIGE, generate_quest, daily_quest_money, weekly_quest_money, biome_catch_value, roll_daily_quests, roll_weekly_quests, get_quest_tier,
     # Tribe progression
     TRIBE_XP_HUNT, TRIBE_XP_HUNT_CAP_DAY, TRIBE_XP_HUNT_SLOW_EVERY, TRIBE_XP_HUNT_SLOW_CAP_DAY, TRIBE_XP_DAILY, TRIBE_XP_TASK,
     TRIBE_XP_TASK_CAP_DAY, TRIBE_XP_CONTRACT, TRIBE_LEVEL_CAP, tribe_xp_to_next,
@@ -295,14 +296,15 @@ IDLE_STACK_MULTIPLIER = 2
 # retired the old rosters but kept their ANIMAL_DATA rows for back-compat).
 _CATCHABLE_ANIMALS = {a for lst in BIOME_ANIMALS.values() for a in lst}
 
+PAY_VERSION           = 2      # raised when animals start to sell for more: the first catch of a species after that sets its record quietly
 HUNT_COOLDOWN         = 3
 MYTH_ENCOUNTER_BASE   = 0.005   # base per-hunt chance to meet a cryptid (before luck / event)
 MYTH_ENCOUNTER_LUCK   = 0.02    # extra chance approached asymptotically with luck
 MYTH_ENCOUNTER_MAX    = 0.05    # hard cap after luck + event multiplier
 MYTH_KILL_BASE        = 25      # base KILL success % (before tool tier / luck / difficulty)
 MYTH_RUN_BASE         = 50      # base clean-getaway % on flee
-MYTH_DEATH_LOSS_CASH  = 0.02    # losing the fight costs min(2% of cash, 3% of the bounty)
-MYTH_DEATH_LOSS_VALUE = 0.03
+MYTH_DEATH_LOSS_CASH  = 0.02    # losing the fight costs min(2% of cash, 1.5% of the bounty)
+MYTH_DEATH_LOSS_VALUE = 0.015
 
 # ── Mythic boss fight (turn-based) ──────────────────────────
 # The creature shows its next move and the right answer changes every round (FIGHT_TELLS /
@@ -394,6 +396,8 @@ FEATURE_BIG_BET_CHECK    = _flag("FEATURE_BIG_BET_CHECK")     # a bet of half yo
 FEATURE_JOIN_IN          = _flag("FEATURE_JOIN_IN")           # newcomers: tutorial from anyone's panel, then hunts others can see
 FEATURE_RETURN_CARD      = _flag("FEATURE_RETURN_CARD")       # back after a day: one line of what waits, once
 FEATURE_REGION_FOUND     = _flag("FEATURE_REGION_FOUND")      # all animals of a region found: say so once, and where to go next
+FEATURE_DAILY_GIFT       = _flag("FEATURE_DAILY_GIFT")        # /daily: pick one of three gifts
+FEATURE_PACKED_CRATES    = _flag("FEATURE_PACKED_CRATES")     # the fixed first crate, and items on top in some later ones
 FEATURE_HUNT_CLAIM       = _flag("FEATURE_HUNT_CLAIM")        # "Claim quest" right on a hunt result
 FEATURE_GOT_AWAY         = _flag("FEATURE_GOT_AWAY")          # a Mythical that beat a player stays loose in that server for others
 FEATURE_HELP_FRIEND      = _flag("FEATURE_HELP_FRIEND")       # a friend can look at a Mythical fight and point at a move
@@ -1072,26 +1076,101 @@ def hunt_cooldown_s(user_id: str) -> float:
 
 HUNT_CLICK_SEC = 1.5     # time a Quick Hunt takes on top of its cooldown: the click itself plus the odd fight
 
+def _income_cycle_s(user_id: str) -> float:
+    """Seconds between two Quick Hunts with the vehicle this player owns now."""
+    return max(1.0, HUNT_COOLDOWN - VEHICLES.get(data[user_id].get("vehicle"), {}).get("boost_cd", 0)) + HUNT_CLICK_SEC
+
+
+def one_hunt_money(user_id: str) -> float:
+    """◈ one of this player's own Quick Hunts pays on average. Rewards given "in hunts" (daily, vote) are sized with it."""
+    return hunt_income_per_min(user_id) * _income_cycle_s(user_id) / 60
+
+
+def _hunt_money(user_id: str, biome: str, tool: str, ammo_sell: int = 0, ammo_luck: int = 0) -> float:
+    """◈ one Quick Hunt in this region pays on average with this tool and the player's lasting boosts."""
+    b    = get_total_boosts(user_id)
+    t    = TOOLS.get(tool, {})
+    sell = b.get("p_sell", 0) + b.get("t_sell", 0) + b.get("prestige_b", 0) + ammo_sell
+    luck = b.get("p_luck", 0) + b.get("t_luck", 0) + b.get("prestige_b", 0) + t.get("boost_luck", 0) + ammo_luck
+    return (biome_catch_value(biome) * t.get("multi_catch", 1) * tool_pay(tool) * ACTIVE_HUNT_SELL_MULT
+            * (1 + sell / 100) * (1 + 2 * rare_catch_chance(luck)))
+
+
+def _own_best_region(user_id: str) -> str:
+    """The best region this player's level and best owned tool open."""
+    tier = best_tool_tier(user_id)
+    return next((b for b, lvl in reversed(BIOME_LEVELS) if data[user_id].get("level", 1) >= lvl and BIOME_TOOL_TIER.get(b, 1) <= tier),
+                BIOME_LEVELS[0][0])
+
+
+def tool_hunt_money(user_id: str, tool: str) -> int:
+    """◈ per hunt with this tool in the player's best region, its best coin ammo bought and paid: what the shop compares."""
+    biome = _own_best_region(user_id)
+    n = TOOLS[tool].get("multi_catch", 1)
+    pays = [_hunt_money(user_id, biome, tool)] + [
+        _hunt_money(user_id, biome, tool, ammo_sell_boost(user_id, a), AMMO[a].get("boost_luck", 0)) - n * AMMO[a]["price"]
+        for a in get_ammo_for_tool(tool) if AMMO[a]["currency"] == "money"]
+    return int(max(pays))
+
+
+def tool_pay_line(user_id: str, tool: str) -> str:
+    """"Per hunt: about ◈ 980 (your Spear: ◈ 660, +48%)" for a tool better than the best one owned; without the bracket for others."""
+    best = max([t for t in data[user_id].get("owned_tools", []) if t in TOOLS] + ["Bare Hands"], key=get_tool_tier)
+    if TOOLS[tool]["tier"] >= 100:
+        return ""                                               # the Nuke is a trophy, fired with gem ammo
+    now = tool_hunt_money(user_id, tool)
+    line = f"Per hunt: about ◈ {_short_num(now)}"
+    if TOOLS[tool]["tier"] > TOOLS[best]["tier"]:
+        old = max(1, tool_hunt_money(user_id, best))
+        line += f" (your {best}: ◈ {_short_num(old)}, {(now - old) / old:+.0%})"
+    return line
+
+
+NEW_TOOL_HUNTS = 3        # the first hunts with a better tool say what the old one would have earned
+
+
+def _get_tool(user_id: str, tool: str) -> None:
+    """A bought tool: owned, equipped, and compared with the old one on the next hunts. Only inside user_transaction."""
+    d = data[user_id]
+    old = max([t for t in d.get("owned_tools", []) if t in TOOLS] + ["Bare Hands"], key=get_tool_tier)
+    d["owned_tools"].append(tool)
+    d["tool"] = tool
+    if TOOLS[old]["tier"] < TOOLS[tool]["tier"] < 100:
+        d["_new_tool"] = {"tool": tool, "old": old, "left": NEW_TOOL_HUNTS}
+
+
+def new_tool_line(user_id: str) -> str:
+    """Once per hunt: "Your Spear would earn about ◈ 660 a hunt. The Shortbow: about ◈ 1,010.", for the first hunts."""
+    d = data[user_id]
+    new = d.get("_new_tool")
+    if not new or new.get("tool") != d.get("tool") or new.get("old") not in TOOLS:
+        return ""
+    new["left"] -= 1
+    if new["left"] <= 0:
+        d.pop("_new_tool", None)
+    return (f"💰 Your {new['old']} would earn about ◈ {tool_hunt_money(user_id, new['old']):,} a hunt. "
+            f"The {new['tool']}: about **◈ {tool_hunt_money(user_id, new['tool']):,}**.")
+
+
 def hunt_income_per_min(user_id: str) -> float:
     """What this player's own Quick Hunt earns per minute (◈), from what lasts: the best region their level and best owned
     tool open, that tool's catches, vehicle, and personal + tribe + prestige boosts. Ammo, potions and trophies are left
     out, so nobody can switch one on for a moment to raise a reward sized with this."""
-    d     = data[user_id]
-    tier  = best_tool_tier(user_id)
-    biome = next((b for b, lvl in reversed(BIOME_LEVELS) if d.get("level", 1) >= lvl and BIOME_TOOL_TIER.get(b, 1) <= tier),
-                 BIOME_LEVELS[0][0])
-    tool  = max([t for t in d.get("owned_tools", []) if t in TOOLS] + [d.get("tool", "Bare Hands")], key=get_tool_tier)
-    b     = get_total_boosts(user_id)
-    sell  = b.get("p_sell", 0) + b.get("t_sell", 0) + b.get("prestige_b", 0)
-    luck  = b.get("p_luck", 0) + b.get("t_luck", 0) + b.get("prestige_b", 0) + TOOLS.get(tool, {}).get("boost_luck", 0)
-    cd    = max(1.0, HUNT_COOLDOWN - VEHICLES.get(d.get("vehicle"), {}).get("boost_cd", 0))
-    return (biome_catch_value(biome) * TOOLS.get(tool, {}).get("multi_catch", 1) * ACTIVE_HUNT_SELL_MULT
-            * (1 + sell / 100) * (1 + 2 * rare_catch_chance(luck)) * 60 / (cd + HUNT_CLICK_SEC))
+    d    = data[user_id]
+    tool = max([t for t in d.get("owned_tools", []) if t in TOOLS] + [d.get("tool", "Bare Hands")], key=get_tool_tier)
+    return _hunt_money(user_id, _own_best_region(user_id), tool) * 60 / _income_cycle_s(user_id)
 
 def explore_vehicle_mult(user_id: str) -> float:
     """A vehicle shortens only the Quick Hunt wait, so Explore's pay grows by what that is worth: about 2x Quick Hunt per
     minute with every vehicle (x1 without one, x1.8 with a Hovercraft)."""
     return (HUNT_COOLDOWN + HUNT_CLICK_SEC) / (min(HUNT_COOLDOWN, hunt_cooldown_s(user_id)) + HUNT_CLICK_SEC)
+
+def explore_pay(user_id: str, tool_name: str, hits: int = 1) -> tuple[float, float]:
+    """(money, XP) multiplier of ONE animal caught in Explore by a shot that covered `hits` animals."""
+    m = (explore_vehicle_mult(user_id) * TOOLS.get(tool_name, {}).get("multi_catch", 1)
+         * (1 + EXPLORE_MULTI_GAIN * (hits - 1)) / hits)
+    return EXPLORE_MONEY_MULT * m, EXPLORE_REWARD_MULT * m
+
 
 # ── CRATE LEVELS ──  Crate money scales with level, and a crate is worth what it was worth when you GOT it, so saving
 # crates up pays nothing extra. d["crate_lv"] = {crate: {level: count}}. Only level-ups raise a level, so it is enough
@@ -6735,7 +6814,7 @@ IDLE_CAPACITY_PER_UPGRADE  = 12
 IDLE_MAX_CAPACITY_UPGRADES = 15     # -> up to 195 slots
 IDLE_MAX_HUNTERS           = 12
 IDLE_BASE_CATCH_RATE       = 4.0    # catches / hour / hunter in a tier-1 biome
-IDLE_HAUL_VALUE_X          = 11     # ◈ (not XP) per camp animal, in ordinary catches: a full haul is worth about 10 minutes of the
+IDLE_HAUL_VALUE_X          = 15     # ◈ (not XP) per camp animal, in ordinary catches: a full haul is worth about 10 minutes of the
                                     # player's own hunting at every stage, because storage grows along with catches per hunt
 IDLE_STORAGE_COST          = 25_000 # first storage upgrade; each next one costs IDLE_STORAGE_COST_GROWTH times more
 IDLE_STORAGE_COST_GROWTH   = 1.65
@@ -7207,11 +7286,8 @@ def next_midnight_ts() -> int:
 
 # Bot downtime. The runtime-state file stamps "alive_ts" about once a minute; when
 # the bot starts and finds a gap bigger than OUTAGE_MIN_GAP_SEC since that stamp,
-# it records the gap as an outage. A UTC day with at least OUTAGE_FORGIVE_SEC of
-# recorded downtime is "forgiven": players couldn't have claimed their daily, so
-# missing it never costs streak (calc_streak below skips those days).
+# it records the gap as an outage. (A missed /daily costs nothing, so no day needs to be forgiven for one.)
 OUTAGE_MIN_GAP_SEC   = 150
-OUTAGE_FORGIVE_SEC   = 3600
 OUTAGE_KEEP_DAYS     = 60
 _outages: list = []          # [[start_ts, end_ts], ...]
 _boot_info: dict = {"down_secs": 0}   # how long the host was offline before this boot (for the status notifier)
@@ -7222,21 +7298,8 @@ def _record_outage(start_ts: float, end_ts: float) -> None:
     cutoff = end_ts - OUTAGE_KEEP_DAYS * 86400
     _outages[:] = [o for o in _outages if o[1] >= cutoff]
 
-def _outage_forgiven_dates() -> set:
-    """UTC dates ('YYYY-MM-DD') that had >= OUTAGE_FORGIVE_SEC of bot downtime."""
-    secs: dict = {}
-    for start, end in _outages:
-        t = start
-        while t < end:
-            day_start = t - (t % 86400)
-            seg_end = min(end, day_start + 86400)
-            key = datetime.fromtimestamp(day_start, timezone.utc).strftime("%Y-%m-%d")
-            secs[key] = secs.get(key, 0) + (seg_end - t)
-            t = seg_end
-    return {k for k, v in secs.items() if v >= OUTAGE_FORGIVE_SEC}
-
 def daily_streak_bonus(streak: int) -> float:
-    """Payout bonus from a daily streak: +1%/day for the first 100 days, +0.25%/day after, capped."""
+    """Payout bonus for the days claimed: +1%/day for the first 100 days, +0.25%/day after, capped."""
     streak = max(0, int(streak))
     bonus = min(streak, DAILY_STREAK_FULL_DAYS) / 100 + max(0, streak - DAILY_STREAK_FULL_DAYS) * DAILY_STREAK_SLOW_PER_DAY
     return min(bonus, DAILY_STREAK_MAX_BONUS)
@@ -7247,25 +7310,11 @@ def daily_multiplier(streak: int, prestige: int) -> float:
     return 1 + daily_streak_bonus(streak) + min(max(0, prestige), PRESTIGE_DAILY_MAX) * 0.1
 
 
-def calc_streak(last_date_str: str, current_streak: int, forgiven: set = None) -> int:
-    if not last_date_str:
-        return 0
+def daily_days_missed(last_date: str) -> int:
+    """Whole days between the last /daily claim and today that were not claimed (0 for a first claim)."""
     try:
-        last      = datetime.strptime(last_date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-        today     = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-        if forgiven is None:
-            forgiven = _outage_forgiven_dates()
-        # Days strictly between the last claim and today that the player could
-        # have claimed on (i.e. the bot was up for them).
-        days_missed = 0
-        for i in range(1, (today - last).days):
-            if (last + timedelta(days=i)).strftime("%Y-%m-%d") not in forgiven:
-                days_missed += 1
-        if days_missed <= 0:
-            return current_streak
-        decay = int(2 ** (days_missed - 1))
-        return max(0, current_streak - decay)
-    except Exception:
+        return max(0, (datetime.now(timezone.utc).date() - datetime.strptime(last_date, "%Y-%m-%d").date()).days - 1)
+    except (ValueError, TypeError):
         return 0
 
 # ─────────────────────────────────────────────
@@ -7801,8 +7850,8 @@ def _feature_notes(user_id: str) -> list:
     hunts, lvl = d.get("stats", {}).get("lifetime_hunts", 0), d.get("level", 1)
     return [
         ("explore", FEATURE_EXPLORE and 10 <= hunts < 200 and not explore_enabled(user_id) and not d.get("explore"),
-         "🧭 **Want to walk while you hunt?** Explore Mode puts you on a small map: move, aim, fire. Switch back any time.",
-         "Try Explore Mode", f"explore:on:{user_id}"),
+         "🧭 **Want up to twice the money?** Walk a small map, find the animal, shoot it yourself. Switch back any time.",
+         "Try Explore", f"explore:on:{user_id}"),
         ("camp", 5 <= lvl < 20 and not d.get("idle", {}).get("stacks", 0),
          f"{emoji('idle_camp')} **New for you: Hunting Camp.** Hire a hunter for ◈ {IDLE_COST:,}. They catch animals while you are away.",
          "Open Camp", f"nav:idle:{user_id}"),
@@ -8298,6 +8347,8 @@ def roll_hunt_materials(user_id: str, catches: list, tool_name: str, biome: str,
                     reward, extras, _ = _resolve_crate_reward(user_id, roll["crate"])
                     # crate name, then one bullet per thing it gave (shown by build_hunt_components)
                     lines = [f"{CRATE_TIERS[roll['crate']]['emoji']} {roll['crate']}", f"* {_fmt_reward(reward)}"]
+                    if extras.get("items"):
+                        lines.append(f"* {_items_text(extras['items'])}")
                     if extras.get("gemstone"):
                         lines.append(f"* {GEMSTONE_ICONS.get(extras['gemstone'], emoji('gem'))} {_rarity_label(extras['gemstone'])} Gemstone")
                     auto_opened.append("\n".join(lines))
@@ -8309,12 +8360,13 @@ def roll_hunt_materials(user_id: str, catches: list, tool_name: str, biome: str,
 
 
 def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | None" = None,
-             perfect_bonus: float = 0.0) -> dict:
+             perfect_bonus: float = 0.0, fresh: str = "") -> dict:
     """One hunt. ``guided=True`` is the onboarding's first hunt: the SAME code
     path as every other hunt (cooldown, verify, travel, XP, level-ups, records,
     quests, the Beginner Track checkpoint), only made beginner-safe and
     predictable — a fixed, safe village animal caught as a Perfect Catch, and no
-    tip, mythic, dangerous-animal encounter or shard/crate roll to upstage it."""
+    tip, mythic, dangerous-animal encounter or shard/crate roll to upstage it.
+    ``fresh``: the animal in ``forced_animal`` that Fresh Tracks led to (a sure Perfect Catch, never a fight)."""
     player_in_combat(user_id)          # expires a fight left hanging past the idle timeout
     init_user(user_id)
     # Explore: the animals a shot covers (one name, or a list when a shape hits several)
@@ -8424,6 +8476,11 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
         tip = random.choice(tips_for(user_id))
         data[user_id]["_last_tip_ts"] = now
 
+    # Fresh Tracks (item): this hunt finds one sure animal, so nothing else may take its place. In Explore the animal
+    # stands on the map instead, and the shot that hits it passes its name in.
+    if not guided and not _forced and data[user_id].get("_fresh_tracks"):
+        fresh = fresh_tracks_target(user_id, biome)[0]
+
     # ── Mythical-creature encounter — rolled FIRST. When a cryptid turns up, the
     #    hunt is nothing but the encounter: no ordinary catches, no ammo spent,
     #    no shard/crate drops. Only ever one at a time (the _boss guard above).
@@ -8436,7 +8493,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
     # (once "travel" is done) since the Path's own final step needs one to
     # actually fire, and rolls exactly as before once the Path is done, was
     # never active, or the feature is disabled.
-    if not guided and not forced_animal and not data[user_id].get("_boss") and hunters_path_myths_allowed(user_id):
+    if not guided and not forced_animal and not fresh and not data[user_id].get("_boss") and hunters_path_myths_allowed(user_id):
         myth_pool = BIOME_MYTHS.get(biome, [])
         _sight_roll = _sighting_encounter_roll(user_id, biome)
         _sg_here = get_active_sighting()
@@ -8512,7 +8569,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
     total_val = 0
 
     # Hunting in person out-earns the same animal from the idle camp (ACTIVE_HUNT_*).
-    _sell_ev = ev_sell_mult() * world_mods["sell_mult"] * ACTIVE_HUNT_SELL_MULT
+    _sell_ev = ev_sell_mult() * world_mods["sell_mult"] * ACTIVE_HUNT_SELL_MULT * tool_pay(tool_name)
     _xp_ev   = ev_xp_mult()   * world_mods["xp_mult"] * theme_xp_mult(user_id) * ACTIVE_HUNT_XP_MULT   # Training Tuesday
     _rare_p  = min(RARE_CATCH_MAX_WORLD if world_mods["rare_mult"] > 1 else 1.0,
                    rare_catch_chance(luck_boost) * world_mods["rare_mult"]
@@ -8523,6 +8580,11 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
     rolled = ([ONBOARDING_FIRST_ANIMAL] * multi if guided
               else list(_forced) if _forced
               else _capture_lure(user_id, biome, [pick_biome_animal(biome) for _ in range(multi)]))
+
+    if fresh:
+        if not _forced:
+            rolled[0] = fresh
+        data[user_id].pop("_fresh_tracks", None)
 
     # ── One dangerous animal, at most, becomes an interactive encounter ──
     # Every OTHER rolled animal (including any not selected) resolves as an
@@ -8535,7 +8597,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
     if (FEATURE_ANIMAL_COMBAT and not guided and gap_ok and not data[user_id].get("fight")
             and not data[user_id].get("_boss") and not tracking_active(user_id)
             and not ko_cooldown_left(user_id)):
-        candidates = [a for a in rolled if random.random() < animal_encounter_chance(a)]
+        candidates = [a for a in rolled if a != fresh and random.random() < animal_encounter_chance(a)]
         if candidates:
             danger_pick = max(candidates, key=encounter_priority)
             rolled.remove(danger_pick)   # only that one occurrence
@@ -8557,6 +8619,8 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
         animal_xp    = ANIMAL_DATA.get(animal, {}).get("xp", 0)
         xp_earned    = int(animal_xp * (1 + xp_boost / 100))
         is_rare      = True if guided else random.random() < _rare_p   # "beginner's luck": the first catch is a Perfect Catch
+        if fresh and animal == fresh:
+            is_rare, fresh = True, ""                          # one sure Perfect Catch, not one for every animal of its kind
         if is_rare:
             sell_value *= 3; xp_earned *= 2
             trophy_heal(user_id, "perfect_catch_hp_restore")   # Chupacabra: Hollow Fang (rate-limited)
@@ -8569,7 +8633,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
         _rarity   = ANIMAL_DATA.get(animal, {}).get("rarity", "common")
         _prior    = data[user_id].get("record", {}).get(animal)
         is_new_species  = _prior is None
-        is_personal_best = (not is_new_species and _prior.get("best", 0) > 0
+        is_personal_best = (not is_new_species and _prior.get("best", 0) > 0 and _prior.get("pv") == PAY_VERSION
                              and sell_value > _prior.get("best", 0))
         is_first_rare = (_rarity in ("rare", "epic")
                           and not data[user_id]["stats"].get("first_rare_ts"))
@@ -8579,11 +8643,10 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
 
         if forced_animal:                                       # Explore: paid per tool point, shared out over what one shot hit
             _n = max(1, len(_forced))
-            _pm = (EXPLORE_REWARD_MULT * explore_vehicle_mult(user_id) * TOOLS.get(tool_name, {}).get("multi_catch", 1)
-                   * (1 + EXPLORE_MULTI_GAIN * (_n - 1)) / _n)
+            _pm, _px = explore_pay(user_id, tool_name, _n)
         else:
-            _pm = 1
-        pay_val, pay_xp = int(sell_value * _pm), int(xp_earned * _pm)
+            _pm = _px = 1
+        pay_val, pay_xp = int(sell_value * _pm), int(xp_earned * _px)
         catches.append({"animal": animal, "sell_value": pay_val, "explore_mult": round(_pm, 1) if forced_animal else 1,
                         "xp_earned": pay_xp, "is_rare": is_rare,
                         "is_new_species": is_new_species,
@@ -8593,6 +8656,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
         total_val += pay_val
         data[user_id]["inv"].append(animal)
         record_catch(user_id, animal, tool_name, sell_value)
+        data[user_id]["record"][animal]["pv"] = PAY_VERSION
         _rs = data[user_id].setdefault("stats", {})
         _rs["race_catches"] = _rs.get("race_catches", 0) + 1       # hunted catches only (Hunt Race scoring)
         if tool_name not in data[user_id]["stats"].get("tools_used", []):
@@ -8698,6 +8762,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
         "balance": data[user_id]["money"],
         "pending_sell_value": total_val,
         "level_ups": level_ups, "tip": tip,
+        "tool_line": new_tool_line(user_id),
         "party_line": _party_line(_tm),
         "verify": False,
         "next_hunt_ts": int(data[user_id]["hunt_cd"]),
@@ -8821,6 +8886,16 @@ def _track_rule(biome: str) -> dict:
 
 def _fight_rule(biome: str | None) -> dict:
     return biome_rule(biome or "").get("fight", {}) if FEATURE_BIOME_RULES else {}
+
+
+def fresh_tracks_target(user_id: str, biome: str) -> tuple[str, bool]:
+    """(animal, is it new) that Fresh Tracks lead to: one of this region's species you don't have yet, else its rarest."""
+    roster  = BIOME_ANIMALS.get(biome, [])
+    seen    = data[user_id].get("record", {})
+    missing = [a for a in roster if seen.get(a, {}).get("count", 0) <= 0]
+    if missing:
+        return random.choice(missing), True
+    return max(roster, key=lambda a: (RARITY_KEYS.index(ANIMAL_DATA[a]["rarity"]), ANIMAL_DATA[a]["value"])), False
 
 
 def tracking_active(user_id: str) -> bool:
@@ -9317,9 +9392,10 @@ EXPLORE_FOX_CHANCE    = 0.012 # per step, once per expedition: a curious fox fol
 EXPLORE_FOX_FOLLOW    = 5
 EXPLORE_EASY_DIST     = (4, 5)   # the first animal of an expedition is a gentle one this far away
 EXPLORE_FIRST_DIST    = (2, 3)   # ...and on a player's very first expedition it stands in plain sight
-EXPLORE_REWARD_MULT   = 14    # money AND XP multiplier per catch in Explore, PER POINT of the tool's multi_catch. Classic Hunt pays
+EXPLORE_MONEY_MULT    = 16    # the money multiplier (XP has its own, next line)
+EXPLORE_REWARD_MULT   = 14    # XP multiplier per catch in Explore, PER POINT of the tool's multi_catch. Classic Hunt pays
                               # multi_catch animals per click; Explore pays one shot at a time and needs attention, so it pays
-                              # about 2x what the same minutes of Classic Hunt pay (measured with tests/sim_explore_income.py:
+                              # up to 2x what the same minutes of Classic Hunt pay (measured with tests/sim_explore_income.py:
                               # an Explore minute yields ~2.4 catches whatever the tool, a Classic minute ~17 x multi_catch)
 EXPLORE_MULTI_GAIN    = 0.5   # a shot that covers several animals pays each a bit less, but the shot as a whole more:
                               # total = one catch's pay x (1 + this x (animals hit - 1))
@@ -9778,10 +9854,10 @@ def _ex_make(st: dict, name: str, x: int, y: int) -> dict:
     return a
 
 
-def _ex_spawn(st: dict, easy: bool = False, group: bool = True, first: bool = False) -> bool:
+def _ex_spawn(st: dict, easy: bool = False, group: bool = True, first: bool = False, fresh: str = "") -> bool:
     """Put an animal on a tile the player can WALK to (never behind a wall of trees), out of view. `easy` places a
     gentle (passive) one a short walk away — the first animal of every expedition. Now and then a second animal
-    arrives right beside it (a gathering), or one leaves golden footprints."""
+    arrives right beside it (a gathering), or one leaves golden footprints. `fresh` names the animal of a Fresh Tracks item."""
     reach = _ex_reach(st)
     lo, hi = EXPLORE_FIRST_DIST if first else EXPLORE_EASY_DIST if easy else (EXPLORE_VIEW + 1, 10 ** 6)
     cands = [p for p in reach if lo <= _ex_dist(p[0], p[1], st["x"], st["y"]) <= hi and not _ex_animal_at(st, *p)
@@ -9798,7 +9874,9 @@ def _ex_spawn(st: dict, easy: bool = False, group: bool = True, first: bool = Fa
             if animal_combat_stats(name, _ex_home(st))["behavior"] == "passive":
                 break
             name = pick_biome_animal(_ex_home(st))
-    a = _ex_make(st, name, x, y)
+    a = _ex_make(st, fresh or name, x, y)
+    if fresh:
+        a["fresh"] = a["gold"] = True
     if not easy and random.random() < EXPLORE_GOLD_CHANCE:
         a["gold"] = True
     st["animals"].append(a)
@@ -9841,6 +9919,8 @@ def _ex_state(user_id: str) -> dict:
     st = d.get("explore")
     if not st or st.get("biome") != biome or "opened" not in st:
         st = _ex_new(user_id, biome, first=not st and not d.get("explore_record"))
+    if d.get("_fresh_tracks") and st.get("home") in BIOME_ANIMALS and not _ex_over(st) and not any(a.get("fresh") for a in st["animals"]):
+        _ex_spawn(st, group=False, fresh=fresh_tracks_target(user_id, st["home"])[0])
     return st
 
 
@@ -10552,7 +10632,8 @@ def explore_fire(user_id: str) -> dict:
         bonus = EXPLORE_GOLD_PERFECT if any(h.get("gold") for h in hits) else 0.0
         _mtok = _hunt_mode.set("explore")                 # this hunt counts for Explore quests
         try:
-            res = run_hunt(user_id, forced_animal=[h["name"] for h in hits], perfect_bonus=bonus)
+            res = run_hunt(user_id, forced_animal=[h["name"] for h in hits], perfect_bonus=bonus,
+                           fresh=next((h["name"] for h in hits if h.get("fresh") and d.get("_fresh_tracks")), ""))
         finally:
             _hunt_mode.reset(_mtok)
         if not res.get("ok"):
@@ -10580,7 +10661,7 @@ def explore_fire(user_id: str) -> dict:
     for c in (res or {}).get("catches", []):
         st.setdefault("bag", []).append({"name": c["animal"], "value": c["sell_value"], "perfect": bool(c.get("is_rare"))})
         lines.append(f"{emoji('target')} **You caught {animal_emoji(c['animal'])} {c['animal']}!** "
-                     f"◈ {c['sell_value']:,} · +{c['xp_earned']:,} XP · Explore bonus: pays ×{c.get('explore_mult', 1):g}"
+                     f"◈ {c['sell_value']:,} · +{c['xp_earned']:,} XP · Walking bonus ×{c.get('explore_mult', 1):g}"
                      + (" · ✨ Perfect Catch" if c.get("is_rare") else "")
                      + (" · 🆕 **NEW SPECIES!**" if c.get("is_new_species")
                         else " · 🏆 Personal best!" if c.get("is_personal_best") else ""))
@@ -12355,12 +12436,14 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     mult    = ANIMAL_ENCOUNTER_REWARD_MULT * (1 + healthy_bonus) * bonus_mult
     xp_mult = ANIMAL_ENCOUNTER_XP_MULT * (1 + healthy_bonus) * bonus_mult
     explore_x = 0
-    if from_explore:                                  # a hard-won Explore catch never pays less than an ordinary Explore catch
+    if from_explore:                                  # a hard-won Explore catch never sells for less than an ordinary Explore catch
         _tool = data[user_id].get("tool", "Bare Hands")
-        explore_x = (EXPLORE_REWARD_MULT * explore_vehicle_mult(user_id) * TOOLS.get(_tool, {}).get("multi_catch", 1)
-                     / max(1, int(fight_.get("explore_hits", 1))))
-        mult    = max(mult, explore_x * (1 + healthy_bonus) * bonus_mult)
-        xp_mult = max(xp_mult, explore_x * (1 + healthy_bonus) * bonus_mult)
+        _hits = max(1, int(fight_.get("explore_hits", 1)))
+        explore_x, _ = explore_pay(user_id, _tool, _hits)
+        hand_x  = ACTIVE_HUNT_SELL_MULT * tool_pay(_tool) * get_world_modifiers(biome)["sell_mult"]     # as in run_hunt
+        mult    = max(mult, explore_x * hand_x * (1 + healthy_bonus) * bonus_mult)
+        xp_mult = max(xp_mult, (EXPLORE_REWARD_MULT * explore_vehicle_mult(user_id) * TOOLS.get(_tool, {}).get("multi_catch", 1)
+                                / _hits) * (1 + healthy_bonus) * bonus_mult)
     sell_value = int(animal_value * (1 + boosts.get("sell", 0) / 100) * mult * ev_sell_mult())
     xp_earned  = int(animal_xp * (1 + boosts.get("xp", 0) / 100) * xp_mult * ev_xp_mult())
     d = data[user_id]
@@ -12610,7 +12693,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
             drop_line += "\n" + region_found_line(user_id, outcome["region_found"])
         if outcome.get("region_decor"):
             drop_line += f"\n-# 🏆 **Region complete!** You earned the {outcome['region_decor']} decoration for your profile."
-        bonus_note = (f" · Explore bonus: pays ×{outcome['explore_mult']:g}"
+        bonus_note = (f" · Walking bonus ×{outcome['explore_mult']:g}"
                       if outcome.get("explore") and outcome.get("explore_mult", 0) > ANIMAL_ENCOUNTER_REWARD_MULT else "")
         body = (
             f"### {ico} {name}: caught!\n"
@@ -15476,6 +15559,8 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
     auto_opened = result.get("auto_opened") or []
     for _ao in auto_opened:   # one block per crate: name on the first line, a bullet per reward
         drop_bits.append(f"{emoji('crate_sample')} **Auto-opened:** {_ao}")
+    if result.get("tool_line") and not onboarding:
+        extra_bits.append(f"-# {result['tool_line']}")
     extra_bits += [f"-# {result[k]}" for k in ("party_line", "server_line") if result.get(k)]
     for _ln in result.get("event_lines", []):
         extra_bits.append("-# " + _ln.replace("\n-# ", " ").replace("\n", " "))
@@ -15534,7 +15619,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
          "custom_id": f"nav:world:{user_id}"},
         {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial('home'),
          "custom_id": f"nav:menu:{user_id}"},
-        *([{"type": 2, "style": 2, "label": "🧭 Explore Mode", "custom_id": f"explore:on:{user_id}"}]
+        *([{"type": 2, "style": 2, "label": "🧭 Explore: up to 2x", "custom_id": f"explore:on:{user_id}"}]
           if FEATURE_EXPLORE else []),
         *_play_too_btns(user_id),
     ]}
@@ -15970,7 +16055,9 @@ def _onb_tour_pages() -> list[str]:
          "**1.** Use `/hunt` or press **Hunt**. The animals go into your bag. You get XP the moment you catch them.\n"
          "**2.** Press **Sell All**. You get ◈ (money).\n"
          f"**3.** Buy better **tools** in `/shop` ({n_tools} of them). They open new regions, and later ones catch more animals.\n"
-         "**4.** Bows and guns need ammo. Buy it in the shop and load it in `/equip`.\n\n"
+         "**4.** Bows and guns need ammo. Buy it in the shop and load it in `/equip`.\n"
+         + ("**5.** **Explore** pays up to 2x: walk a small map and shoot the animal yourself. One Explore catch pays like many quick "
+            "ones, because you walk for it. Turn it on in `/settings`.\n" if FEATURE_EXPLORE else "") + "\n"
          "-# You also find shards and crates (boxes with prizes). `/guide` shows every animal you found."),
         (f"### 👹 Fights and Mythical creatures\n"
          "Some animals fight. You have **100 HP**. When you lose HP, it comes back slowly. Bandages and Medkits give it back at once.\n\n"
@@ -16674,6 +16761,7 @@ def build_equip_components(user_id: str) -> list:
     lines = [f"## {ph(emoji('equipment'))} Equipment",
              f"{tool_emoji(tool)} **{tool}**",
              f"-# {tool_stats(tool)}",
+             *([f"-# {tool_pay_line(user_id, tool)}"] if tool_pay_line(user_id, tool) else []),
              "-# More Power opens more regions and does more damage in fights."]
     if FEATURE_GEAR_ROLES:
         ri = tool_role_info(tool)
@@ -16855,11 +16943,13 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                     detail_line = needs_line
                     acc_label, acc_style, acc_dis = "Buy", 1, False
                 else:
-                    detail_line = " · ".join(x for x in (needs_line, f"You need {cur_icon} {_shop_price_str(_pr - balance)} more") if x)
+                    detail_line = " · ".join(x for x in (needs_line, f"You need {cur_icon} {_shop_price_str(_pr - balance)} more"
+                                                         f" (you have {int(balance * 100 / max(1, _pr))}%)") if x)
                     acc_label, acc_style, acc_dis = "Locked", 2, True
                     acc_emoji = emoji_partial("lock")
             content = (f"{t['emoji']} **{name}** · {status_line}\n"
-                       f"-# {tool_stats(name)}" + (f"\n-# {detail_line}" if detail_line else "")
+                       + (f"{tool_pay_line(user_id, name)}\n" if tool_pay_line(user_id, name) else "")
+                       + f"-# {tool_stats(name)}" + (f"\n-# {detail_line}" if detail_line else "")
                        + (f"\n-# {tool_role_info(name)['emoji']} {tool_role_info(name)['label']}: {tool_shop_blurb(name)}" if FEATURE_GEAR_ROLES else ""))
             accessory = {"type": 2, "style": acc_style,
                 "label": acc_label,
@@ -17121,8 +17211,8 @@ TUTORIAL_GUIDE: list[tuple[str, str]] = [
     )),
     ("Daily", (
         f"### {emoji('daily')} Claim your daily!\n"
-        f"Free ◈ or {emoji('gem')} every day. Use `/daily`.\n"
-        "-# Claim it many days in a row (a streak) and you get more."
+        "Free ◈, a crate and a gift every day. Use `/daily`.\n"
+        "-# The more days you claim, the more you get. Missed days cost nothing."
     )),
     ("Hunting Camp", (
         f"### {emoji('idle_camp')} Set up a Hunting Camp!\n"
@@ -17183,7 +17273,7 @@ _DM_SETTINGS = ("daily_dm", "vote_dm", "leaderboard_dm")      # settings that li
 
 # Every on/off setting: (group, key, icon, name, one plain sentence)
 SETTINGS = [
-    ("Hunting", "explore_mode", "compass", "Explore Mode (beta)", "Hunt by walking a small map and aiming your own shots."),
+    ("Hunting", "explore_mode", "compass", "Explore Mode (beta)", "Hunt by walking a small map and aiming your own shots. Pays up to 2x."),
     ("Hunting", "auto_open_crates", "crate_sample", "Open crates right away", "Crates you find while hunting open by themselves."),
     ("Hunting", "hunt_new_message", "bow", "New message per hunt", "The Hunt button posts a new message and keeps the old one."),
     ("Hunting", "no_helpers", "shield", "Fight alone", "Friends can't point at moves in your Mythical fights."),
@@ -17578,7 +17668,7 @@ def _quest_go(user_id: str, q: dict) -> dict | None:
         return _open_crates_btn(user_id) if crates_owned(user_id) else _mbtn("Get crates", f"nav:craft:{user_id}", "crate_sample")
     if stat in ("money_earned_quest", "animals_sold_quest"):
         return _mbtn("Sell animals", f"nav:inv:{user_id}", "money_bag")
-    if stat in ("dailies_claimed_quest", "daily_streak_reached"):
+    if stat == "dailies_claimed_quest":
         return _mbtn("Daily reward", f"nav:daily:{user_id}", "daily") if d.get("last_daily_date", "") != today_utc() else None
     if stat == "idle_collections_quest":
         return _mbtn("Open camp", f"nav:idle:{user_id}", "idle_camp")
@@ -17667,6 +17757,7 @@ _HOWTO = {
     "vote": ("Voting", "vote", lambda uid: _howto_vote(uid)),
     "prestige": ("Prestige", "prestige", lambda uid: _howto_prestige(uid)),
     "lottery": ("Lottery", "lottery", lambda uid: _howto_lottery(uid)),
+    "crates": ("Crates", "craft", lambda uid: _howto_crates(uid)),
 }
 
 
@@ -17899,9 +17990,10 @@ def vote_ready_sites(user_id: str) -> list:
 
 
 def vote_money_for(user_id: str, site: str = "dbl") -> int:
-    """Cash for the player's next vote claim: level-scaled, raised by the /daily streak they hold."""
-    base = VOTE_REWARDS[site]["money_x"] * crate_value_scale(data[user_id].get("level", 1))
-    return int(base * (1 + daily_streak_bonus(lb_daily_streak(user_id))))
+    """Cash for the player's next vote claim (site "both": the extra): so many of their own hunts, raised by the days they
+    claimed /daily."""
+    base = VOTE_REWARDS[site]["hunts"] * one_hunt_money(user_id)
+    return int(base * (1 + daily_streak_bonus(data[user_id].get("daily_streak", 0))))
 
 
 def vote_pay(user_id: str, site: str, later: int = 0) -> dict:
@@ -17920,6 +18012,16 @@ def vote_pay_text(pay: dict) -> str:
                        *(f"{ITEMS[i]['emoji']} {n}× {i}" for i, n in pay["items"].items())])
 
 
+def vote_both_extra(user_id: str) -> dict:
+    """The extra for voting on both sites."""
+    return {"crates": {VOTE_REWARDS["both"]["crate"]: 1}, "money": vote_money_for(user_id, "both"), "gems": 0, "items": {}}
+
+
+def vote_both_open(user_id: str) -> bool:
+    """The extra can still be earned now: there are two sites and it was not paid in the last hours."""
+    return len(vote_sites()) > 1 and time.time() >= data[user_id].get("vote_pair_cd", 0)
+
+
 def _vote_grant(user_id: str, site: str) -> dict | None:
     """Pay one vote claim. Only inside user_transaction: the cooldown is read again here, so a double click, or both
     sites claimed at the same moment, can never pay twice or pay the first-claim crate twice."""
@@ -17927,6 +18029,10 @@ def _vote_grant(user_id: str, site: str) -> dict | None:
     if time.time() < d.get(cd_key, 0):
         return None
     pay = vote_pay(user_id, site)
+    if vote_both_open(user_id) and all(d.get(VOTE_SITES[o]["cd"], 0) > time.time() for o in vote_sites() if o != site):
+        extra = vote_both_extra(user_id)                            # the other site was used too, not long ago
+        pay = {**pay, "money": pay["money"] + extra["money"], "crates": dict(Counter(pay["crates"]) + Counter(extra["crates"])), "both": True}
+        d["vote_pair_cd"] = time.time() + VOTE_REWARDS["both"]["every_hours"] * 3600
     add_money(user_id, pay["money"], "vote")
     d["total_money_earned"] = d.get("total_money_earned", 0) + pay["money"]
     if pay["gems"]:
@@ -18051,39 +18157,158 @@ def _days(n: int) -> str:
     return f"**{n:,}** day{'s' if n != 1 else ''}"
 
 
-def build_daily_components(user_id: str, claimed: bool = False,
-                            reward_type: str = "", reward_amt: int = 0, streak: int = 0) -> list:
-    """/daily: what today's reward can be and a Claim button; once claimed, when the next one comes and what to do now."""
+def _daily_gift_name(g: list) -> str:
+    """'Fresh Tracks', '3 Bandages', '100 Wooden Arrows' for a gift [name, bag, qty]."""
+    return g[0] if g[2] == 1 else f"{g[2]} {g[0]}s"
+
+
+def daily_gift_options(user_id: str, day: str) -> list:
+    """The three gifts of `day`, [[name, bag, qty], ...]: the same ones every time it is asked, and only things the player
+    can use now. Fresh Tracks is one of them while a species of the region is missing."""
     d = data[user_id]
-    last_date, cur_streak, pres = d.get("last_daily_date", ""), d.get("daily_streak", 0), d.get("prestige", 0)
+    rng = random.Random(f"{user_id}:{day}:gift")
+    idle = d.get("idle", {})
+    camp = bool(idle.get("active") and idle.get("stacks", 0) > 0)
+    basic = min((n for n in get_ammo_for_tool(d.get("tool", "Bare Hands")) if AMMO[n]["currency"] == "money"),
+                key=lambda n: AMMO[n]["price"], default="")                                          # never gem ammo
+    missing = fresh_tracks_target(user_id, d.get("biome", "village"))[1]
+    ok = lambda g: ((g[3] != "camp" or camp) and (g[3] != "ammo" or basic)
+                    and (g[1] != "items" or item_count(user_id, g[0]) + g[2] <= ITEM_STACK_CAP))
+    pool = [g for g in DAILY_GIFTS if ok(g)]
+    first = [g for g in pool if g[3] == "species" and missing]
+    rest = [g for g in pool if g not in first]
+    picks = first + rng.sample(rest, min(3 - len(first), len(rest)))
+    rare = [g for g in DAILY_GIFTS_RARE if ok(g)]
+    if rare and rng.random() < DAILY_GIFT_RARE_CHANCE:
+        picks[-1] = rng.choice(rare)
+    return [[basic if bag == "ammo" else name, bag, qty] for name, bag, qty, _need, _what in picks]
+
+
+def _daily_gift_what(name: str) -> str:
+    return next((g[4] for g in DAILY_GIFTS + DAILY_GIFTS_RARE if g[0] == name), DAILY_GIFTS[-1][4])
+
+
+def give_daily_gift(user_id: str, day: str, index: int) -> str:
+    """Hand out one of the three gifts of the claim made on `day`. Returns its name, '' when there is nothing to pick
+    (already taken, or an old message). Mutates, call inside a user_transaction."""
+    last = data[user_id].get("daily_last") or {}
+    if last.get("tag") != day or last.get("got") or not 0 <= index < len(last.get("gifts") or []):
+        return ""
+    gift = last["gifts"][index]
+    name, bag, qty = gift
+    if bag == "items":
+        add_item(user_id, name, qty)
+    else:
+        inv = data[user_id].setdefault("healing_inv" if bag == "heal" else "ammo_inv", {})
+        inv[name] = inv.get(name, 0) + qty if bag == "heal" else min(max(AMMO_MAX_STACK, inv.get(name, 0)), inv.get(name, 0) + qty)
+    last["got"] = _daily_gift_name(gift)
+    mark_user_dirty(user_id)
+    return last["got"]
+
+
+def claim_daily(user_id: str) -> bool:
+    """Pay today's /daily. False when it was already claimed. Everything paid is kept in d["daily_last"], so the screen (and the
+    three gifts) are the same after a restart. Mutates, call inside a user_transaction."""
+    d, today = data[user_id], today_utc()
+    if d.get("last_daily_date", "") == today:
+        return False
+    old = d.get("daily_last") or {}
+    late = give_daily_gift(user_id, old.get("tag", ""), 0) if old else ""          # not picked: the first one is theirs
+    missed = daily_days_missed(d.get("last_daily_date", ""))
+    streak = int(d.get("daily_streak", 0) or 0) + 1
+    d["daily_streak"], d["last_daily_date"] = streak, today
+    d["best_daily_streak"] = max(d.get("best_daily_streak", 0), streak)
+    mult  = daily_multiplier(streak, d.get("prestige", 0)) * ev_daily_mult()
+    hunts = random.randint(*DAILY_HUNTS) + min(DAILY_HUNTS_MISSED_MAX, DAILY_HUNTS_MISSED * missed)
+    money = int(hunts * one_hunt_money(user_id) * mult)
+    add_money(user_id, money, "daily")
+    d["total_money_earned"] = d.get("total_money_earned", 0) + money
+    stamp  = int(d.get("daily_card", 0)) % len(DAILY_CARD) + 1
+    crates = DAILY_CARD[stamp - 1]
+    inv = d.setdefault("crate_inv", {})
+    for name in crates:
+        inv[name] = inv.get(name, 0) + 1
+    gems = daily_card_gems(d["level"], mult).get(stamp, 0)
+    if gems:
+        add_gems(user_id, gems, "daily")
+    d["daily_card"] = stamp
+    region = next((b for b, lvl in reversed(BIOME_LEVELS) if d["level"] >= lvl and BIOME_TOOL_TIER.get(b, 1) <= best_tool_tier(user_id)), "village")
+    tool   = max(d.get("owned_tools") or ["Bare Hands"], key=get_tool_tier)
+    d["daily_last"] = {
+        "tag": today, "hunts": hunts, "money": money, "gems": gems, "crates": list(crates), "late": late,
+        "animals": hunts * TOOLS.get(tool, {}).get("multi_catch", 1),
+        "best": max((pick_biome_animal(region) for _ in range(5)), key=lambda a: ANIMAL_DATA[a]["value"]),
+        "gifts": daily_gift_options(user_id, today) if FEATURE_DAILY_GIFT else [], "got": "",
+    }
+    return True
+
+
+def _crate_names(crates) -> str:
+    """'2 Rare Crates and 1 Epic Crate'"""
+    n = Counter(crates)
+    return " and ".join(f"{CRATE_TIERS[c]['emoji']} **{k} {c}{'' if k == 1 else 's'}**" for c, k in n.items())
+
+
+def _daily_card_line(stamps: int) -> str:
+    return "Trail card: **" + "●" * stamps + "○" * (len(DAILY_CARD) - stamps) + "**"
+
+
+def build_daily_components(user_id: str, claimed: bool = False) -> list:
+    """/daily, "your traps": what waits and a Claim button. Once claimed: what was in them, the gift to pick, and what to do now."""
+    d = data[user_id]
+    last = d.get("daily_last") or {}
+    days, card = int(d.get("daily_streak", 0) or 0), int(d.get("daily_card", 0))
     remind: list = []
-    if claimed or last_date == today_utc():
-        streak = streak or cur_streak
-        got = f"You got **{'◈' if reward_type == 'money' else emoji('gem')} {reward_amt:,}**.\n" if claimed else ""
-        body = (f"### {emoji('daily')} {'Daily reward claimed!' if claimed else 'You already claimed today'}\n{got}"
-                f"{emoji('fire')} Streak (days in a row): {_days(streak)}, so you get **x{daily_multiplier(streak, pres):.2f}**\n"
-                f"Next reward <t:{next_midnight_ts()}:R> (new day at <t:{next_midnight_ts()}:t>)")
-        main = _next_thing_btn(user_id)
+    if claimed or d.get("last_daily_date", "") == today_utc():
+        next_ts = next_midnight_ts()
+        lines = [f"### {emoji('daily')} Your traps are empty for today"]                        # (claimed before traps existed)
+        gifts = []
+        if last.get("tag") == d.get("last_daily_date"):
+            lines = [f"### {emoji('daily')} Your traps caught {last['animals']:,} animals",
+                     f"Best one: {animal_emoji(last['best'])} **{last['best']}**. All sold for **◈ {last['money']:,}**.",
+                     f"You also got {_crate_names(last['crates'])}" + (f" and **{last['gems']:,}** {emoji('gem')}" if last["gems"] else "") + "."]
+            if last.get("late"):
+                lines.append(f"You did not pick your last gift, so you got **{last['late']}**.")
+            if last.get("got"):
+                lines.append(f"{emoji('gift')} Your gift today: **{last['got']}**.")
+            else:
+                gifts = last.get("gifts") or []
+        lines.append(f"{_daily_card_line(card)}\nNext traps <t:{next_ts}:R> (new day at <t:{next_ts}:t>)")
+        if gifts:
+            lines.append("\n**Pick one gift:**\n" + "\n".join(f"- **{_daily_gift_name(g)}**: {_daily_gift_what(g[0])}" for g in gifts))
         if FEATURE_REMIND_ME:
             remind = [_remind_btn(user_id, "daily")]
-            body += ("\n-# You get a DM when it is ready." if setting_on(user_id, "daily_dm")
-                     else "\n-# **Remind me:** the bot sends you a DM when it is ready.")
+            lines.append("-# You get a DM when they are full." if setting_on(user_id, "daily_dm")
+                         else "-# **Remind me:** the bot sends you a DM when they are full.")
+        main = _next_thing_btn(user_id)
+        btns = [_mbtn(_daily_gift_name(g), f"daily:gift:{last['tag']}:{i}:{user_id}", _use_info(g[0])[1] or "target", 3)
+                for i, g in enumerate(gifts)] or [main]
+        if last.get("got") == "Fresh Tracks" and item_count(user_id, "Fresh Tracks"):
+            btns.insert(0, _mbtn("Use Fresh Tracks", f"use:card:Fresh Tracks:{user_id}", "fresh_tracks", 3))
     else:
-        tier = get_daily_tier(d["level"])
-        kept = calc_streak(last_date, cur_streak)
-        mult = daily_multiplier(kept + 1, pres) * ev_daily_mult()          # what this claim would pay
-        body = (f"### {emoji('daily')} Your daily reward is ready\n"
-                f"You get **◈ {int(tier['money_min'] * mult):,} to {int(tier['money_max'] * mult):,}** "
-                f"or **{emoji('gem')} {int(tier['gems_min'] * mult):,} to {int(tier['gems_max'] * mult):,}**.\n"
-                + (f"{emoji('fire')} You missed some days. Your streak (days in a row) goes from **{cur_streak:,}** to **{kept + 1:,}**."
-                   if kept < cur_streak else f"{emoji('fire')} Streak (days in a row): {_days(kept + 1)} if you claim now. A longer streak pays more."))
-        main = _mbtn("Claim daily", f"daily:claim:{user_id}", "daily", 3)
-    btns = [main]
-    if vote_ready_sites(user_id) and main["custom_id"] != f"nav:vote:{user_id}":
-        body += f"\n-# {emoji('ballot_box')} Your vote reward is ready too."
+        missed = daily_days_missed(d.get("last_daily_date", ""))
+        extra  = min(DAILY_HUNTS_MISSED_MAX, DAILY_HUNTS_MISSED * missed)
+        lo, hi = (n + extra for n in DAILY_HUNTS)
+        stamp  = card % len(DAILY_CARD) + 1
+        pres   = d.get("prestige", 0)
+        mult   = daily_multiplier(days + 1, pres) * ev_daily_mult()             # what this claim would pay
+        one    = one_hunt_money(user_id) * mult
+        gems   = daily_card_gems(d["level"], mult).get(stamp, 0)
+        lines = [f"### {emoji('daily')} Your traps are full",
+                 "You left traps in the forest. Look what is in them!",
+                 f"- **◈ {int(lo * one):,} to {int(hi * one):,}**. That is as much as {lo} to {hi} of your hunts" + (f", x{mult:.2f}." if mult > 1 else "."),
+                 f"- {_crate_names(DAILY_CARD[stamp - 1])}" + (f" and **{gems:,}** {emoji('gem')}" if gems else "")]
+        if FEATURE_DAILY_GIFT:
+            lines.append("- A gift. You pick it.")
+        lines.append(f"{_daily_card_line(card % len(DAILY_CARD))} (this is stamp {stamp})")
+        lines.append(f"You were away for {_days(missed)}. Your traps had more time: **+{extra} hunts**." if missed else
+                     "-# Missed a day? You lose nothing. Your card just waits for you.")
+        btns = [_mbtn("Claim daily", f"daily:claim:{user_id}", "daily", 3)]
+    if vote_ready_sites(user_id) and not any(b["custom_id"] == f"nav:vote:{user_id}" for b in btns):
+        lines.append(f"-# {emoji('ballot_box')} Your vote reward is ready too.")
         btns.append(_mbtn("Vote", f"nav:vote:{user_id}", "ballot_box", 1))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": body},
+        {"type": 10, "content": "\n".join(lines)},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": btns},
         {"type": 1, "components": [*remind, _how_btn("daily", user_id), _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
@@ -18092,18 +18317,21 @@ def build_daily_components(user_id: str, claimed: bool = False,
 
 def _howto_daily(uid: str) -> str:
     d = data[uid]
-    pres, streak = d.get("prestige", 0), d.get("daily_streak", 0)
-    tier = get_daily_tier(d["level"])
-    return (f"One reward every day. A new day starts at <t:{next_midnight_ts()}:t>.\n"
-            "- You get money or gems. Each has a 50% chance.\n"
-            f"- At your level: ◈ {tier['money_min']:,} to {tier['money_max']:,} or {emoji('gem')} {tier['gems_min']} to {tier['gems_max']}, "
-            "before bonuses. It grows as you level up.\n"
-            f"- **Streak:** +1% for each day in a row up to {DAILY_STREAK_FULL_DAYS} days, then a little more (at most "
-            f"+{DAILY_STREAK_MAX_BONUS:.0%}). Yours: {_days(streak)} = **+{daily_streak_bonus(streak):.0%}**.\n"
+    pres, days = d.get("prestige", 0), int(d.get("daily_streak", 0) or 0)
+    card = "\n".join(f"  - Stamp {i}: " + ", ".join(f"{k} {c}{'' if k == 1 else 's'}" for c, k in Counter(cs).items())
+                     + (" and some gems" if daily_card_gems(d["level"], 1).get(i) else "") for i, cs in enumerate(DAILY_CARD, 1))
+    return (f"Your traps catch animals while you are away. Empty them once a day. A new day starts at <t:{next_midnight_ts()}:t>.\n"
+            f"- **Money:** as much as {DAILY_HUNTS[0]} to {DAILY_HUNTS[1]} of your own hunts. It grows when you do.\n"
+            f"- **Trail card:** each claim gives a stamp and crates. After stamp {len(DAILY_CARD)} the card starts again.\n{card}\n"
+            + ("- **Gift:** pick one of three. If you do not pick, you get the first one with your next claim.\n" if FEATURE_DAILY_GIFT else "") +
+            f"- **Days claimed:** +1% money and gems for each day you claim, up to {DAILY_STREAK_FULL_DAYS} days, then a little more (at most "
+            f"+{DAILY_STREAK_MAX_BONUS:.0%}). Yours: {_days(days)} = **+{daily_streak_bonus(days):.0%}**.\n"
             + (f"- **Prestige:** +10% for each prestige, up to {PRESTIGE_DAILY_MAX}. Yours: **+{min(pres, PRESTIGE_DAILY_MAX) * 10}%**.\n"
                if prestige_in_reach(uid) else "") +
-            f"- Together that is **x{daily_multiplier(streak, pres):.2f}**.\n"
-            "- If you miss a day, your streak gets a little shorter: 1 day, then 2, then 4, and so on.")
+            f"- Together that is **x{daily_multiplier(days, pres):.2f}**.\n"
+            f"- **Missed days cost nothing.** Your days and your card stay, and the traps catch {DAILY_HUNTS_MISSED} hunts more for each missed day "
+            f"(at most {DAILY_HUNTS_MISSED_MAX}).\n"
+            "- The animals in the traps are money only. They do not count for quests or your collection.")
 
 
 def _howto_vote(uid: str) -> str:
@@ -18112,7 +18340,9 @@ def _howto_vote(uid: str) -> str:
             f"- You can vote every **{VOTE_COOLDOWN_HOURS} hours** on each site, and each site pays its own reward.\n"
             f"- The first claim of the day pays the better crate: one **{VOTE_REWARDS['dbl']['crate']}**. Later claims pay one **{VOTE_REWARDS['dbl']['crate_repeat']}**.\n"
             f"- The first {VOTE_GEM_CLAIMS_PER_DAY} claims of the day also pay gems.\n"
-            f"- Your daily streak raises the money: now **+{daily_streak_bonus(lb_daily_streak(uid)):.0%}**.")
+            + (f"- Vote on both sites and you also get {VOTE_REWARDS['both']['hunts']} hunts of money and one **{VOTE_REWARDS['both']['crate']}**.\n"
+               if len(vote_sites()) > 1 else "") +
+            f"- The days you claimed `/daily` raise the money: now **+{daily_streak_bonus(data[uid].get('daily_streak', 0)):.0%}**.")
 
 RESET_GEM_CAP = 100
 
@@ -18284,6 +18514,16 @@ def build_prestige_confirm_components(user_id: str) -> list:
         {"type": 1, "components": [_mbtn("No, go back", f"nav:prestige:{user_id}"),
                                    _mbtn("Yes, start over", f"prestige:confirm:{user_id}", "prestige", 4)]},
     ]}]
+
+
+def _howto_crates(uid: str) -> str:
+    kinds = (("money", "money"), ("temp_boost", "a boost for some time"), ("item", "an item"), ("perm_boost", "a boost forever"),
+             ("title", "a title"), ("gems", "gems"))
+    odds = "\n".join(f"- **{c}:** " + ", ".join(f"{word} {crate_odds(c)[k]:.0%}" for k, word in kinds if crate_odds(c).get(k))
+                     + (f". Packed: {CRATE_PACKED[c][0]:.0%}" if FEATURE_PACKED_CRATES else "") for c in CRATE_TIERS)
+    return ("You find crates while you hunt. Each crate gives one prize. These are the chances:\n" + odds + "\n"
+            + (f"- A **packed** crate also gives {CRATE_PACK_ITEMS} items.\n" if FEATURE_PACKED_CRATES else "")
+            + "- The money in a crate depends on the level you had when you got it. Keeping crates for later does not make them better.")
 
 
 def _howto_prestige(uid: str) -> str:
@@ -18523,18 +18763,35 @@ def build_crate_result_components(user_id: str, crate_name: str, reward: dict,
         r = extras["gemstone"]
         bonus += f"\n{GEMSTONE_ICONS.get(r, emoji('gem'))} **Bonus:** a {_rarity_label(r)} Gemstone!"
 
+    for n, k in extras.get("items") or []:
+        bonus += f"\n{_use_info(n)[1]} **{k}× {n}**: {_use_info(n)[2]}"
+    title, near = f"{crate_name} Opened!", ""
+    if extras.get("first"):
+        title = "Your first crate!"
+        have, best = data[user_id]["money"], best_tool_tier(user_id)
+        can = [t for t, v in TOOLS.items() if best < v["tier"] < 100 and v["currency"] == "money" and v["price"] <= have]
+        up = next_upgrade_tool(user_id)
+        if can:
+            near = f"\n-# You can buy the **{max(can, key=get_tool_tier)}** now. Open `/shop`."
+        elif up and TOOLS[up]["currency"] == "money":
+            near = f"\n-# You now have {int(have * 100 / TOOLS[up]['price'])}% of the price of the **{up}**."
+    elif extras.get("items"):
+        title = f"{crate_name} Opened! It was packed"
     content = (
-        f"### {crate['emoji']} {crate_name} Opened!\n\n"
-        f"You received:\n{reward_str}{bonus}\n\n"
+        f"### {crate['emoji']} {title}\n\n"
+        f"You received:\n{reward_str}{near}{bonus}\n\n"
         f"-# {crate_name}s left: **{remaining:,}**"
     )
 
     btns = [{"type": 2, "style": 2, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
             {"type": 2, "style": 2, "label": "◀ Craft",
-              "custom_id": f"craft:open:{user_id}"}]
+              "custom_id": f"craft:open:{user_id}"},
+            _how_btn("crates", user_id)]
     if remaining > 0:
         btns.insert(0, {"type": 2, "style": 3, "label": "Open Another",
                          "custom_id": f"crate:open_again:{crate_name}:{user_id}"})
+    if any(n == "Fresh Tracks" for n, _ in extras.get("items") or []):
+        btns.insert(0, _mbtn("Use Fresh Tracks", f"use:card:Fresh Tracks:{user_id}", "fresh_tracks", 3))
 
     return [{"type": 17, "accent_color": crate["color"], "spoiler": False, "components": [
         {"type": 10, "content": content},
@@ -18754,6 +19011,11 @@ def quest_weekly_roll_if_needed(user_id: str):
     WEEKLY_QUEST_TEMPLATES into data[uid]["weekly_quests"]."""
     now = time.time()
     d   = data[user_id]
+    for q in d.get("weekly_quests", []):                       # made before missed days stopped costing anything
+        if q.get("stat") == "daily_streak_reached" and not q.get("completed"):
+            q["stat"], q["target"] = "dailies_claimed_quest", min(5, q["target"])
+            q["progress"] = min(q["progress"], q["target"] - 1)
+            q["description"] = f"Claim your daily reward **{q['target']}** times."
     last_roll = d.get("weekly_quests_last_roll", 0)
     if now - last_roll < WEEK_SECONDS:
         return   # still inside this week's window
@@ -18781,8 +19043,10 @@ def quest_weekly_roll_if_needed(user_id: str):
     existing_templates = [q["template"] for q in active_quests if not q.get("claimed")]
     level  = d.get("level", 1)
     new_qs = roll_weekly_quests(level, existing_templates, _quest_tool_tier(user_id))
+    income = hunt_income_per_min(user_id)
     for q in new_qs:
         q["created_ts"] = now
+        q["money_reward"] = max(q["money_reward"], weekly_quest_money(income))
 
     new_qs = new_qs[:slots_free]
     d["weekly_quests"].extend(new_qs)
@@ -20528,7 +20792,7 @@ HUNTER_LB_STATS = {
 LB_STAT_HINTS = {
     "Total Animals Caught":    "Since your last prestige / reset",
     "Lifetime Animals Caught": "Whole account, never resets",
-    "Daily Streak":            "Current /daily streak; missed days wear it down",
+    "Daily Streak":            "Days you claimed /daily. Off the board after 7 days without a claim",
 }
 
 # Boards of a value that is only meaningful "right now": no Daily / Weekly gain views.
@@ -20536,11 +20800,10 @@ LB_CURRENT_ONLY = {"Daily Streak"}
 
 
 def lb_daily_streak(uid: str) -> int:
-    """The /daily streak a player still holds today. The stored number only changes on a claim, so the wear for
-    missed days is applied here too; otherwise someone who stopped playing would keep their place forever."""
+    """Days claimed, for the board. The number never falls, so whoever stopped claiming for a week leaves the board
+    (they are back, with their number, on the next claim)."""
     d = data[uid]
-    streak = int(d.get("daily_streak", 0) or 0)
-    return calc_streak(d.get("last_daily_date", ""), streak) if streak > 0 else 0
+    return int(d.get("daily_streak", 0) or 0) if d.get("last_daily_date") and daily_days_missed(d["last_daily_date"]) < 7 else 0
 
 LB_PERIOD_LABELS = {"all": "All-Time", "daily": "Today", "weekly": "This Week"}
 
@@ -21665,6 +21928,30 @@ def _apply_reward_simple(user_id: str, reward: dict, source: str = "reward", lev
         else:
             add_item(user_id, reward["name"], reward.get("qty", 1))
 
+def _give_item(user_id: str, name: str, qty: int) -> None:
+    """Items and healing items live in two bags."""
+    if name in HEALING_ITEMS:
+        hi = data[user_id].setdefault("healing_inv", {})
+        hi[name] = hi.get(name, 0) + qty
+    else:
+        add_item(user_id, name, qty)
+
+
+def _crate_pack(user_id: str, crate_name: str) -> list:
+    """The items on top of a packed crate, [(name, how many), ...]; mostly none. Only what this player can use."""
+    chance, pool = CRATE_PACKED.get(crate_name, (0, {}))
+    if random.random() >= chance:
+        return []
+    idle = data[user_id].get("idle", {})
+    camp = idle.get("active") and idle.get("stacks", 0) > 0
+    pool = {n: w for n, w in pool.items() if (n != "Camp Rations" or camp) and (n != "Ammo Pouch" or _pouch_ammo_for(user_id))}
+    return list(Counter(random.choices(list(pool), weights=list(pool.values()), k=CRATE_PACK_ITEMS)).items())
+
+
+def _items_text(items: list) -> str:
+    return ", ".join(f"{_use_info(n)[1]} {k}× {n}" for n, k in items)
+
+
 def _resolve_crate_reward(user_id: str, crate_name: str, earned_level: int | None = None) -> tuple[dict, dict, dict]:
     """Apply a single crate's reward to user_id — money/gems/boost/title plus
     the bonus-gemstone roll, quest progress and stat bookkeeping. Must be
@@ -21672,7 +21959,11 @@ def _resolve_crate_reward(user_id: str, crate_name: str, earned_level: int | Non
     flow and auto-open-on-pickup (Settings). Returns (reward, extras, hp_result)."""
     now_level = data[user_id].get("level", 1)
     level = min(earned_level or now_level, now_level)       # never more than a crate earned today would pay you
-    reward = open_crate(crate_name, crate_value_scale(level))
+    first = (FEATURE_PACKED_CRATES and not data[user_id]["stats"].get("crates_opened", 0) and not data[user_id].get("prestige", 0))
+    if first and crate_name not in FIRST_CRATE_OWN_PRIZE:
+        reward = {"type": "money", "amount": FIRST_CRATE_MONEY_X * crate_value_scale(level)}
+    else:
+        reward = open_crate(crate_name, crate_value_scale(level))
     if reward["type"] == "crate" and level < now_level:     # a crate from inside an old crate is as old as that one
         put_crate_levels(user_id, reward["name"], [level] * reward.get("qty", 1))
 
@@ -21684,6 +21975,10 @@ def _resolve_crate_reward(user_id: str, crate_name: str, earned_level: int | Non
         data[user_id]["_lucky_hammer_active"] = False
 
     _apply_reward_simple(user_id, reward, "crate", level=level)
+    if reward["type"] == "temp_boost" and reward["stat"] == "sell":      # nobody can feel "+15%", so say what it is worth
+        now_sell = get_total_boosts(user_id)["sell"] - reward["amount"]
+        worth = hunt_income_per_min(user_id) * reward["minutes"] * reward["amount"] / (100 + max(0, now_sell))
+        reward["note"] = f"worth about ◈ {_short_num(worth)} if you keep hunting"
 
     data[user_id]["stats"]["crates_opened"] = data[user_id]["stats"].get("crates_opened", 0) + 1
     _hp_result = hunters_path_maybe_complete(user_id)
@@ -21691,7 +21986,10 @@ def _resolve_crate_reward(user_id: str, crate_name: str, earned_level: int | Non
     # ── Bonus roll: decorative gemstone. Trophies no longer drop from
     # crates (2026-09-16) — a trophy now means "I actually defeated this
     # Mythical," so crates can't shortcut that or fake a "discovery."
-    extras: dict = {}
+    extras: dict = {"first": bool(first)}
+    extras["items"] = list(FIRST_CRATE_ITEMS) if first else _crate_pack(user_id, crate_name) if FEATURE_PACKED_CRATES else []
+    for n, k in extras["items"]:
+        _give_item(user_id, n, k)
     crate_rarity = CRATE_RARITY.get(crate_name, "common")
     if random.random() < CRATE_GEMSTONE_CHANCE:
         add_gemstone(user_id, crate_rarity, 1)
@@ -21735,7 +22033,7 @@ async def _open_crates_bulk_and_show(interaction, user_id: str, crate_name: str,
     if crate_name not in CRATE_TIERS:
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Unknown crate.", 0xE74C3C)
         return
-    opened, gems_found, hp_result = [], [], None
+    opened, gems_found, packed, hp_result = [], [], Counter(), None
     async with user_transaction(user_id):
         inv = data[user_id].setdefault("crate_inv", {})
         n = min(int(qty), int(inv.get(crate_name, 0)))
@@ -21745,6 +22043,8 @@ async def _open_crates_bulk_and_show(interaction, user_id: str, crate_name: str,
                 del inv[crate_name]
             reward, extras, hp_result = _resolve_crate_reward(user_id, crate_name, earned)
             opened.append(reward)
+            for n_, k_ in extras["items"]:
+                packed[n_] += k_
             if extras.get("gemstone"):
                 gems_found.append(extras["gemstone"])
     if not opened:
@@ -21754,6 +22054,8 @@ async def _open_crates_bulk_and_show(interaction, user_id: str, crate_name: str,
     shown = [f"* {_fmt_reward(r)}" for r in opened[:15]]
     if len(opened) > 15:
         shown.append(f"-# …and {len(opened) - 15} more")
+    if packed:
+        shown.append(f"\n{emoji('gift')} **Items on top:** {_items_text(list(packed.items()))}")
     stone = (f"\n{emoji('gem')} **Bonus gemstones:** " + ", ".join(_rarity_label(r) for r in gems_found)) if gems_found else ""
     remaining = data[user_id].get("crate_inv", {}).get(crate_name, 0)
     note = f"\n-# You asked for {qty} but only had {len(opened)}." if len(opened) < qty else ""
@@ -22074,8 +22376,7 @@ def load_runtime_state() -> None:
             _record_outage(_alive, time.time())
             if _outages and _outages[-1][1] >= time.time() - 5:
                 _boot_info["down_secs"] = int(time.time() - _alive)
-                print(f"⏱️ Bot was down ~{int((time.time() - _alive) // 60)} min "
-                      f"(days with >=1h downtime don't break daily streaks)")
+                print(f"⏱️ Bot was down ~{int((time.time() - _alive) // 60)} min")
     except (TypeError, ValueError):
         _outages.clear()
     print(f"✅ Runtime state loaded "
@@ -24195,8 +24496,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 else:
                     ok, err = _shop_purchase(owner_id, cur, price, "shop tool", tool_name)
                 if ok:
-                    data[owner_id]["owned_tools"].append(tool_name)
-                    data[owner_id]["tool"] = tool_name
+                    _get_tool(owner_id, tool_name)
             if not ok:
                 await send_ephemeral_v2(interaction, err, 0xE74C3C)
                 return
@@ -24233,8 +24533,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 else:
                     ok, err = _shop_purchase(owner_id, t["currency"], t["price"], "shop tool", tool_name)
                 if ok:
-                    data[owner_id]["owned_tools"].append(tool_name)
-                    data[owner_id]["tool"] = tool_name
+                    _get_tool(owner_id, tool_name)
             if not ok:
                 await send_ephemeral_v2(interaction, err, 0xE74C3C)
                 return
@@ -24492,47 +24791,14 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
  
-        today_str = today_utc()
-        claimed   = False
-        rtype     = "money"
-        amt       = 0
-        streak    = 0
- 
-        if data[owner_id].get("last_daily_date", "") != today_str:
+        claimed = False
+        if data[owner_id].get("last_daily_date", "") != today_utc():
             async with user_transaction(owner_id):
-                # Re-check under the lock so a double-click can't claim twice.
-                if data[owner_id].get("last_daily_date", "") != today_str:
-                    streak = calc_streak(
-                        data[owner_id].get("last_daily_date", ""),
-                        data[owner_id].get("daily_streak", 0),
-                    ) + 1
-                    data[owner_id]["daily_streak"]    = streak
-                    data[owner_id]["last_daily_date"] = today_str
-                    if streak > data[owner_id].get("best_daily_streak", 0):
-                        data[owner_id]["best_daily_streak"] = streak
-                    level    = data[owner_id]["level"]
-                    prestige = data[owner_id].get("prestige", 0)
-                    tier     = get_daily_tier(level)
-                    bonus    = daily_multiplier(streak, prestige) * ev_daily_mult()
-                    rtype    = random.choice(["money", "gems"])
-                    if rtype == "money":
-                        base = random.randint(tier["money_min"], tier["money_max"])
-                        amt  = int(base * bonus)
-                        add_money(owner_id, amt, "daily")
-                        data[owner_id]["total_money_earned"] = (
-                            data[owner_id].get("total_money_earned", 0) + amt
-                        )
-                    else:
-                        base = random.randint(tier["gems_min"], tier["gems_max"])
-                        amt  = int(base * bonus)
-                        add_gems(owner_id, amt, "daily")
-                    claimed = True
+                claimed = claim_daily(owner_id)              # checks the date again under the lock: a double click pays once
             if claimed:
                 quest_progress(owner_id, "dailies_claimed_quest", 1)
-                # Streak quests track the *highest* streak reached, not a running sum.
-                quest_progress(owner_id, "daily_streak_reached",
-                               data[owner_id].get("daily_streak", 0), absolute=True)
-                analytics(owner_id, "daily_claimed", streak=streak, reward=rtype, amount=amt)
+                last = data[owner_id]["daily_last"]
+                analytics(owner_id, "daily_claimed", streak=data[owner_id]["daily_streak"], reward="traps", amount=last["money"])
                 await _referral_check_qualified(owner_id)
 
         _hp_result = None
@@ -24540,17 +24806,18 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await track_activity(owner_id, "daily")
             _hp_result = hunters_path_maybe_complete(owner_id)
         await check_achievements_and_badges(interaction, owner_id)
-        await smart_update_v2(
-            interaction,
-            build_daily_components(
-                owner_id,
-                claimed=claimed,
-                reward_type=rtype,
-                reward_amt=amt,
-                streak=streak,
-            ),
-        )
+        await smart_update_v2(interaction, build_daily_components(owner_id, claimed))
         await _hunters_path_notify(interaction, owner_id, _hp_result)
+        return
+
+    if parts[0] == "daily" and parts[1] == "gift" and len(parts) == 5 and parts[3].isdigit():
+        owner_id = parts[4]
+        if str(interaction.user.id) != owner_id:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+            return
+        async with user_transaction(owner_id):
+            give_daily_gift(owner_id, parts[2], int(parts[3]))
+        await smart_update_v2(interaction, build_daily_components(owner_id))
         return
 
     # ── PRESTIGE ──────────────────────────────
@@ -28249,11 +28516,15 @@ def build_vote_components(user_id: str, got: dict | None = None, note: str = "")
             total["crates"].update(pay["crates"])
             total["items"].update(pay["items"])
         body = f"{head}Thanks for voting!\n**You got:** {vote_pay_text(total)}"
+        if any(pay.get("both") for pay in got.values()):
+            body += "\nThe extra for voting on both sites is in it."
     elif not sites:
         body = (f"{head}Vote for Idle Hunter\nVote rewards are **paused** right now, because votes can't be checked.\n"
                 "You can still vote to support the bot.")
     elif ready:
         body = f"{head}Vote for Idle Hunter\nPress **Vote**, vote on the website, then come back and press **Claim**."
+        if vote_both_open(user_id):
+            body += f"\n**Vote on both** and you also get: {vote_pay_text(vote_both_extra(user_id))}"
     else:
         body = f"{head}You have voted\nThank you! Come back later for another reward."
     comps: list = [{"type": 10, "content": body + (f"\n{note}" if note else "")}]
@@ -29333,7 +29604,7 @@ GIFT_GEMS_DAILY_CAP    = 500
 # level (crate_value_scale) — roomy for real friends, but a fresh account can't funnel a fortune,
 # and a freshly prestiged level-1 account can't take back a billion from an alt in one go: the
 # RECEIVER's cap is sized by the receiver's level too.
-GIFT_MONEY_DAILY_X     = 2000
+GIFT_MONEY_DAILY_X     = 1300
 GIFT_CONFIRM_TTL_S     = 600      # an unconfirmed /gift expires after 10 minutes
 
 
@@ -29824,6 +30095,7 @@ _ITEM_SOURCE_LINES = {
     "Hunter's Stim":    "Epic+ Crates · winning a danger encounter (~10%)",
     "Signal Flare":     "Locating a mythic while tracking (~15%) · Rare Crates",
     "Bloodhound Scent": "Craft 5 Epic Shards in `/craft` · Legendary Crates",
+    "Fresh Tracks":     "Your first crate · the /daily gift · some crates",
     "Scent Lure":       "Uncommon+ Crates · a daily quest reward",
     "Danger Whistle":   "Winning a danger encounter (~20%) · Rare Crates",
     "Rare Bait":        "Craft 3 Uncommon Crystals in `/craft` · Rare Crates",
@@ -30301,6 +30573,18 @@ async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: 
         elif item_name == "Hunter's Stim":
             set_item_buff(user_id, "hunters_stim", HUNTERS_STIM_MINUTES)
             msg = f"{it['emoji']} Jolted up — **+{HUNTERS_STIM_PCT}% damage dealt** for {HUNTERS_STIM_MINUTES} min, in any danger encounter."
+
+        elif item_name == "Fresh Tracks":
+            biome = data[user_id].get("biome", "village")
+            if data[user_id].get("_fresh_tracks"):
+                msg, color, consume = f"{emoji('cross_mark')} You already follow fresh tracks. Go hunting first.", 0xE74C3C, False
+            else:
+                data[user_id]["_fresh_tracks"] = True
+                _, is_new = fresh_tracks_target(user_id, biome)
+                where = "On the Explore map, follow the golden footprints to it." if explore_enabled(user_id) else "Go hunting now."
+                msg = (f"{it['emoji']} You found fresh tracks! Your next hunt in **{BIOME_NAMES[biome]}** finds "
+                       + ("an animal **you do not have yet**" if is_new else "the **rarest animal** there")
+                       + f", as a Perfect Catch. {where}")
 
         elif item_name in _TEMP_BOOST_ITEMS:
             stat, amount, minutes, verb = _TEMP_BOOST_ITEMS[item_name]

@@ -486,7 +486,7 @@ def test_a_hit_is_a_real_single_animal_hunt_and_lands_in_the_catch_list():
         assert st["bag"][0]["name"] == COMMON
         assert all(a["name"] != COMMON or (a["x"], a["y"]) != (st["x"] + 1, st["y"]) for a in st["animals"])   # the one you shot is gone
         panel = json.dumps(app.build_explore_components(U), ensure_ascii=False)
-        assert "You caught" in panel and COMMON in panel and "Explore bonus" in panel
+        assert "You caught" in panel and COMMON in panel and "Walking bonus" in panel
         assert "Caught this trip" not in panel and "🎒" not in panel                # no running inventory in the panel
         # the cooldown is the real hunt cooldown
         _calm(st, name=COMMON, dx=1)
@@ -2245,7 +2245,7 @@ def test_there_is_no_generic_tree_any_more():
 
 
 def test_explore_pays_about_twice_classic_per_minute_through_a_per_tool_multiplier():
-    assert app.EXPLORE_REWARD_MULT == 14 and app.EXPLORE_MULTI_GAIN == 0.5
+    assert app.EXPLORE_MONEY_MULT == 16 and app.EXPLORE_REWARD_MULT == 14 and app.EXPLORE_MULTI_GAIN == 0.5     # money, XP
     d = _fresh()                                      # a vehicle only speeds up Quick Hunt, so Explore pays that much more with one
     d["vehicle"] = "None"
     assert app.explore_vehicle_mult(U) == 1.0
@@ -2253,7 +2253,7 @@ def test_explore_pays_about_twice_classic_per_minute_through_a_per_tool_multipli
     assert app.explore_vehicle_mult(U) == 1.8
     d["vehicle"] = "Pickup Truck"
     assert 1.2 < app.explore_vehicle_mult(U) < 1.4
-    # one animal, a 2-catch tool (Longbow): 14 x 2
+    # one animal, a 2-catch tool (Longbow): 16 x 2
     d = _armed("Longbow", 20)
     with terrain(), still_world():
         st = app._ex_state(U)
@@ -2265,10 +2265,10 @@ def test_explore_pays_about_twice_classic_per_minute_through_a_per_tool_multipli
         finally:
             random.random = real
         c = out["result"]["catches"][0]
-        assert c["explore_mult"] == 28.0 and "×28" in st["msg"]
+        assert c["explore_mult"] == 32.0 and "×32" in st["msg"]
     base = int(gd.ANIMAL_DATA[COMMON]["value"])
-    assert c["sell_value"] >= base * 28 * 0.9                                   # (boosts and Perfect Catches only add to it)
-    # a cone that takes two animals (Shotgun, 3 catches): the shot pays 14 x 3 x 1.5 in all, shared out
+    assert c["sell_value"] >= base * 32 * 0.9                                   # (boosts and Perfect Catches only add to it)
+    # a cone that takes two animals (Shotgun, 3 catches): the shot pays 16 x 3 x 1.5 in all, shared out
     _armed("Shotgun", 20)
     with terrain(), still_world():
         st = app._ex_state(U)
@@ -2281,7 +2281,7 @@ def test_explore_pays_about_twice_classic_per_minute_through_a_per_tool_multipli
         finally:
             random.random = real
         mults = [c["explore_mult"] for c in out["result"]["catches"]]
-        assert mults == [31.5, 31.5] and sum(mults) == 63.0                     # 63 = 14 x 3 x 1.5
+        assert mults == [36.0, 36.0] and sum(mults) == 72.0                     # 72 = 16 x 3 x 1.5
     # classic hunts are untouched
     d = _fresh(level=300)
     d["hunt_cd"] = 0
@@ -3187,7 +3187,7 @@ def test_a_fight_won_from_explore_is_an_explore_catch_with_drops_and_a_way_back(
     assert out["shard_drops"] and out["crate_drops"]["Common Crate"] == app.EXPLORE_DROP_ROLLS
     assert st["bag"][-1]["name"] == animal
     mc = gd.TOOLS["Longbow"].get("multi_catch", 1)
-    assert out["explore_mult"] == app.EXPLORE_REWARD_MULT * mc >= app.ANIMAL_ENCOUNTER_REWARD_MULT
+    assert out["explore_mult"] == app.EXPLORE_MONEY_MULT * mc >= app.ANIMAL_ENCOUNTER_REWARD_MULT
     card = json.dumps(app.build_animal_fight_outcome_components(U, out), ensure_ascii=False)
     assert "Back to the map" in card and "Shards:" in card and "Crate:" in card
 

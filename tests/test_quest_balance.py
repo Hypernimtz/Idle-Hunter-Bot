@@ -182,7 +182,7 @@ def test_quest_money_tracks_biome_earning_power_not_raw_level():
     hunt = next(t for t in gd.QUEST_TEMPLATES if t["id"] == "hunt_any")
     money = {lvl: gd.generate_quest(hunt, lvl, tool_tier=19)["money_reward"] for lvl in (1, 50, 200, 500, 1000)}
     assert money[1] < 1_000                                   # was 5,100 on a 150-coin start
-    assert money[1000] < 600_000                              # was 1.89M
+    assert money[1000] < 800_000                              # was 1.89M
     assert list(money.values()) == sorted(money.values())     # still grows as the player does
     # 60 hunts at the top biome earns >= 3x what the quest pays on top
     assert 60 * gd.crate_value_scale(1000) > 3 * money[1000]
@@ -193,7 +193,7 @@ def test_sell_quest_targets_are_sized_in_catches_of_the_players_biome():
         t = next(x for x in pool if x["id"] == tid)
         q1 = gd.generate_quest(t, 1)
         assert q1["target"] <= t["money_catches"] * gd.crate_value_scale(1) * 1.05
-        assert q1["target"] < 100_000
+        assert q1["target"] < 150_000
         q1000 = gd.generate_quest(t, 1000)
         assert q1000["target"] > 50 * q1["target"]
 
