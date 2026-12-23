@@ -641,7 +641,7 @@ def test_invite_and_refer_have_a_message_to_copy_with_the_code():
     _user(A)
     t = _blob(run(app._refer_panel(A)))
     code = run(app._referral_get_code(A))
-    assert "sometimes bigfoot fights back" in t and code and f"type /refer {code} and we both get a reward" in t
+    assert "sometimes bigfoot fights back" in t and code and f"type /refer {code} and we both get a reward when you reach level {gd.REFERRAL_QUALIFY_LEVEL}" in t
     assert "/refer" not in app.friend_message("") and "integration_type=1" in app.friend_message("")
 
 

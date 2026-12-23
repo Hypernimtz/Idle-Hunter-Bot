@@ -11699,7 +11699,8 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
     if hp < mx * 0.6 and _ex_heal_item(user_id) and not over:
         move_row.append(_b("Heal", "heal", 3, "adhesive_bandage"))
     if st.get("back") and not over:
-        text = f"You are still on a trip, {_ex_summary(st, header=False)}\n🧭 **{steps_left}** steps left"
+        so_far = _ex_summary(st, header=False)
+        text = f"**You are still on this trip.** {so_far[0].upper()}{so_far[1:]}\n🧭 **{steps_left}** steps left"
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
             *blocks, {"type": 10, "content": text},
             {"type": 1, "components": [_b("Go on", "goon", 3), _b("New trip", "new", 1),
@@ -12141,7 +12142,7 @@ def friend_message(code: str = "") -> str:
     return ("**Send this to a friend** (copy it):\n```\n"
             "there's a hunting game on discord, you press a button and sometimes bigfoot fights back. try /hunt with me\n"
             f"add it here: {user_install_url()}\n"
-            + (f"then type /refer {code} and we both get a reward\n" if code else "") + "```")
+            + (f"then type /refer {code} and we both get a reward when you reach level {REFERRAL_QUALIFY_LEVEL}\n" if code else "") + "```")
 
 
 def build_refer_components(user_id: str, code: str,
