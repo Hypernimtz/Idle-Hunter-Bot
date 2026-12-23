@@ -1335,7 +1335,7 @@ def _guide_bar(have: int, total: int, width: int = 14) -> str:
 def _events_idle_panel(user_id: str) -> list:
     """The Events screen when no limited-time event is running (build_events_components puts today's theme on top)."""
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": f"-# {emoji('earth')} No big event right now — you'll get a message when one starts.\n"
+        {"type": 10, "content": f"-# {emoji('earth')} No big event right now. You get a message when one starts.\n"
                                 f"-# {CHRONICLE_INTRO}"},
         {"type": 14, "divider": True, "spacing": 1},
         _ev3_nav_row(user_id),
@@ -1360,6 +1360,13 @@ def build_events_components(user_id: str) -> list:
     if _panel_text_len(comps) + _panel_text_len(lead) <= 4000:
         comps[0]["components"] = lead + [{"type": 14, "divider": True, "spacing": 2}] + comps[0]["components"]
     return comps
+
+
+def _event_game_first(content: str, game: list, nav: dict) -> list:
+    """A mini-game panel: the state, the buttons that play it, then how to play."""
+    state, _, how = content.partition("**How to play**\n")
+    return [{"type": 10, "content": state.rstrip()}, {"type": 14, "divider": True, "spacing": 1}, *game,
+            {"type": 14, "divider": True, "spacing": 1}, {"type": 10, "content": "**How to play**\n" + how}, nav]
 
 
 def _build_event_panel(user_id: str, reserve: int = 0) -> list:
@@ -1458,20 +1465,18 @@ def _build_fox_panel(user_id: str) -> list:
         f"-# {st['lead']} lengths ahead" + ("" if st.get('perfect', True) else " · trail broken (no *Outfoxed* this run)") + "\n"
         f"-# {emoji('gift')} Parcel tokens: **{st.get('parcels',0)}** · recovered **{st.get('recovered',0)}**"
         + (f" (need {FOX_TITLE_AT} clean for *Outfoxed*)" if st.get('recovered',0) < FOX_TITLE_AT else "") + "\n"
-        f"-# {emoji('animal_fallback')} Tracking runs left today: **{left}/{FOX_ATTEMPTS_DAY}** · {_event_end_line(ev)[2:]}\n\n"
+        f"-# {emoji('animal_fallback')} Tracking runs left today: **{left}/{FOX_ATTEMPTS_DAY}** · {_event_end_line(ev)[3:]}\n\n"
         f"**How to play**\n"
         f"-# Pick a route below — each one tries to close the fox's lead (safer routes close less, risky ones more but can lose ground). "
         f"Get the lead to **0** to recover a parcel (a **parcel token**, sometimes a crate).\n"
         f"-# You have {FOX_ATTEMPTS_DAY} runs a day. Recover **{FOX_TITLE_AT}** parcels without a broken trail for the *Outfoxed* title. "
         f"Spend parcel tokens in the **Event Shop**. Nothing you own is ever at risk."
     )
-    rows = [{"type": 10, "content": content}, {"type": 14, "divider": True, "spacing": 1}]
-    rows.append({"type": 1, "components": [
+    game = [{"type": 1, "components": [
         {"type": 2, "style": 3 if k == "steady" else 1 if k == "wait" else 4,
          "label": v["label"], "custom_id": f"event:fox:{k}:{user_id}"}
-        for k, v in FOX_ROUTES.items()]})
-    rows.append({"type": 1, "components": [_event_shop_btn(user_id, "thieving_fox"),
-                                           _back_row(user_id)["components"][0]]})
+        for k, v in FOX_ROUTES.items()]}]
+    rows = _event_game_first(content, game, {"type": 1, "components": [_event_shop_btn(user_id, "thieving_fox"), _mbtn("Menu", f"nav:menu:{user_id}", "home")]})
     return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": rows}]
 
 # ── 🏴‍☠️ Shipwreck Scramble ─────────────────────────────────
@@ -1509,25 +1514,23 @@ def _build_shipwreck_panel(user_id: str) -> list:
     left = _event_attempts_left(user_id, SHIP_DIVES_DAY)
     content = (
         f"# `🏴‍☠️` {ev['name']}\n{EVENTS['shipwreck']['blurb']}\n\n"
-        f"`⚓` **Unbanked salvage:** {st.get('unbanked',0)}  (at risk on deep dives)\n"
-        f"{emoji('bank')} **Banked salvage:** {st.get('banked',0)}  (safe — spend it in the shop)\n"
-        f"-# `🤿` Dives left today: **{left}/{SHIP_DIVES_DAY}** · {_event_end_line(ev)[2:]}\n"
+        f"`⚓` **Unbanked salvage:** {st.get('unbanked',0)} (at risk on deep dives)\n"
+        f"{emoji('bank')} **Banked salvage:** {st.get('banked',0)} (safe, spend it in the shop)\n"
+        f"-# `🤿` Dives left today: **{left}/{SHIP_DIVES_DAY}** · {_event_end_line(ev)[3:]}\n"
         f"-# Nothing you own or bought is ever at risk — only unbanked salvage.\n\n"
         f"**How to play**\n"
         f"-# Choose a dive spot: each adds **unbanked salvage** (shallow = small and safe, deep = bigger but a beam can collapse "
         f"and you drop part of your unbanked pile).\n"
         f"-# Press **Bank Salvage** to make it safe, then spend banked salvage in the **Event Shop**. {SHIP_DIVES_DAY} dives a day."
     )
-    rows = [{"type": 10, "content": content}, {"type": 14, "divider": True, "spacing": 1}]
-    rows.append({"type": 1, "components": [
+    game = [{"type": 1, "components": [
         {"type": 2, "style": 3 if k == "deck" else 2 if k == "cabins" else 4,
          "label": v["label"], "custom_id": f"event:ship:{k}:{user_id}"}
-        for k, v in SHIP_SPOTS.items()]})
-    rows.append({"type": 1, "components": [
+        for k, v in SHIP_SPOTS.items()]},
+        {"type": 1, "components": [
         {"type": 2, "style": 1, "label": "Bank Salvage", "emoji": emoji_partial('bank'), "custom_id": f"event:ship:bank:{user_id}",
-         "disabled": st.get("unbanked", 0) <= 0},
-        _event_shop_btn(user_id, "shipwreck"),
-        _back_row(user_id)["components"][0]]})
+         "disabled": st.get("unbanked", 0) <= 0}]}]
+    rows = _event_game_first(content, game, {"type": 1, "components": [_event_shop_btn(user_id, "shipwreck"), _mbtn("Menu", f"nav:menu:{user_id}", "home")]})
     return [{"type": 17, "accent_color": 0x2C6E8F, "spoiler": False, "components": rows}]
 
 # ── 🦆 Duck Takeover ─────────────────────────────────────────
@@ -1620,7 +1623,7 @@ def _build_duck_panel(user_id: str) -> list:
         f"`🍞` **Your breadcrumbs:** {st.get('bread',0)} · contributed **{st.get('contrib',0)}**"
         + (f" {emoji('check_mark')} (qualifies for the reward)" if st.get('contrib',0) >= DUCK_CONTRIB_MIN else f" (need {DUCK_CONTRIB_MIN} to earn the ending reward)") + "\n\n"
         f"**The flock is {int(100*min(1, comm['progress']/max(1,comm['goal'])))}% fed**\n"
-        f"{_progress_bar(comm['progress'], comm['goal'])}\n-# {comm['progress']:,}/{comm['goal']:,} crumbs · {_event_end_line(ev)[2:]}\n\n"
+        f"{_progress_bar(comm['progress'], comm['goal'])}\n-# {comm['progress']:,}/{comm['goal']:,} crumbs · {_event_end_line(ev)[3:]}\n\n"
         f"**Vote:** {tally}" + end_line + "\n\n"
         f"**How to play**\n"
         f"-# **Hunt** to find Bread Crumbs (they drop on successful hunts, capped per day), then press **Feed the Ducks** "
@@ -1628,14 +1631,13 @@ def _build_duck_panel(user_id: str) -> list:
         f"-# **Vote** once on how the takeover ends. When the flock is fed everyone who contributed **{DUCK_CONTRIB_MIN}+** "
         f"crumbs gets the ending's title and the Bread Winner badge."
     )
-    rows = [{"type": 10, "content": content}, {"type": 14, "divider": True, "spacing": 1}]
-    rows.append({"type": 1, "components": [
+    game = [{"type": 1, "components": [
         {"type": 2, "style": 2, "label": DUCK_ENDINGS[o]["label"], "disabled": voted or bool(ev.get("ending")),
-         "custom_id": f"event:duck:vote:{o}:{user_id}"} for o in DUCK_ENDINGS]})
-    rows.append({"type": 1, "components": [
+         "custom_id": f"event:duck:vote:{o}:{user_id}"} for o in DUCK_ENDINGS]},
+        {"type": 1, "components": [
         {"type": 2, "style": 3, "label": "🍞 Feed the Ducks", "custom_id": f"event:duck:feed:{user_id}",
-         "disabled": st.get("bread", 0) <= 0},
-        _back_row(user_id)["components"][0]]})
+         "disabled": st.get("bread", 0) <= 0}]}]
+    rows = _event_game_first(content, game, {"type": 1, "components": [_mbtn("Menu", f"nav:menu:{user_id}", "home")]})
     return [{"type": 17, "accent_color": 0xF1C40F, "spoiler": False, "components": rows}]
 
 # ── shared event shop ───────────────────────────────────────
@@ -2192,7 +2194,7 @@ def _ev3_clue_answer(uid: str, ev: dict, spec: dict, slot: int, value: str) -> d
         cs["pts"] = pts
         lines = _ev3_award(uid, spec, pts)
         name = BIOME_NAMES.get(puz["answer"], puz["answer"])
-        return {"msg": f"{emoji('check_mark')} **Correct — {name}!** You needed **{cs['n']}** clue(s): **+{pts} {_token_name(spec, pts)}**.", "lines": lines}
+        return {"msg": f"{emoji('check_mark')} **Correct — {name}!** You needed **{cs['n']}** clue{'s' if cs['n'] != 1 else ''}: **+{pts} {_token_name(spec, pts)}**.", "lines": lines}
     name = BIOME_NAMES.get(puz["answer"], puz["answer"])
     return {"msg": f"{emoji('cross_mark')} Not quite — it was **{name}**. Try tomorrow's.", "lines": []}
 
@@ -2358,7 +2360,7 @@ def _ev3_fire_gather(uid: str, ev: dict, spec: dict) -> dict:
     dd["wood"] = dd.get("wood", 0) + got
     st["wood"] = st.get("wood", 0) + got
     mark_user_dirty(uid)
-    return {"msg": f"🪵 You gather **{got}** firewood from {len(ready)} challenge(s).", "lines": []}
+    return {"msg": f"🪵 You gather **{got}** firewood from {len(ready)} challenge{'s' if len(ready) != 1 else ''}.", "lines": []}
 
 
 def _ev3_fire_donate(uid: str, ev: dict, spec: dict) -> dict:
@@ -2546,7 +2548,8 @@ def _ev3_head(uid: str, ev: dict, spec: dict, st: dict) -> str:
     left_h = max(0, (ev["ends_ts"] - time.time()) // 3600)
     return (f"# {ev_icon(spec)} {spec['name']}\n{spec['blurb']}\n"
             f"-# Chapter {spec['chapter']} of *{ED.SEASON['title']}* · ends <t:{int(ev['ends_ts'])}:R>\n\n"
-            f"**{tok_name}:** {st['prog']}/{spec['token_cap']} {bar} · to spend: **{_ev3_balance(st)}**{story}")
+            f"**{tok_name}:** {st['prog']}/{spec['token_cap']} {bar}"
+            + (f" · to spend: **{_ev3_balance(st)}**" if _ev3_balance(st) else "") + story)
 
 
 def _ev3_reward_label(r: dict) -> str:
@@ -2585,7 +2588,7 @@ def _ev3_howto(spec: dict, *, compact: bool = False) -> str:
     if spec.get("rounds_day"):
         limits.append(f"{spec['rounds_day']} rounds a day")
     if spec.get("puzzles_day"):
-        limits.append(f"{spec['puzzles_day']} puzzle(s) a day")
+        limits.append(f"{spec['puzzles_day']} puzzle{'s' if spec['puzzles_day'] != 1 else ''} a day")
     if limits:
         lines.append("-# Daily limit: " + ", ".join(limits) + ".")
     if spec.get("shop"):
@@ -2602,7 +2605,7 @@ def _ev3_nav_row(uid: str, spec: dict | None = None, extra: list | None = None) 
               "custom_id": f"ev3:chron:open:{uid}"},
              {"type": 2, "style": 2, "label": "Daily Theme", "emoji": emoji_partial("calendar"),
               "custom_id": f"ev3:theme:{uid}"},
-             {"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"nav:menu:{uid}"}]
+             _mbtn("Menu", f"nav:menu:{uid}", "home")]
     return {"type": 1, "components": btns[:5]}
 
 
@@ -2673,7 +2676,7 @@ _EV3_CLUE_HELP = {
                "Jungle = SE Asia & Japan, Swamp = SE Australia, Volcanic = Anatolia, Cursed Ruins = Greece, "
                "Rainbow = Caribbean, Abyssal = Mediterranean deep, Celestial = Himalayas. "
                "Clue 1 is the mood of the land, clue 2 names the place, clue 3 is a nudge."),
-    "tracks": ("Clue 1 is the ground — it points to a region (see the real-place list under Wanted). Clue 2 is the "
+    "tracks": ("Clue 1 is the ground — it points to a region on the map. Clue 2 is the "
                "animal's temper (passive / skittish / defensive / aggressive / predator) and how rare it is. "
                "Clue 3 gives the name's length and first letter — pick the option that fits."),
     "night":  ("Clue 1 is the sound (howl = wolf/dingo, roar = big cat, hoot = owl, bugle = elk, thump = hare, "
@@ -2727,7 +2730,7 @@ def _ev3_deduce_body(uid: str, ev: dict, spec: dict, st: dict) -> tuple[str, lis
     sheet = "\n".join(f"**{n}** — {puz['table'][i]['tool']} · {puz['table'][i]['place']} · {puz['table'][i]['item']}"
                       for i, n in enumerate(puz["names"]))
     clues = "\n".join(f"**Testimony {i + 1}.** {puz['clues'][i]}" for i in range(vis))
-    later = f"\n-# {3 - vis} more statement(s) arrive on later days." if vis < 3 else ""
+    later = f"\n-# {3 - vis} more statement{'s come' if 3 - vis != 1 else ' comes'} on later days." if vis < 3 else ""
     state = ""
     if st.get("accused_right"):
         state = f"\n{emoji('check_mark')} **Case closed — it was {puz['names'][puz['culprit']]}.**"
@@ -2831,10 +2834,9 @@ def _build_ev3_panel(uid: str, ev: dict, spec: dict, *, reserve: int = 0) -> lis
     if len(howto) > room:
         howto = ""
     out = [{"type": 10, "content": content[:3900]}, {"type": 14, "divider": True, "spacing": 1}]
+    out += [{"type": 10, "content": body[:3900]}, *rows]                                # what to press first, how it works under it
     if howto:
-        out += [{"type": 10, "content": howto}, {"type": 14, "divider": True, "spacing": 1}]
-    out += [{"type": 10, "content": body[:3900]}, {"type": 14, "divider": True, "spacing": 1}]
-    out += rows
+        out += [{"type": 14, "divider": True, "spacing": 1}, {"type": 10, "content": howto}]
     if first and len(spec["intro"]) + 40 <= room - len(howto):      # the opening scene, once, under the game (it stays in the Chronicle)
         out += [{"type": 14, "divider": True, "spacing": 1},
                 {"type": 10, "content": f"-# {emoji('book')} **The story**\n{spec['intro']}"}]
@@ -3719,10 +3721,10 @@ def _ev3_conquest_body(uid: str, ev: dict, spec: dict, st: dict) -> tuple[str, l
     b_txt = "\n".join(f"{i}. **{t}** — {p}" for i, (t, p) in enumerate(board[:5], 1)) or "-# No beacons lit yet."
     mine = next((p for t, p in board if t == tn), 0)
     pend = cs["pending"].get(uid, 0)
-    txt = (f"**{tn}** — **{len(cs['lit'])}** beacon(s) lit · target scales to your tribe's active hunters (min {spec['min_hunters']})\n"
+    txt = (f"**{tn}** — **{len(cs['lit'])}** beacon{'s' if len(cs['lit']) != 1 else ''} lit · target scales to your tribe's active hunters (min {spec['min_hunters']})\n"
            + "\n".join(lines)
            + f"\n\n**Leaderboard**\n{b_txt}\n-# Top three tribes win banner colours and titles when Conquest ends."
-           + (f"\n-# {pend} point(s) from beacons your tribe lit will land on your next hunt." if pend else ""))
+           + (f"\n-# {pend} point{'s' if pend != 1 else ''} from beacons your tribe lit will land on your next hunt." if pend else ""))
     return txt, []
 
 
@@ -26412,7 +26414,7 @@ async def settings_cmd(interaction: discord.Interaction):
     if not user_id: return
     await send_v2_followup(interaction, build_settings_components(user_id))
 
-@bot.tree.command(name="events", description="View ongoing global events")
+@bot.tree.command(name="events", description="See what is on now and take part")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def events_cmd(interaction: discord.Interaction):
