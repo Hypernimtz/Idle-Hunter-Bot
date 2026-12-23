@@ -33673,7 +33673,7 @@ from game_data import RARITY_PICK_WEIGHT, TEAM_FIELD_SEEDS
 FEATURE_TEAM_HUNT = _flag("FEATURE_TEAM_HUNT")
 TEAM_MAX          = 4
 TEAM_MAX_PEOPLE   = 8               # different people in one trip, counting those who left again
-TEAM_ROUNDS       = (6, 6, 7)       # rounds per field
+TEAM_ROUNDS       = (7, 7, 8)       # rounds per field
 TEAM_REACH        = 3               # every tool hits this far
 TEAM_NOTICE       = 2               # an animal runs when a hunter is this close
 TEAM_ROUND_S      = float(os.getenv("TEAM_ROUND_S", "12"))
@@ -33847,7 +33847,7 @@ def _tm_sit(p: dict, uid: str) -> None:
 
 def _tm_pick_animal(biome: str, group: str, rng=random) -> str:
     roster = [a for a in BIOME_ANIMALS[biome] if ANIMAL_DATA[a].get("rarity", "common") in TEAM_RARITIES[group]]
-    if not roster:                    # the last regions have no common animals: take the plainest ones they have
+    if len(roster) < 3:               # a region with hardly any of these: the plainest (or the finest) four it has
         order = {r: i for i, r in enumerate(RARITY_PICK_WEIGHT)}
         ranked = sorted(BIOME_ANIMALS[biome], key=lambda a: order.get(ANIMAL_DATA[a].get("rarity", "common"), 0))
         roster = ranked[-4:] if group == "big" else ranked[:4]
@@ -33872,7 +33872,7 @@ def _tm_new_field(p: dict, rng=random) -> None:
     spots = [c for c in far if 1 <= c[0] <= 5]
     rng.shuffle(spots)
     spots += [c for c in far if c not in spots]
-    needs = TEAM_ANIMALS[max(1, min(TEAM_MAX, len(people)))][f]
+    needs = TEAM_ANIMALS[max(1, len(people))][f]
     for i, need in enumerate(needs):
         big = f == 2 and i == len(needs) - 1
         name = (p.get("rival") if big and p.get("rival") else None) or _tm_pick_animal(p["region"], "big" if big else "one" if need == 1 else "two", rng)

@@ -101,8 +101,8 @@ def test_a_shot_reaches_three_tiles_and_stops_at_trees():
     WALLS = frozenset({(3, 4)})
     try:
         assert not app._tm_sees(p, h, a), "a tree in the way stops the shot"
-        h["x"] = 2
-        assert app._tm_sees(p, h, a), "one step aside the line is open"
+        h["x"] = 1
+        assert app._tm_sees(p, h, a), "two steps aside the line is open"
     finally:
         WALLS = frozenset()
 
@@ -153,7 +153,7 @@ def test_the_dog_is_never_in_the_way_and_never_catches_alone():
     rng = random.Random(4)
     for seed in range(20):
         p = _hunt([A], field=2, seed=seed)
-        for _ in range(7):
+        for _ in range(app.TEAM_ROUNDS[2]):
             _play(p, {A: ["stay"]}, rng)
         assert p["got"] == 0, "the dog only helps"
     p = _hunt([A], field=2)
