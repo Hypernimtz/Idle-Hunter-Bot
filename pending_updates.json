@@ -398,5 +398,35 @@
     "key": "2026-12-23-safer-bets-and-explore",
     "title": "Safer bets, better Explore",
     "message": "• Betting half of your money or more? The bot asks you first. After a yes it stays quiet for 10 minutes.\n• **Explore**: your very first trip starts with an animal close to you.\n• Grey arrows say what is in the way.\n• Opening the map again no longer shows an old catch."
+  },
+  {
+    "key": "2026-12-hunt-together",
+    "title": "Hunt together!",
+    "message": "• Type `/team` or press **Hunt together**. You and up to 3 friends hunt on one small map.\n• The rings over an animal show how many hunters it needs. All rings full? Everybody press **Fire**!\n• No friend here? Your dog helps you.\n• Friends give you up to 40% more pay.\n• The big animal got away? Press **Again**. It comes back."
+  },
+  {
+    "key": "2026-12-hunting-pays-more",
+    "title": "Hunting pays more",
+    "message": "• Rare, Epic and Legendary animals sell for much more.\n• Better tools earn more, and the shop shows how much money each one makes per hunt.\n• Crates give more money. Some have 2 more items inside.\n• **Explore** pays up to 2x as much as a quick hunt. Press **Explore** after a hunt to try it.\n• The highest bet in `/gamble` has changed a little."
+  },
+  {
+    "key": "2026-12-new-daily-and-votes",
+    "title": "New daily and votes",
+    "message": "• `/daily`: your traps catch animals for you. Get the money of 50 to 70 of your own hunts, a crate, and pick 1 of 3 gifts.\n• Missed a day? You lose nothing. Your card with 7 stamps waits for you.\n• `/vote`: all sites on one screen. Each vote pays as much as 20 of your hunts.\n• Press **Remind me** on `/daily` or `/vote` to get a message when it is ready."
+  },
+  {
+    "key": "2026-12-the-one-that-got-away",
+    "title": "The one that got away",
+    "message": "• When a Mythical beats you, it stays loose in your server, hurt, with your 🥾 boot.\n• A friend can go after it. If they win, they get the bounty and you get your money and your boot back. If they lose, they lose no money.\n• **Help a friend**: press **Help** on a friend's Mythical fight. You see what comes next and point at a move. You may lie, but everybody sees how often you were right."
+  },
+  {
+    "key": "2026-12-crowns-and-camp-visits",
+    "title": "Crowns and camp visits",
+    "message": "• 👑 Catch a Rare animal or better and you hold that region in your server. A rarer animal takes the crown. Same rarity? The newer catch takes it. New crowns every day, see `/world`.\n• 🔥 **Stop by** a friend's camp. Their hunters bring one hour of animals at once, and you get a small gift. You can help at 3 camps a day."
+  },
+  {
+    "key": "2026-12-better-for-servers",
+    "title": "Better for servers",
+    "message": "• The weekly server goal now counts hunts, up to 30 a day for each hunter. It starts with the next week.\n• `/leaderboard` opens on your server and shows how much you need to pass the next hunter.\n• `/help` starts with the 6 things you need first.\n• Friendly duels are open from level 1. Until level 5 they are practice.\n• **Show Off** your first Rare animal, your first Epic animal and every finished region.\n• Do you manage a server? Press **For server owners** in `/help`. You can start a drop with your own game money there."
   }
 ]
