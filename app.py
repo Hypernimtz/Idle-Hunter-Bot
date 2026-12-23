@@ -1074,20 +1074,79 @@ def one_hunt_money(user_id: str) -> float:
     return hunt_income_per_min(user_id) * _income_cycle_s(user_id) / 60
 
 
+def _hunt_money(user_id: str, biome: str, tool: str, ammo_sell: int = 0, ammo_luck: int = 0) -> float:
+    """◈ one Quick Hunt in this region pays on average with this tool and the player's lasting boosts."""
+    b    = get_total_boosts(user_id)
+    t    = TOOLS.get(tool, {})
+    sell = b.get("p_sell", 0) + b.get("t_sell", 0) + b.get("prestige_b", 0) + ammo_sell
+    luck = b.get("p_luck", 0) + b.get("t_luck", 0) + b.get("prestige_b", 0) + t.get("boost_luck", 0) + ammo_luck
+    return (biome_catch_value(biome) * t.get("multi_catch", 1) * tool_pay(tool) * ACTIVE_HUNT_SELL_MULT
+            * (1 + sell / 100) * (1 + 2 * rare_catch_chance(luck)))
+
+
+def _own_best_region(user_id: str) -> str:
+    """The best region this player's level and best owned tool open."""
+    tier = best_tool_tier(user_id)
+    return next((b for b, lvl in reversed(BIOME_LEVELS) if data[user_id].get("level", 1) >= lvl and BIOME_TOOL_TIER.get(b, 1) <= tier),
+                BIOME_LEVELS[0][0])
+
+
+def tool_hunt_money(user_id: str, tool: str) -> int:
+    """◈ per hunt with this tool in the player's best region, its best coin ammo bought and paid: what the shop compares."""
+    biome = _own_best_region(user_id)
+    n = TOOLS[tool].get("multi_catch", 1)
+    pays = [_hunt_money(user_id, biome, tool)] + [
+        _hunt_money(user_id, biome, tool, ammo_sell_boost(user_id, a), AMMO[a].get("boost_luck", 0)) - n * AMMO[a]["price"]
+        for a in get_ammo_for_tool(tool) if AMMO[a]["currency"] == "money"]
+    return int(max(pays))
+
+
+def tool_pay_line(user_id: str, tool: str) -> str:
+    """"Per hunt: about ◈ 980 (your Spear: ◈ 660, +48%)" for a tool better than the best one owned; without the bracket for others."""
+    best = max([t for t in data[user_id].get("owned_tools", []) if t in TOOLS] + ["Bare Hands"], key=get_tool_tier)
+    if TOOLS[tool]["tier"] >= 100:
+        return ""                                               # the Nuke is a trophy, fired with gem ammo
+    now = tool_hunt_money(user_id, tool)
+    line = f"Per hunt: about ◈ {_short_num(now)}"
+    if TOOLS[tool]["tier"] > TOOLS[best]["tier"]:
+        old = max(1, tool_hunt_money(user_id, best))
+        line += f" (your {best}: ◈ {_short_num(old)}, {(now - old) / old:+.0%})"
+    return line
+
+
+NEW_TOOL_HUNTS = 3        # the first hunts with a better tool say what the old one would have earned
+
+
+def _get_tool(user_id: str, tool: str) -> None:
+    """A bought tool: owned, equipped, and compared with the old one on the next hunts. Only inside user_transaction."""
+    d = data[user_id]
+    old = max([t for t in d.get("owned_tools", []) if t in TOOLS] + ["Bare Hands"], key=get_tool_tier)
+    d["owned_tools"].append(tool)
+    d["tool"] = tool
+    if TOOLS[old]["tier"] < TOOLS[tool]["tier"] < 100:
+        d["_new_tool"] = {"tool": tool, "old": old, "left": NEW_TOOL_HUNTS}
+
+
+def new_tool_line(user_id: str) -> str:
+    """Once per hunt: "Your Spear would earn about ◈ 660 a hunt. The Shortbow: about ◈ 1,010.", for the first hunts."""
+    d = data[user_id]
+    new = d.get("_new_tool")
+    if not new or new.get("tool") != d.get("tool") or new.get("old") not in TOOLS:
+        return ""
+    new["left"] -= 1
+    if new["left"] <= 0:
+        d.pop("_new_tool", None)
+    return (f"💰 Your {new['old']} would earn about ◈ {tool_hunt_money(user_id, new['old']):,} a hunt. "
+            f"The {new['tool']}: about **◈ {tool_hunt_money(user_id, new['tool']):,}**.")
+
+
 def hunt_income_per_min(user_id: str) -> float:
     """What this player's own Quick Hunt earns per minute (◈), from what lasts: the best region their level and best owned
     tool open, that tool's catches, vehicle, and personal + tribe + prestige boosts. Ammo, potions and trophies are left
     out, so nobody can switch one on for a moment to raise a reward sized with this."""
-    d     = data[user_id]
-    tier  = best_tool_tier(user_id)
-    biome = next((b for b, lvl in reversed(BIOME_LEVELS) if d.get("level", 1) >= lvl and BIOME_TOOL_TIER.get(b, 1) <= tier),
-                 BIOME_LEVELS[0][0])
-    tool  = max([t for t in d.get("owned_tools", []) if t in TOOLS] + [d.get("tool", "Bare Hands")], key=get_tool_tier)
-    b     = get_total_boosts(user_id)
-    sell  = b.get("p_sell", 0) + b.get("t_sell", 0) + b.get("prestige_b", 0)
-    luck  = b.get("p_luck", 0) + b.get("t_luck", 0) + b.get("prestige_b", 0) + TOOLS.get(tool, {}).get("boost_luck", 0)
-    return (biome_catch_value(biome) * TOOLS.get(tool, {}).get("multi_catch", 1) * tool_pay(tool) * ACTIVE_HUNT_SELL_MULT
-            * (1 + sell / 100) * (1 + 2 * rare_catch_chance(luck)) * 60 / _income_cycle_s(user_id))
+    d    = data[user_id]
+    tool = max([t for t in d.get("owned_tools", []) if t in TOOLS] + [d.get("tool", "Bare Hands")], key=get_tool_tier)
+    return _hunt_money(user_id, _own_best_region(user_id), tool) * 60 / _income_cycle_s(user_id)
 
 def explore_vehicle_mult(user_id: str) -> float:
     """A vehicle shortens only the Quick Hunt wait, so Explore's pay grows by what that is worth: about 2x Quick Hunt per
@@ -7687,8 +7746,8 @@ def _feature_notes(user_id: str) -> list:
     hunts, lvl = d.get("stats", {}).get("lifetime_hunts", 0), d.get("level", 1)
     return [
         ("explore", FEATURE_EXPLORE and 10 <= hunts < 200 and not explore_enabled(user_id) and not d.get("explore"),
-         "🧭 **Want to walk while you hunt?** Explore Mode puts you on a small map: move, aim, fire. Switch back any time.",
-         "Try Explore Mode", f"explore:on:{user_id}"),
+         "🧭 **Want up to twice the money?** Walk a small map, find the animal, shoot it yourself. Switch back any time.",
+         "Try Explore", f"explore:on:{user_id}"),
         ("camp", 5 <= lvl < 20 and not d.get("idle", {}).get("stacks", 0),
          f"{emoji('idle_camp')} **New for you: Hunting Camp.** Hire a hunter for ◈ {IDLE_COST:,}. They catch animals while you are away.",
          "Open Camp", f"nav:idle:{user_id}"),
@@ -8593,6 +8652,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
         "balance": data[user_id]["money"],
         "pending_sell_value": total_val,
         "level_ups": level_ups, "tip": tip,
+        "tool_line": new_tool_line(user_id),
         "party_line": _party_line(_tm),
         "verify": False,
         "next_hunt_ts": int(data[user_id]["hunt_cd"]),
@@ -10491,7 +10551,7 @@ def explore_fire(user_id: str) -> dict:
     for c in (res or {}).get("catches", []):
         st.setdefault("bag", []).append({"name": c["animal"], "value": c["sell_value"], "perfect": bool(c.get("is_rare"))})
         lines.append(f"{emoji('target')} **You caught {animal_emoji(c['animal'])} {c['animal']}!** "
-                     f"◈ {c['sell_value']:,} · +{c['xp_earned']:,} XP · Explore bonus: pays ×{c.get('explore_mult', 1):g}"
+                     f"◈ {c['sell_value']:,} · +{c['xp_earned']:,} XP · Walking bonus ×{c.get('explore_mult', 1):g}"
                      + (" · ✨ Perfect Catch" if c.get("is_rare") else "")
                      + (" · 🆕 **NEW SPECIES!**" if c.get("is_new_species")
                         else " · 🏆 Personal best!" if c.get("is_personal_best") else ""))
@@ -12458,7 +12518,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
             drop_line += "\n" + region_found_line(user_id, outcome["region_found"])
         if outcome.get("region_decor"):
             drop_line += f"\n-# 🏆 **Region complete!** You earned the {outcome['region_decor']} decoration for your profile."
-        bonus_note = (f" · Explore bonus: pays ×{outcome['explore_mult']:g}"
+        bonus_note = (f" · Walking bonus ×{outcome['explore_mult']:g}"
                       if outcome.get("explore") and outcome.get("explore_mult", 0) > ANIMAL_ENCOUNTER_REWARD_MULT else "")
         body = (
             f"### {ico} {name}: caught!\n"
@@ -14348,6 +14408,8 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
     auto_opened = result.get("auto_opened") or []
     for _ao in auto_opened:   # one block per crate: name on the first line, a bullet per reward
         drop_bits.append(f"{emoji('crate_sample')} **Auto-opened:** {_ao}")
+    if result.get("tool_line") and not onboarding:
+        extra_bits.append(f"-# {result['tool_line']}")
     if result.get("party_line"):
         extra_bits.append(f"-# {result['party_line']}")
     for _ln in result.get("event_lines", []):
@@ -14407,7 +14469,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
          "custom_id": f"nav:world:{user_id}"},
         {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial('home'),
          "custom_id": f"nav:menu:{user_id}"},
-        *([{"type": 2, "style": 2, "label": "🧭 Explore Mode", "custom_id": f"explore:on:{user_id}"}]
+        *([{"type": 2, "style": 2, "label": "🧭 Explore: up to 2x", "custom_id": f"explore:on:{user_id}"}]
           if FEATURE_EXPLORE else []),
         *_play_too_btns(user_id),
     ]}
@@ -14829,7 +14891,9 @@ def _onb_tour_pages() -> list[str]:
          "**1.** Use `/hunt` or press **Hunt**. The animals go into your bag. You get XP the moment you catch them.\n"
          "**2.** Press **Sell All**. You get ◈ (money).\n"
          f"**3.** Buy better **tools** in `/shop` ({n_tools} of them). They open new regions, and later ones catch more animals.\n"
-         "**4.** Bows and guns need ammo. Buy it in the shop and load it in `/equip`.\n\n"
+         "**4.** Bows and guns need ammo. Buy it in the shop and load it in `/equip`.\n"
+         + ("**5.** **Explore** pays up to 2x: walk a small map and shoot the animal yourself. One Explore catch pays like many quick "
+            "ones, because you walk for it. Turn it on in `/settings`.\n" if FEATURE_EXPLORE else "") + "\n"
          "-# You also find shards and crates (boxes with prizes). `/guide` shows every animal you found."),
         (f"### 👹 Fights and Mythical creatures\n"
          "Some animals fight. You have **100 HP**. When you lose HP, it comes back slowly. Bandages and Medkits give it back at once.\n\n"
@@ -15508,6 +15572,7 @@ def build_equip_components(user_id: str) -> list:
     lines = [f"## {ph(emoji('equipment'))} Equipment",
              f"{tool_emoji(tool)} **{tool}**",
              f"-# {tool_stats(tool)}",
+             *([f"-# {tool_pay_line(user_id, tool)}"] if tool_pay_line(user_id, tool) else []),
              "-# More Power opens more regions and does more damage in fights."]
     if FEATURE_GEAR_ROLES:
         ri = tool_role_info(tool)
@@ -15689,11 +15754,13 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                     detail_line = needs_line
                     acc_label, acc_style, acc_dis = "Buy", 1, False
                 else:
-                    detail_line = " · ".join(x for x in (needs_line, f"You need {cur_icon} {_shop_price_str(_pr - balance)} more") if x)
+                    detail_line = " · ".join(x for x in (needs_line, f"You need {cur_icon} {_shop_price_str(_pr - balance)} more"
+                                                         f" (you have {int(balance * 100 / max(1, _pr))}%)") if x)
                     acc_label, acc_style, acc_dis = "Locked", 2, True
                     acc_emoji = emoji_partial("lock")
             content = (f"{t['emoji']} **{name}** · {status_line}\n"
-                       f"-# {tool_stats(name)}" + (f"\n-# {detail_line}" if detail_line else "")
+                       + (f"{tool_pay_line(user_id, name)}\n" if tool_pay_line(user_id, name) else "")
+                       + f"-# {tool_stats(name)}" + (f"\n-# {detail_line}" if detail_line else "")
                        + (f"\n-# {tool_role_info(name)['emoji']} {tool_role_info(name)['label']}: {tool_shop_blurb(name)}" if FEATURE_GEAR_ROLES else ""))
             accessory = {"type": 2, "style": acc_style,
                 "label": acc_label,
@@ -16015,7 +16082,7 @@ def init_notif(user_id: str):
 
 # Every on/off setting: (group, key, icon, name, one plain sentence)
 SETTINGS = [
-    ("Hunting", "explore_mode", "compass", "Explore Mode (beta)", "Hunt by walking a small map and aiming your own shots."),
+    ("Hunting", "explore_mode", "compass", "Explore Mode (beta)", "Hunt by walking a small map and aiming your own shots. Pays up to 2x."),
     ("Hunting", "auto_open_crates", "crate_sample", "Open crates right away", "Crates you find while hunting open by themselves."),
     ("Hunting", "hunt_new_message", "bow", "New message per hunt", "The Hunt button posts a new message and keeps the old one."),
     ("Hunting", "tips_enabled", "tip", "Hunt tips", "A short tip now and then while you hunt."),
@@ -22944,8 +23011,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 else:
                     ok, err = _shop_purchase(owner_id, cur, price, "shop tool", tool_name)
                 if ok:
-                    data[owner_id]["owned_tools"].append(tool_name)
-                    data[owner_id]["tool"] = tool_name
+                    _get_tool(owner_id, tool_name)
             if not ok:
                 await send_ephemeral_v2(interaction, err, 0xE74C3C)
                 return
@@ -22982,8 +23048,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 else:
                     ok, err = _shop_purchase(owner_id, t["currency"], t["price"], "shop tool", tool_name)
                 if ok:
-                    data[owner_id]["owned_tools"].append(tool_name)
-                    data[owner_id]["tool"] = tool_name
+                    _get_tool(owner_id, tool_name)
             if not ok:
                 await send_ephemeral_v2(interaction, err, 0xE74C3C)
                 return

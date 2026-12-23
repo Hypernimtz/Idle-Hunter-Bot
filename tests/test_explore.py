@@ -486,7 +486,7 @@ def test_a_hit_is_a_real_single_animal_hunt_and_lands_in_the_catch_list():
         assert st["bag"][0]["name"] == COMMON
         assert all(a["name"] != COMMON or (a["x"], a["y"]) != (st["x"] + 1, st["y"]) for a in st["animals"])   # the one you shot is gone
         panel = json.dumps(app.build_explore_components(U), ensure_ascii=False)
-        assert "You caught" in panel and COMMON in panel and "Explore bonus" in panel
+        assert "You caught" in panel and COMMON in panel and "Walking bonus" in panel
         assert "Caught this trip" not in panel and "🎒" not in panel                # no running inventory in the panel
         # the cooldown is the real hunt cooldown
         _calm(st, name=COMMON, dx=1)

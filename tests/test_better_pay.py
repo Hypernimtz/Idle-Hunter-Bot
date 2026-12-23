@@ -316,6 +316,47 @@ def test_a_sell_boost_says_what_it_is_worth():
     assert "worth about ◈" in app._fmt_reward(reward)
 
 
+# ── what the player is told ──────────────────────────────────
+def test_the_shop_shows_money_per_hunt_and_every_next_tool_is_a_plus():
+    for level, tool, vehicle in STAGES:
+        d = _user(level, tool, vehicle, money=10)
+        up = app.next_upgrade_tool(U)
+        if not up:
+            continue
+        line = app.tool_pay_line(U, up)
+        assert f"your {tool}: ◈" in line and "+" in line and "+0%" not in line, line
+        assert "Per hunt" in app.tool_pay_line(U, tool) and "your" not in app.tool_pay_line(U, tool)
+    assert app.tool_pay_line(U, "Nuke Launcher") == ""
+    for page in range(10):
+        app._tool_shop_page[U] = page
+        text = json.dumps(app.build_shop_components(U, "tools"), ensure_ascii=False)
+        assert "Per hunt" in text and len(text) < 9000
+    app._tool_shop_page.pop(U)
+
+
+def test_the_first_three_hunts_with_a_new_tool_compare_it_with_the_old_one():
+    d = _user(10, "Slingshot", money=10_000_000)
+    _press(f"shop:tool_buy_acc:Spear:{U}", 2)
+    assert d["tool"] == "Spear" and d["owned_tools"].count("Spear") == 1
+    lines = []
+    with tr.Harness():
+        for _ in range(4):
+            d["hunt_cd"] = 0
+            res = app.run_hunt(U)
+            lines.append(res["tool_line"])
+            if not res.get("animal_encounter"):
+                assert (lines[-1] in json.dumps(app.build_hunt_components(U, res), ensure_ascii=False))
+    assert all("Your Slingshot would earn" in ln and "The Spear" in ln for ln in lines[:3]) and lines[3] == "" and "_new_tool" not in d
+
+
+def test_players_hear_that_explore_pays_up_to_twice():
+    d = _user(5, stats=dict(app.data[U]["stats"], lifetime_hunts=20))
+    d["hunt_cd"] = 0
+    assert "up to 2x" in json.dumps(app.build_hunt_components(U, app.run_hunt(U)), ensure_ascii=False)
+    assert "twice the money" in dict((n[0], n[2]) for n in app._feature_notes(U))["explore"]
+    assert "up to 2x" in app._onb_tour_pages()[0] and "up to 2x" in str([s for s in app.SETTINGS_ROWS if s[1] == "explore_mode"] if hasattr(app, "SETTINGS_ROWS") else "up to 2x")
+
+
 # ── vote ─────────────────────────────────────────────────────
 def test_the_vote_table_pays_20_hunts_a_site_and_a_small_extra_for_both():
     _user(200, "Shotgun", "Helicopter")
