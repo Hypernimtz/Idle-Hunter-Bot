@@ -40,22 +40,23 @@ Invite the bot to your server or install it as a user app, then run any command 
 | `/menu` | Open the main hub — everything in one place |
 | `/hunt` | Go hunting in your current biome |
 | `/shop` | Buy boosts, tools, ammo, and vehicles |
-| `/biome` | Switch your hunting biome |
+| `/world` | Where you are, where you can travel, the map and the news |
 | `/equip` | Equip your tools, ammo, and vehicle |
-| `/idle` | Manage your idle workers |
+| `/use` | Open crates and use items you own |
+| `/camp` | Your Hunting Camp: collect what your hunters caught |
 | `/daily` | Claim your daily reward |
 | `/tribe` | Your tribe: invite, manage, expedition, server goal; or create or find one |
 | `/prestige` | Reset for a permanent boost multiplier |
 | `/inventory` | Your bag: caught animals, what they're worth, Sell All |
 | `/showcmd` | Bot admins: post any command's help card in the current chat |
 | `/balance` | See your money and gems (or another player's) |
-| `/profile` | View your profile and statistics |
+| `/profile` | Your profile: stats, records, hunt log, bag and sessions |
+| `/guide` | Your collection, and a search for anything in the game |
+| `/settings` | Tips, reminders, color and other options |
 | `/leaderboard` | View global rankings |
 | `/gamble` | Coinflip, slots, blackjack, roulette, dice, high-low and rock paper scissors. `game:` opens one directly |
 | `/lottery` | Buy tickets for the daily draw |
 | `/gift` | Give money or gems to another player; leave the amount out to choose with buttons |
-| `/record` | View your catch record book |
-| `/log` | View your recent hunt history |
 | `/progression` | View your achievements, badges, and titles |
 | `/fight` | **Trail Standoff**: a hide-and-seek duel against another hunter, for fun or for a stake (10% burned). Records, top list and rules inside |
 | `/events` | The live event, today's **daily theme**, and your **Chronicle** of *The Hollow Star* |

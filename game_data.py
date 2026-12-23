@@ -2652,7 +2652,7 @@ TRIBE_EXPEDITION_POINTS = {"hunt": 1, "catch": 1, "myth_kill": 25, "daily": 8, "
 # `drop` item; a failed kill costs the hunter 40% of their cash. They can be
 # met and killed again; drops stack.
 #
-# Card fields mirror a field-guide entry (see /info):
+# Card fields mirror a field-guide entry (see the look-up in /guide):
 #   aka · height · description · call · diet · behavior · blurb (funny one-liner)
 # `fallback_emoji` shows until a custom "creature_<slug>" emoji is uploaded.
 
@@ -4346,17 +4346,17 @@ TIPS = [
     "Join a tribe to get Luck, Sell, and XP boosts!",
     "Higher biomes give bigger money rewards per hunt!",
     "Rare catches triple your money and double your XP!",
-    "Use /idle to earn ◈ while you're away!",
+    "Hire hunters in /camp to earn ◈ while you're away!",
     "Stack idle hours for massive passive income!",
     "Unlock new biomes as you level up, then travel there with /world!",
-    "Your color is purely cosmetic — change it any time with /color!",
+    "Want another color next to your screens? Change it in /settings!",
     "Buy boosts from /shop to improve your hunting!",
     "Upgrade your tools to unlock higher biomes!",
     "Prestige at level 1,000 for permanent boost multipliers!",
-    "Check /record to track every animal you've ever caught!",
+    "Open /profile and tap Records to see every animal you've ever caught!",
     "Use /leaderboard to see how you rank globally!",
     "Higher tier tools let you catch multiple animals per hunt!",
-    "Check /log to review your recent hunt history!",
+    "Open /profile and tap Hunt log to look back at your last hunts!",
     "Use /daily every day to build up your streak bonus!",
     "Equip ammo in /equip for extra Luck, Sell, and XP boosts!",
     "Ammo is consumed per hunt — stock up before long sessions!",
@@ -4403,8 +4403,8 @@ COMMAND_ID = {
 # ─────────────────────────────────────────────
 
 # `icon` → EMOJI keys "badge_<icon>_gold" / "badge_<icon>_plat".
-# `tracks` → plain-English description of the stat (shown in /info).
-# `blurb`  → a funny one-liner (shown in /info).
+# `tracks` → plain-English description of the stat (shown in the /guide look-up).
+# `blurb`  → a funny one-liner (shown in the /guide look-up).
 BADGES = {
     "ammo_master":      {"label": "Ammo Master",         "abbr": "AM", "stat": "ammo_used",        "gold": 250_000, "plat": 1_000_000, "icon": "ammo_master",
                          "tracks": "Total ammo rounds fired while hunting",

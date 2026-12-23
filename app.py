@@ -1814,7 +1814,7 @@ def explore_keepsake_line(user_id: str) -> str:
     lines = []
     deco = [REGION_DECOR[b][0] for b in d.get("region_decor", []) if b in REGION_DECOR]
     if deco:
-        lines.append("🏆 **Region decorations:** " + " ".join(deco) + "  -# (finished a region's field guide)")
+        lines.append("🏆 **Region decorations:** " + " ".join(deco))
     souv = [next((i for i, n in _EX_SOUVENIRS.values() if n == sv), "🌿") for sv in d.get("explore_souvenirs", [])]
     if souv:
         lines.append("🎒 **Souvenirs:** " + " ".join(souv))
@@ -6273,16 +6273,13 @@ async def update_user_servers(user_id: str, guild):
 # ─────────────────────────────────────────────
 
 _lb_state:             dict[str, dict] = {}
-_log_state:            dict[str, int]  = {}
-_record_state:         dict[str, dict] = {}
-_profile_log_page:     dict[str, int]  = {}
-_profile_record_page:  dict[str, int]  = {}
+_profile_log_page:     dict[str, int]  = {}      # "<viewer>:<target>" -> page of the Hunt log tab
 _ammo_shop_page:       dict[str, int]  = {}
 _vehicle_shop_page:    dict[str, int]  = {}
 _tool_shop_page:       dict[str, int]  = {}
 _item_shop_page:       dict[str, int]  = {}
 SHOP_PER_PAGE = 4       # tools / items on one shop page (a phone screen's worth)
-# What an item does in under ~50 characters, for the shop list; /info has the full text.
+# What an item does in under ~50 characters, for the shop list; the /guide page has the full text.
 _SHOP_ITEM_SHORT = {
     "Smoke Bomb":   "Escape a danger encounter with no HP lost",
     "Ammo Pouch":   "20 basic ammo for your weapon type",
@@ -6298,11 +6295,11 @@ gift_cache:            dict[str, dict] = {}
 _update_page:          dict[str, int] = {}  # Track current page per user
 _rules_page:           dict[str, int] = {}
 _help_page:            dict[str, int] = {}
-_info_state:           dict[str, dict] = {}  # /info encyclopedia: {category, group, name}
+_info_state:           dict[str, dict] = {}  # the /guide look-up: {category, group, name}
 _lb_publisher = None    # website leaderboard push (leaderboard_push.LeaderboardPublisher)
 _cl_publisher = None    # website changelog push (leaderboard_push.ChangelogPublisher)
 
-# /biomes world-map image. Discord CDN attachment URLs carry a short-lived
+# /world map picture. Discord CDN attachment URLs carry a short-lived
 # signature (?ex=…&hm=…), so the imported constant is only a seed: a 12h task
 # re-signs it through POST /attachments/refresh-urls and the fresh value is
 # persisted in runtime_state.json. Always read it via world_map_url().
@@ -6323,7 +6320,7 @@ def _cdn_url_expiring(url: str, skew_seconds: int = 3600) -> bool:
         return False
 
 async def refresh_world_map_url(*, force: bool = False) -> None:
-    """Re-sign the world-map CDN URL so the /biomes image keeps loading."""
+    """Re-sign the world-map CDN URL so the /world map keeps loading."""
     global _world_map_url
     current = _world_map_url or WORLD_MAP_URL
     if not current or (not force and not _cdn_url_expiring(current)):
@@ -6563,7 +6560,7 @@ if lottery_data["next_ts"] == 0:
 #
 # You station hunters at a camp biome of your choice. They passively catch
 # animals from that biome into a haul with limited capacity. When the haul is
-# full, hunters sit idle until you return to /idle and collect it — the catches
+# full, hunters sit idle until you return to /camp and collect it — the catches
 # drop into your normal inventory, exactly like an active hunt.
 
 IDLE_BASE_CAPACITY         = 15     # haul slots with 0 storage upgrades
@@ -6606,34 +6603,11 @@ _IDLE_AWAY_LINES = ["Your hunters spotted something unusual overnight.", "A quie
                     "The hunters swapped stories by the fire while the haul grew.", "Tracks crossed the camp at dawn; nobody can say whose."]
 
 
-def idle_camp_extras(user_id: str) -> str:
-    """The cosmetic, no-homework side of the camp: a welcome-back line, decorations and a visitor."""
-    d = data[user_id]
-    idle = d.get("idle", {})
-    bits = []
-    haul_n = len(idle.get("haul", []))
-    if haul_n:
-        bits.append(_IDLE_AWAY_LINES[_zlib.crc32(f"{user_id}:{today_utc()}".encode()) % len(_IDLE_AWAY_LINES)])
-    wb = []
-    if haul_n:
-        wb.append(f"**{haul_n}** animals waiting")
-    if d.get("last_daily_date") != today_utc():
-        wb.append("daily reward ready")
-    qn = sum(1 for key in ("quests", "weekly_quests") for q in d.get(key, []) if q.get("completed") and not q.get("claimed"))
-    if qn:
-        wb.append(f"**{qn}** quest{'s' if qn != 1 else ''} to claim")
-    if wb:
-        bits.append("👋 Welcome back: " + " · ".join(wb) + ".")
-    met = idle.get("visitors_met", 0)
-    if lodge_line(user_id):
-        bits.append(lodge_line(user_id))
-    deco = [n for need, n in IDLE_DECORATIONS if met >= need]
-    if deco:
-        bits.append("Camp: " + ", ".join(deco))
-    v = idle.get("visitor")
-    if v:
-        bits.append(f"🧳 **{v['name']}** has come by the camp.")
-    return "\n".join(f"-# {b}" for b in bits)
+def camp_look_line(user_id: str) -> str:
+    """What the camp looks like: the lodge and the decorations earned by welcoming visitors. '' for a bare camp."""
+    met  = data[user_id].get("idle", {}).get("visitors_met", 0)
+    bits = [b for b in (lodge_line(user_id), ", ".join(n for need, n in IDLE_DECORATIONS if met >= need)) if b]
+    return " · ".join(bits)
 
 
 def idle_visitor_collect(user_id: str) -> str:
@@ -6676,17 +6650,17 @@ def build_lodge_components(user_id: str) -> list:
     d, lv = data[user_id], int(data[user_id].get("lodge", 0) or 0)
     price = lodge_price(lv)
     nxt   = next(((need, n) for need, n in LODGE_STAGES if need > lv), None)
-    body  = (f"### 🏡 Camp Lodge\n{lodge_line(user_id) or 'Nothing built yet.'}\n"
-             f"-# Shown on your camp and your profile, and kept when you prestige. It is only for show: it gives no bonuses.\n"
-             + (f"-# Next look: **{nxt[1]}** at Lv {nxt[0]}\n" if nxt else "")
-             + f"-# Balance: **◈ {d['money']:,}**")
+    short = price - d["money"]
+    body  = (f"### 🏡 Camp lodge\n{lodge_line(user_id) or 'Nothing built yet.'}\n"
+             + (f"Next look: **{nxt[1]}** at level {nxt[0]:,}\n" if nxt else "")
+             + (f"The next level costs ◈ {_short_num(price)}: you need **◈ {_short_num(short)}** more.\n" if short > 0 else "")
+             + "-# Only for show: it's on your camp and your profile, gives no bonus and stays when you prestige.")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body},
-        {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 1, "label": f"Build Lv {lv + 1:,} (◈ {_short_num(price)})", "disabled": d["money"] < price,
+            {"type": 2, "style": 3, "label": f"Build level {lv + 1:,}" + (f" (◈ {_short_num(price)})" if price < 10 ** 16 else ""), "disabled": d["money"] < price,
              "custom_id": f"idle:lodge_buy:{lv}:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back to Camp", "custom_id": f"idle:camp:{user_id}"}]},
+            {"type": 2, "style": 2, "label": "◀ Camp", "custom_id": f"idle:camp:{user_id}"}]},
     ]}]
 
 
@@ -6954,12 +6928,12 @@ def record_catch(user_id: str, animal: str, tool: str, value: int, best: int | N
     bump_caught(user_id)
 
 # ─────────────────────────────────────────────
-# SESSION TRACKING  ·  opt-in "/session" continuity log
+# SESSION TRACKING  ·  opt-in continuity log (/profile → Session)
 # ─────────────────────────────────────────────
 # A session is nothing but a snapshot start point plus running totals —
 # it never changes what a hunt or a gamble actually pays out, it only
 # narrates it back. Off by default (data[uid]["session"] is None) so
-# players who never touch /session see zero difference.
+# players who never start one see zero difference.
 
 _SESSION_GAMES = (
     ("blackjack", "Blackjack"),
@@ -7019,17 +6993,17 @@ def session_track_money(user_id: str, source: str, delta: int) -> None:
         g["played"] += 1
 
 def session_summary_lines(sess: dict) -> list[str]:
-    dur_min = max(0, int((time.time() - sess["started_ts"]) / 60))
-    lines = [f"`⏱️` Session length: **{dur_min} min**",
-             f"{emoji('bow')} Hunts: **{sess['hunts']}** · ◈ Earned: **{sess['value_earned']:,}**"]
+    dur_min = max(0, int((sess.get("ended_ts", time.time()) - sess["started_ts"]) / 60))
+    long = f"{dur_min // 60:,}h {dur_min % 60}m" if dur_min >= 60 else f"{dur_min} min"
+    lines = [f"`⏱️` Time: **{long}**",
+             f"{emoji('bow')} Hunts: **{sess['hunts']:,}** · caught animals worth **◈ {sess['value_earned']:,}**"]
     if sess.get("recent_catches"):
-        lines.append(f"{emoji('book')} Recent: " + " · ".join(sess["recent_catches"][:5]))
+        lines.append(f"{emoji('book')} Last catches: " + ", ".join(sess["recent_catches"][:5]))
     games = sess.get("games") or {}
     if games:
         parts = []
         for name, g in games.items():
-            sign = "+" if g["net"] >= 0 else ""
-            parts.append(f"{name} ({g['played']} played, {sign}◈{g['net']:,})")
+            parts.append(f"{name}: {g['played']:,} played, {'+' if g['net'] >= 0 else '-'}◈ {abs(g['net']):,}")
         lines.append(emoji('dice') + " " + " · ".join(parts))
     return lines
 
@@ -7293,7 +7267,7 @@ def hunting_duration_str(joined_date_str: str) -> str:
 def format_joined_date(joined_date_str: str) -> str:
     try:
         d = datetime.strptime(joined_date_str, "%Y-%m-%d")
-        return d.strftime("%B %d, %Y")
+        return f"{d.strftime('%B')} {d.day}, {d.year}"
     except Exception:
         return joined_date_str
 
@@ -7994,7 +7968,7 @@ def queue_crystal_craft(user_id: str, rarity: str) -> dict:
 def gemstone_line(user_id: str) -> str:
     """Profile line for decorative gemstones — '' when the player has none."""
     g = data.get(user_id, {}).get("gemstones", {}) or {}
-    parts = [f"{GEMSTONE_ICONS[r]} {int(g[r])}" for r in RARITY_KEYS if g.get(r, 0) > 0]
+    parts = [f"{GEMSTONE_ICONS[r]} {int(g[r]):,}" for r in RARITY_KEYS if g.get(r, 0) > 0]
     return (f"{emoji('gem')} Gemstones: " + " · ".join(parts)) if parts else ""
 
 # ── Forge-finished reminder ─────────────────────────────────────────────
@@ -13716,18 +13690,18 @@ def _profile_title(icon: str, name: str, noun: str, target_id: str, viewer_id) -
     return f"### {icon} {name}'s {noun}"
 
 def _profile_tab_rows(active: str, target_id: str, viewer_id=None) -> list:
+    """The tabs under every /profile screen (blue = where you are). Session is only on your own profile."""
     seg    = _profile_owner_seg(target_id, viewer_id)
     nav_id = viewer_id or target_id
     def _b(panel: str, label: str) -> dict:
-        return {"type": 2, "style": 3 if active == panel else 1,
+        return {"type": 2, "style": 1 if active == panel else 2,
                 "label": label, "custom_id": f"profile:{panel}:{seg}"}
     return [
-        {"type": 1, "components": [_b("main", "Main Profile"),
-                                   _b("inventory", "Inventory"),
-                                   _b("statistics", "Statistics")]},
-        {"type": 1, "components": [_b("leaderboard", "Rankings"),
-                                   _b("log", "Hunting Log"),
-                                   {"type": 2, "style": 2, "label": "◀ Menu",
+        {"type": 1, "components": [_b("main", "Overview"), _b("statistics", "Stats"),
+                                   _b("records", "Records"), _b("log", "Hunt log")]},
+        {"type": 1, "components": [_b("leaderboard", "Rankings"), _b("inventory", "Bag"),
+                                   *([] if _viewing_other(target_id, viewer_id) else [_b("session", "Session")]),
+                                   {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"),
                                     "custom_id": f"nav:menu:{nav_id}"}]},
     ]
 
@@ -13782,8 +13756,8 @@ def _profile_editor_rows(user_id: str) -> list:
                for key, label, hint in PROFILE_SECTIONS]
     return [
         {"type": 14, "divider": True, "spacing": 1},
-        {"type": 10, "content": f"-# {emoji('settings')} **Profile Editor** — pick what your profile shows. "
-                                 f"Hidden sections are hidden for everyone (use `/balance` for your own wallet)."},
+        {"type": 10, "content": f"-# {emoji('settings')} **Profile Editor:** pick what your profile shows. "
+                                 f"What you hide is hidden for everyone, you too (`/balance` still shows your money)."},
         {"type": 1, "components": [{"type": 3, "custom_id": f"profile:sections:{user_id}",
             "placeholder": "Choose what your profile shows…",
             "min_values": 0, "max_values": len(options), "options": options}]},
@@ -13791,109 +13765,81 @@ def _profile_editor_rows(user_id: str) -> list:
             "emoji": emoji_partial("label"), "custom_id": f"profile:bio:{user_id}"}]},
     ]
 
+_PROFILE_BADGES_SHOWN = 12        # a full collector has 50; the rest are counted
+
+def _profile_badge_line(user_id: str) -> str:
+    """The featured badge first, then the others, cut to one or two lines."""
+    parts = get_badge_display(user_id).split(" ") if get_badge_display(user_id) else []
+    feat = data[user_id].get("featured_badge")
+    if feat and len(parts) > _PROFILE_BADGES_SHOWN:
+        tier = 1 if feat in SPECIAL_BADGES else data[user_id].get("badges", {}).get(feat, {}).get("tier", 0)
+        ico = badge_emoji(feat, tier) if tier else ""
+        if ico in parts:
+            parts.insert(0, parts.pop(parts.index(ico)))
+    more = len(parts) - _PROFILE_BADGES_SHOWN
+    return " ".join(parts[:_PROFILE_BADGES_SHOWN]) + (f" and {more} more badge{'s' if more != 1 else ''}" if more > 0 else "")
+
 def build_profile_components(user_id: str, display_name: str,
                               active_panel: str = "main", viewer_id: str = None) -> list:
-    d         = data[user_id]
-    boosts    = get_total_boosts(user_id)
-    biome     = d.get("biome", "village")
-    tool_name = d.get("tool", "Bare Hands")
-    tribe_nm  = d.get("tribe")
-    tribe_inv = d.get("tribe_inv")
-    prestige  = d.get("prestige", 0)
-    inv       = d.get("inv", [])
-    sell_val  = inv_sell_value(user_id)
-
-    idle      = d.get("idle", {})
-    stacks    = idle.get("stacks", 0)
-    idle_haul = idle_pending_preview(user_id)
-    idle_cap  = idle_capacity(user_id)
-    idle_camp_nm = BIOME_NAMES.get(idle_camp_biome(user_id), "Village")
-
-    tribe_line  = f"**{tribe_nm}**" if tribe_nm else "None"
-    if tribe_inv:
-        tribe_line += f" *(invite: {tribe_inv})*"
-
-
-    ammo_name   = d.get("equipped_ammo")
-    ammo_count  = get_ammo_count(user_id, ammo_name) if ammo_name else 0
-    ammo_line   = f"{ammo_emoji(ammo_name)} **{ammo_name}** ×{ammo_count}" if ammo_name else "None"
-
-    vehicle_name = d.get("vehicle", "None")
-    v_info       = VEHICLES.get(vehicle_name, {})
-    vehicle_line = f"{ph(v_info.get('emoji', emoji('jeep')))} **{vehicle_name}**" if vehicle_name and vehicle_name != "None" else "None"
-
-    badge_str      = get_badge_display(user_id)
-    equipped_title = d.get("equipped_title")
-    title_line     = f'`🏷️` *"{equipped_title}"*\n' if equipped_title else ""
-    badge_line     = f"{badge_str}\n\n" if badge_str else ""
-    gem_str        = gemstone_line(user_id)
-    gem_disp       = f"{gem_str}\n" if gem_str else ""
-    _ks_line       = keepsake_line(user_id)
-    if _ks_line:
-        gem_disp  += f"{_ks_line}\n"            # event keepsakes (profile decorations)
-    if lodge_line(user_id):
-        gem_disp  += f"{lodge_line(user_id)}\n"
-    _ex_line       = explore_keepsake_line(user_id)
-    if _ex_line:
-        gem_disp  += f"{_ex_line}\n"            # region decorations, map souvenirs, stamps and candy (each line labelled)
-
-    viewing_note = f"-# {emoji('eyes')} You're viewing another hunter's profile.\n" if _viewing_other(user_id, viewer_id) else ""
-    tester_note  = f"-# {emoji('test_tube')} **TESTER ACCOUNT** — excluded from all leaderboards.\n" if d.get("is_tester") else ""
-    shown = profile_shown(user_id)
-    bio   = d.get("bio", "")
-    bio_block = ("\n".join(f"> {ln}" for ln in bio.split("\n")) + "\n") if (bio and "bio" in shown) else ""
-    if "title" not in shown:
-        title_line = ""
+    """The Overview tab. Only what the player chose to show (Profile Editor), and only lines that say something."""
+    d      = data[user_id]
+    shown  = profile_shown(user_id)
+    own    = not _viewing_other(user_id, viewer_id)
+    biome  = d.get("biome", "village")
+    lines  = [_profile_title(USER_EMOJIS['profile'], display_name, 'Profile', user_id, viewer_id)]
+    if d.get("is_tester"):
+        lines.append(f"-# {emoji('test_tube')} **TESTER ACCOUNT**: not on any leaderboard.")
+    if d.get("equipped_title") and "title" in shown:
+        lines.append(f'`🏷️` *"{d["equipped_title"]}"*')
+    if d.get("bio") and "bio" in shown:
+        lines += [f"> {ln}" for ln in d["bio"].split("\n") if ln.strip()]
+    need = xp_for_level(d["level"])
+    lines.append(f"{USER_EMOJIS['levels']} Lv. **{d['level']:,}** ({_short_num(d['xp'])} / {_short_num(need)} XP) · "
+                 f"{emoji('prestige')} Prestige **{d.get('prestige', 0):,}**")
     vitals = []
     if "health" in shown:
         vitals.append(hp_status_line(user_id))
     if "wealth" in shown:
-        vitals += [f"**◈ {d['money']:,}**", f"{emoji('gem')} **{d['gems']}**"]
-    vitals_line = (" · ".join(vitals) + "\n") if vitals else ""
-    place_line = ""
+        vitals += [f"**◈ {d['money']:,}**", f"{emoji('gem')} **{d['gems']:,}**"]
+    if vitals:
+        lines.append(" · ".join(vitals))
     if "location" in shown:
-        place_line = (f"{travel_status_line(user_id)}\n" if is_traveling(user_id) else
-                      f"{BIOME_EMOJIS[biome]} **{BIOME_NAMES[biome]}** · {biome_region(biome)['region']}\n")
-    gear_block = ""
+        lines.append(travel_status_line(user_id) if is_traveling(user_id) else
+                     f"{BIOME_EMOJIS[biome]} **{BIOME_NAMES[biome]}** · {biome_region(biome)['region']}")
     if "gear" in shown:
-        gear_block = (f"{tool_emoji(tool_name)} **{tool_name}** (T{get_tool_tier(tool_name)})\n"
-                      f"{ph(emoji('diamond_small'))} Ammo: {ammo_line}\n"
-                      f"{ph(emoji('jeep'))} Vehicle: {vehicle_line}\n")
-    tribe_block  = f"{TRIBE_EMOJIS['tribe']} {tribe_line}\n" if "tribe" in shown else ""
-    badge_block  = f"{gem_disp}\n{badge_line}" if "badges" in shown else "\n"
-    boosts_block = (f"{emoji('luck')} Luck: + **{boosts['luck']}%** · "
-                    f"{emoji('sell_boost')} Sell: + **{boosts['sell']}%** · "
-                    f"{emoji('xp_boost')} XP: + **{boosts['xp']}%**\n\n") if "boosts" in shown else ""
-    camp_block = (f"{emoji('idle_camp')} Camp: **{stacks}** hunter(s)"
-                  f"{f' · Haul {idle_haul}/{idle_cap} @ {idle_camp_nm}' if stacks else ''}\n\n") if "camp" in shown else ""
-    inv_block  = (f"{emoji('inventory')} Inventory ({len(inv)} items · ◈ {sell_val:,}):\n") if "inventory" in shown else ""
-    own_view   = not _viewing_other(user_id, viewer_id)
-    editor_on  = own_view and profile_editor_on(user_id)
-    edit_hint  = ("" if (editor_on or not own_view) else
-                  "-# Want a bio or to choose what shows here? Turn on **Profile Editor** in `/settings`.\n")
-    stats = (
-        f"{_profile_title(USER_EMOJIS['profile'], display_name, 'Profile', user_id, viewer_id)}\n"
-        f"{viewing_note}"
-        f"{tester_note}"
-        f"{title_line}"
-        f"{bio_block}"
-        f"{USER_EMOJIS['levels']} Lv. **{d['level']}** ({d['xp']:,}/{xp_for_level(d['level']):,} XP) · "
-        f"{emoji('prestige')} Prestige **{prestige}**\n"
-        f"{vitals_line}"
-        f"{place_line}"
-        f"{gear_block}"
-        f"{tribe_block}"
-        f"{badge_block}"
-        f"{boosts_block}"
-        f"{camp_block}"
-        f"{inv_block}"
-        f"{edit_hint}"
-    )
+        tool, ammo, veh = d.get("tool", "Bare Hands"), d.get("equipped_ammo"), d.get("vehicle", "None")
+        gear = [f"{tool_emoji(tool)} **{tool}**"]
+        if ammo:
+            gear.append(f"{ammo_emoji(ammo)} {ammo} ×{get_ammo_count(user_id, ammo):,}")
+        elif tool_needs_ammo(tool):
+            gear.append("no ammo loaded")
+        if veh and veh != "None":
+            gear.append(f"{ph(VEHICLES.get(veh, {}).get('emoji', emoji('jeep')))} {veh}")
+        lines.append(" · ".join(gear))
+    if "tribe" in shown and (d.get("tribe") or (own and d.get("tribe_inv"))):
+        lines.append(f"{TRIBE_EMOJIS['tribe']} " + (f"**{d['tribe']}**" if d.get("tribe") else
+                                                    f"Invited to **{d['tribe_inv']}** (see `/mail`)"))
+    n = len(d.get("inv", []))
+    if "inventory" in shown and n:
+        lines.append(f"{emoji('inventory')} Bag: **{n:,}** animal{'s' if n != 1 else ''} worth ◈ {inv_sell_value(user_id):,}")
+    hunters = d.get("idle", {}).get("stacks", 0)
+    if "camp" in shown and hunters:
+        lines.append(f"{emoji('idle_camp')} Camp: **{hunters}** hunter{'s' if hunters != 1 else ''}, "
+                     f"haul {idle_pending_preview(user_id):,}/{idle_capacity(user_id):,}")
+    b = get_total_boosts(user_id)
+    if "boosts" in shown and (b["luck"] or b["sell"] or b["xp"]):
+        lines.append(f"{emoji('luck')} Luck +{b['luck']:,g}% · {emoji('sell_boost')} Sell +{b['sell']:,g}% · "
+                     f"{emoji('xp_boost')} XP +{b['xp']:,g}%")
+    if "badges" in shown:
+        lines += [ln for ln in (gemstone_line(user_id), keepsake_line(user_id), lodge_line(user_id),
+                                explore_keepsake_line(user_id), _profile_badge_line(user_id)) if ln]
+    editor_on = own and profile_editor_on(user_id)
+    if own and not editor_on:
+        lines.append("-# Want a bio, or to hide something here? Turn it on under **Profile Editor** in `/settings`.")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": stats},
-        {"type": 14, "divider": True, "spacing": 1},
-        *(_profile_editor_rows(user_id) if editor_on else []),
+        {"type": 10, "content": "\n".join(lines)},
         *_profile_tab_rows(active_panel, user_id, viewer_id),
+        *(_profile_editor_rows(user_id) if editor_on else []),
     ]}]
 
 # ─────────────────────────────────────────────
@@ -13901,47 +13847,34 @@ def build_profile_components(user_id: str, display_name: str,
 # ─────────────────────────────────────────────
 
 def build_statistics_components(user_id: str, display_name: str, viewer_id: str = None) -> list:
-    d            = data[user_id]
-    joined_str   = d.get("joined_date", today_utc())
-    joined_fmt   = format_joined_date(joined_str)
-    duration_str = hunting_duration_str(joined_str)
-    streak       = d.get("daily_streak", 0)
-    best_streak  = d.get("best_daily_streak", 0)
-    nw           = net_worth(user_id)
-    total_caught = d.get("total_caught", 0)
-    total_earned = d.get("total_money_earned", 0)
-    record       = d.get("record", {})
-    s            = d.get("stats", {})
-
-    animal_lines = []
-    for animal, entry in sorted(record.items(), key=lambda x: x[1]["count"], reverse=True)[:5]:
-        animal_lines.append(f"-# {animal_emoji(animal)} **{entry['count']}×** {animal}")
+    """The Stats tab: lifetime numbers, one line each."""
+    d      = data[user_id]
+    s      = d.get("stats", {})
+    joined = d.get("joined_date", today_utc())
+    record = d.get("record", {})
+    wins   = [(n, s.get(k, 0)) for n, k in (("Blackjack", "bj_wins"), ("Coinflip", "cf_wins"), ("Roulette", "rl_wins"),
+                                            ("RPS", "rps_wins"), ("Slots", "slots_wins"))]
+    lines = [
+        _profile_title(USER_EMOJIS['stats'], display_name, 'Stats', user_id, viewer_id),
+        f"Hunting since **{format_joined_date(joined)}** ({'today' if joined == today_utc() else hunting_duration_str(joined)})",
+        f"{emoji('clock')} Time played: **{play_time_str(user_id)}** (counted since {PLAY_TIME_SINCE})",
+        f"{emoji('fire')} Daily streak: **{d.get('daily_streak', 0):,}** (best {d.get('best_daily_streak', 0):,})",
+        f"{emoji('money_bag')} Net worth: **◈ {net_worth(user_id):,}**",
+        f"{emoji('money_bag')} Earned in total: **◈ {d.get('total_money_earned', 0):,}**",
+        f"{emoji('target')} Animals caught: **{lifetime_caught(user_id):,}** ({d.get('total_caught', 0):,} this run)",
+        f"{emoji('diamond_small')} Ammo used: **{s.get('ammo_used', 0):,}**",
+        f"{emoji('dice')} Casino wins: **{sum(n for _, n in wins):,}**" + (
+            "\n-# " + " · ".join(f"{name} {n:,}" for name, n in wins if n) if any(n for _, n in wins) else ""),
+        f"{emoji('lottery_ticket')} Lottery wins: **{s.get('lottery_wins', 0):,}**",
+        "", "**Caught the most**",
+    ]
+    top = sorted(record.items(), key=lambda x: x[1]["count"], reverse=True)[:5]
+    lines += [f"-# {animal_emoji(a)} {a} ×{e['count']:,}" for a, e in top] or ["-# No animals yet. Go hunt something!"]
     if len(record) > 5:
-        animal_lines.append(f"-# …and **{len(record) - 5}** more species — see them all in </record:{COMMAND_ID.get('record', '0')}>")
-    animal_block = "\n".join(animal_lines) if animal_lines else "-# No animals caught yet."
-
-    content = (
-        f"{_profile_title(USER_EMOJIS['stats'], display_name, 'Statistics', user_id, viewer_id)}\n\n"
-        f"Started hunting on **{joined_fmt}**.\n"
-        f"Have been hunting for {duration_str}.\n"
-        f"{emoji('clock')} Time played: **{play_time_str(user_id)}**\n"
-        f"-# Active time since {PLAY_TIME_SINCE}; breaks over {PLAY_SESSION_GAP_SEC // 60} minutes don't count.\n\n"
-        f"{emoji('fire')} Current daily streak: **{streak}**\n"
-        f"{emoji('trophy')} Best daily streak: **{best_streak}**\n\n"
-        f"{emoji('money_bag')} Net worth: **◈ {nw:,}**\n"
-        f"{emoji('money_bag')} Total ◈ earned: **◈ {total_earned:,}**\n"
-        f"{emoji('target')} Animals caught (this run): **{total_caught:,}**\n"
-        f"{emoji('target')} Animals caught (lifetime): **{lifetime_caught(user_id):,}**\n"
-        f"{emoji('diamond_small')} Ammo used: **{s.get('ammo_used', 0):,}**\n"
-        f"{emoji('dice')} Gamble wins — BJ: **{s.get('bj_wins',0):,}** · CF: **{s.get('cf_wins',0):,}** · "
-        f"RL: **{s.get('rl_wins',0):,}** · RPS: **{s.get('rps_wins',0):,}** · "
-        f"Slots: **{s.get('slots_wins',0):,}**\n"
-        f"{emoji('lottery_ticket')} Lottery wins: **{s.get('lottery_wins',0):,}**\n\n"
-        f"**Most Caught:**\n{animal_block}"
-    )
+        lines.append(f"-# and **{len(record) - 5}** more species under **Records**")
+    lines.append(f"-# Discord ID: `{user_id}`")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 10, "content": "\n".join(lines)},
         *_profile_tab_rows("statistics", user_id, viewer_id),
     ]}]
 
@@ -14019,21 +13952,21 @@ def build_inventory_components(user_id: str, display_name: str, viewer_id: str =
             content = "\n".join(lines)
     else:
         if not inv:
-            inventory_text = "-# Inventory is empty."
+            inventory_text = "-# No animals in the bag right now."
         else:
             counts    = Counter(inv)
             MAX_LINES = 15
             top       = counts.most_common(MAX_LINES)
-            lines     = [f"-# {animal_emoji(a)} **{a}** ×{c}" for a, c in top]
+            lines     = [f"-# {animal_emoji(a)} **{a}** ×{c:,}" for a, c in top]
             if len(counts) > MAX_LINES:
                 hidden_types  = len(counts) - MAX_LINES
                 hidden_items  = total_items - sum(c for _, c in top)
-                lines.append(f"-# … +{hidden_items:,} more ({hidden_types} other type"
-                             f"{'s' if hidden_types != 1 else ''})")
+                lines.append(f"-# and {hidden_items:,} more of {hidden_types} other kind"
+                             f"{'s' if hidden_types != 1 else ''}")
             inventory_text = "\n".join(lines)
         content = (
-            f"{_profile_title(emoji('inventory'), display_name, 'Inventory', user_id, viewer_id)}\n"
-            f"{emoji('inventory')} Total items: **{total_items}** · Worth: **◈ {sell_value:,}**\n\n"
+            f"{_profile_title(emoji('inventory'), display_name, 'Bag', user_id, viewer_id)}\n"
+            f"**{total_items:,}** animal{'s' if total_items != 1 else ''} worth **◈ {sell_value:,}**\n"
             f"{inventory_text}"
         )
 
@@ -14069,6 +14002,8 @@ def build_inventory_components(user_id: str, display_name: str, viewer_id: str =
             ui_footer(user_id),
         ]}]
     footer_rows = list(_profile_tab_rows("inventory", user_id, viewer_id))
+    if _viewing_other(user_id, viewer_id):
+        troph_comps = []                 # the Trophies button belongs to the owner; a visitor could only get an error from it
 
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": content},
@@ -14641,7 +14576,7 @@ def _onb_tour_pages() -> list[str]:
          "A kill pays a big bounty and XP, and drops a **trophy** with a timed power-up you can use or sell on `/market`.\n\n"
          "-# Global sightings and world conditions temporarily boost certain regions — check `/world`."),
         ("### 🏕️ Money while you're away\n"
-         "**Hunting Camp** (`/idle`) — station hunters in a region and they bring back a haul while you're offline.\n"
+         "**Hunting Camp** (`/camp`): hire hunters and they catch animals for you while you're offline.\n"
          "**Daily & vote** — `/daily` keeps a streak going; `/vote` gives a free crate every 12 hours.\n"
          "**Quests & achievements** — daily and weekly quests, badges, titles.\n"
          "**Crafting** (`/craft`) — shards fuse into crystals, crystals buy Hunting Crates full of rewards.\n"
@@ -14798,28 +14733,20 @@ async def _maybe_onboard(interaction: discord.Interaction, user_id: str) -> bool
 
 def build_color_panel_components(user_id: str) -> list:
     current    = data[user_id].get("color", "green")
-    user_level = data[user_id].get("level", 1)
-    custom_line = "Available now." if user_level >= 1200 else f"Unlocks at Level 1200 (you: {user_level})."
+    open_hex   = data[user_id].get("level", 1) >= 1200
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": (
-            f"### {emoji('palette')} Choose Your Color\n"
-            f"Current: **{color_display_name(current)}**\n"
-            f"-# Cosmetic only. No extra boosts, money, gems, etc."
+            f"### {emoji('palette')} Your color\n"
+            f"The stripe next to your screens is **{color_display_name(current)}** now. It's only for looks."
+            + ("" if open_hex else "\n-# From level 1,200 you can also type your own color code.")
         )},
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 10, "content": "**Standard Colors**"},
         {"type": 1, "components": [{"type": 3,
             "custom_id": f"hunter_color_select:{user_id}",
-            "placeholder": "Select a color...", "min_values": 1, "max_values": 1, "flows": {},
-            "options": [{"label": COLOR_LABELS[k], "value": k,
-                          "description": _clip(COLOR_DESCRIPTIONS[k], 50), "default": k == current}
-                        for k in COLORS.keys()]}]},
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 9,
-         "components": [{"type": 10, "content": f"**Custom Hex**\n{custom_line}"}],
-         "accessory": {"type": 2, "style": 2, "label": "Set Custom Hex",
-                        "custom_id": f"hunter_color_hex:{user_id}"}},
-        _back_row(user_id),
+            "placeholder": "Choose a color", "min_values": 1, "max_values": 1, "flows": {},
+            "options": [{"label": COLOR_LABELS[k], "value": k, "default": k == current} for k in COLORS.keys()]}]},
+        {"type": 1, "components": [
+            *([{"type": 2, "style": 2, "label": "Own color code", "custom_id": f"hunter_color_hex:{user_id}"}] if open_hex else []),
+            {"type": 2, "style": 2, "label": "◀ Settings", "custom_id": f"settings:nav:main:{user_id}"}]},
     ]}]
 
 # ─────────────────────────────────────────────
@@ -14827,39 +14754,84 @@ def build_color_panel_components(user_id: str) -> list:
 # ─────────────────────────────────────────────
 
 def _travel_confirm_components(user_id: str, biome_key: str) -> list:
-    """The ONE confirmation step every travel path funnels through — the biome
-    select on /world, and the 'Travel Now' button on world-condition / global
-    sighting announcements alike — so a stray click never commits a hunter to
-    a multi-minute trip by accident."""
-    mins = trip_minutes(user_id, biome_key)
-    r = biome_region(biome_key)
-    trip_line = "You're already here — hunt away." if mins <= 0 else f"~{mins} min · no hunting or camp collection until you land."
-    if mins > 0 and first_trip(user_id):
-        trip_line += "\n-# Your first trip is a quick one. Later trips take longer the farther you go."
-    body = (
-        f"### {emoji('plane')} Travel to {BIOME_EMOJIS.get(biome_key,'')} {BIOME_NAMES.get(biome_key, biome_key)}?\n"
-        f"-# {r['region']}, {r['continent']}\n\n"
-        f"{trip_line}"
-    )
+    """One place at a glance (trip, level, tool, what lives there) with "Go now" on it. The ONE confirmation step every
+    travel path goes through: the picker and green button on /world, and the Travel button on announcements, so a stray
+    click never starts a multi-minute trip."""
+    d     = data[user_id]
+    name  = BIOME_NAMES.get(biome_key, biome_key)
+    r     = biome_region(biome_key)
+    lvl   = biome_level(biome_key)
+    tier  = BIOME_TOOL_TIER.get(biome_key, 1)
+    mins  = trip_minutes(user_id, biome_key)
+    tool  = d.get("tool", "Bare Hands")
+    moving = is_traveling(user_id)
+    here   = biome_key == d["biome"] and not moving
+    on_way = moving and d["travel"]["dest"] == biome_key
+    lines = [f"### {BIOME_EMOJIS.get(biome_key, '')} {name}", f"-# {r['region']}, {r['continent']}", ""]
+    btns = []
+    if d["level"] < lvl:
+        lines.append(f"{emoji('lock')} Opens at **level {lvl:,}** (you are level {d['level']:,}). Keep hunting to get there.")
+        btns.append({"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"})
+    elif here:
+        lines.append(f"{emoji('location_pin')} You are here.")
+        btns.append({"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"})
+    elif on_way:
+        lines.append(f"{emoji('plane')} You're on your way. You land <t:{int(d['travel']['arrive_ts'])}:R>.")
+    else:
+        lines.append(f"{emoji('plane')} **{mins} min** away. You can't hunt or collect your camp until you land." if mins > 0
+                     else f"{emoji('plane')} You get there right away.")
+        if moving:
+            lines.append(f"-# You're on the way to {BIOME_NAMES.get(d['travel']['dest'], '')}. This starts a new trip instead.")
+        elif mins > 0 and first_trip(user_id):
+            lines.append("-# Your first trip is a quick one. Later trips take longer the farther you go.")
+        btns.append({"type": 2, "style": 3, "label": f"Go now ({mins} min)" if mins > 0 else "Go now",
+                     "emoji": emoji_partial("plane"), "custom_id": f"travel:confirm:{biome_key}:{user_id}"})
+    if get_tool_tier(tool) < tier:
+        if best_tool_tier(user_id) >= tier:
+            lines.append(f"{emoji('warning')} Needs a **tier {tier}** tool. You own one: equip it before you hunt here.")
+            btns.append({"type": 2, "style": 2, "label": "Equipment", "emoji": emoji_partial("wrench"), "custom_id": f"nav:equip:{user_id}"})
+        else:
+            lines.append(f"{emoji('warning')} You can't hunt here yet: it needs a **tier {tier}** tool and your best is tier {best_tool_tier(user_id)}.")
+            btns.append({"type": 2, "style": 2, "label": "Buy a tool", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop_tools:{user_id}"})
+    seen, total = _guide_species_seen(user_id, biome_key)
+    lines.append(f"{emoji('animal_fallback')} **{seen}/{total}** animals found here")
+    cond = world_condition_line(biome_key)
+    if cond:
+        lines.append(cond)
+    sight = _sighting_here(biome_key)
+    if sight:
+        lines.append(f"{emoji('siren')} {sight}")
+    if FEATURE_BIOME_RULES and biome_key in BIOME_RULES and d["level"] >= lvl:
+        lines.append(f"-# Region rule: {biome_rule_line(biome_key)}")
+    btns.append({"type": 2, "style": 2, "label": "◀ World", "custom_id": f"travel:cancel:{user_id}"})
     return [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
-        {"type": 10, "content": body},
-        {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Travel Now", "emoji": emoji_partial("plane"),
-             "custom_id": f"travel:confirm:{biome_key}:{user_id}"},
-            {"type": 2, "style": 2, "label": "Cancel",
-             "custom_id": f"travel:cancel:{user_id}"},
-        ]},
+        {"type": 10, "content": "\n".join(lines)},
+        {"type": 1, "components": btns},
     ]}]
 
+def build_trip_components(user_id: str) -> list:
+    """What you see after pressing Go now: when you land, and what you can do until then."""
+    t = data[user_id].get("travel")
+    if is_traveling(user_id):
+        body = (f"### {emoji('plane')} On your way to {BIOME_EMOJIS.get(t['dest'], '')} {BIOME_NAMES.get(t['dest'], t['dest'])}\n"
+                f"You land <t:{int(t['arrive_ts'])}:R>.\n"
+                f"-# No hunting and no camp collecting until then. You can still sell, shop and craft.")
+        btns = [{"type": 2, "style": 1, "label": "Inventory", "emoji": emoji_partial("inventory"), "custom_id": f"nav:inv:{user_id}"},
+                {"type": 2, "style": 2, "label": "Shop", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop:{user_id}"}]
+    else:
+        b = data[user_id]["biome"]
+        body = f"### {emoji('location_pin')} You're in {BIOME_EMOJIS.get(b, '')} {BIOME_NAMES.get(b, b)}\n-# {biome_location_line(b)}"
+        btns = [{"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"}]
+    btns.append({"type": 2, "style": 2, "label": "◀ World", "custom_id": f"nav:world:{user_id}"})
+    return [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
+        {"type": 10, "content": body}, {"type": 1, "components": btns}]}]
+
 def _biome_select_row(user_id: str) -> dict:
-    """The 'Travel to…' destination dropdown, shared by the World screen —
-    travel used to live behind its own separate Biomes screen one click away;
-    it's folded directly into World now so picking a destination doesn't
-    redirect anywhere."""
+    """The World screen's place picker: every region with what it needs (level, tool, minutes). Picking one opens its
+    card with "Go now"."""
     user_level    = data[user_id]["level"]
     current_biome = data[user_id]["biome"]
-    tool_name     = data[user_id].get("tool", "Bare Hands")
-    tool_tier     = get_tool_tier(tool_name)
+    tool_tier     = best_tool_tier(user_id)
     traveling     = is_traveling(user_id)
 
     options = []
@@ -14870,13 +14842,13 @@ def _biome_select_row(user_id: str) -> dict:
         mins       = trip_minutes(user_id, biome_key)
         # Option descriptions are plain text — no custom-emoji markup here.
         if locked:
-            desc = f"Unlocks at Level {lvl_req}"
-        elif biome_key == current_biome:
+            desc = f"Opens at level {lvl_req:,}"
+        elif biome_key == current_biome and not traveling:
             desc = f"You are here · {r['region']}"
+        elif needs_tool:
+            desc = f"{mins} min away · needs a tier {BIOME_TOOL_TIER.get(biome_key, 1)} tool"
         else:
-            trip = "already here" if mins <= 0 else f"~{mins} min away"
-            warn = " · needs a better tool" if needs_tool else ""
-            desc = f"{r['region']} · {trip}{warn}"
+            desc = f"{mins} min away · {r['region']}"
         opt = {
             "label": f"{BIOME_NAMES[biome_key]}", "value": biome_key,
             "description": desc[:100],
@@ -14898,7 +14870,7 @@ def _biome_select_row(user_id: str) -> dict:
 
     return {"type": 1, "components": [{"type": 3,
         "custom_id": f"biome:select:{user_id}",
-        "placeholder": "Travel to…", "min_values": 1, "max_values": 1, "flows": {},
+        "placeholder": "Choose a place to go", "min_values": 1, "max_values": 1, "flows": {},
         "options": options}]}
 
 def build_biome_panel_components(user_id: str) -> list:
@@ -14911,92 +14883,101 @@ def build_biome_panel_components(user_id: str) -> list:
 # WORLD SCREEN  ·  "what's happening out there right now" (V2, Phase 9)
 # ═══════════════════════════════════════════════════════════════
 
-def _world_region_rows(user_id: str) -> list[str]:
-    cur = data[user_id].get("biome", "village")
-    lvl = data[user_id].get("level", 1)
-    rows = []
-    for biome_key, lvl_req in BIOME_LEVELS:
-        r = biome_region(biome_key)
-        em = BIOME_EMOJIS.get(biome_key, "")
-        here = f" {emoji('location_pin')}" if biome_key == cur else ""
-        if lvl < lvl_req:
-            rows.append(f"{em} **{BIOME_NAMES[biome_key]}** — {emoji('lock')} Level {lvl_req}")
-            continue
-        cond = active_world_condition(biome_key)
-        sight = _sighting_here(biome_key)
-        if sight:
-            rows.append(f"{em} **{BIOME_NAMES[biome_key]}** — {emoji('siren')} {sight}{here}")
-        elif cond:
-            spec = cond["spec"]
-            hot = f" {emoji('fire')}" if spec.get("myth_mult", 1) > 1 or spec.get("rare_mult", 1) >= 1.3 else ""
-            rows.append(f"{em} **{BIOME_NAMES[biome_key]}** — {spec['emoji']} {spec['name']}{hot}{here}")
-        else:
-            rows.append(f"{em} **{BIOME_NAMES[biome_key]}** — {r['region']} · Normal{here}")
-    return rows
+def _world_best_trip(user_id: str) -> str | None:
+    """The best region this hunter can go hunting in right now (level reached, tool owned), or None when they're in it."""
+    d, tier = data[user_id], best_tool_tier(user_id)
+    ready = [b for b, lvl in BIOME_LEVELS if d["level"] >= lvl and BIOME_TOOL_TIER.get(b, 1) <= tier]
+    best = ready[-1] if ready else None
+    return best if best and biome_level(best) > biome_level(d.get("biome", "village")) else None
 
 def build_world_components(user_id: str, goal_line: str = "") -> list:
-    """The map is the star — redesigned 2026-09-15 to drop the full per-region
-    list (10-13 lines of near-identical text) from the main screen. That list
-    now lives behind 'All Regions'; this screen only shows where you are and
-    what's actually happening right now."""
+    """/world: where am I, where can I go (level, tool, minutes), and one green button. The map picture and the news of
+    every region are a button away. (`goal_line` is shown on the news screen; accepted here for the callers.)"""
     d = data[user_id]
     cur = d.get("biome", "village")
-
-    where = f"{BIOME_EMOJIS.get(cur,'')} **{BIOME_NAMES.get(cur, cur)}** — {biome_region(cur)['region']}"
-    header = ui_header(emoji('earth'), "WORLD", "Biomes · Regions · Travel · Map") + "\n" + where
-
-    now_bits = []
-    if is_traveling(user_id):
-        now_bits.append(travel_status_line(user_id))
-    elif active_world_condition(cur):
-        now_bits.append(world_condition_line(cur))
-    if get_active_event():
-        now_bits.append(event_banner_line())
-    sg = active_sighting_banner()
+    tier = best_tool_tier(user_id)
+    moving = is_traveling(user_id)
+    lines = [f"## {ph(emoji('earth'))} World"]
+    if moving:
+        t = d["travel"]
+        lines += [f"{emoji('plane')} On your way to {BIOME_EMOJIS.get(t['dest'], '')} **{BIOME_NAMES.get(t['dest'], t['dest'])}**",
+                  f"You land <t:{int(t['arrive_ts'])}:R>. No hunting until then."]
+    else:
+        lines.append(f"{emoji('location_pin')} You are in {BIOME_EMOJIS.get(cur, '')} **{BIOME_NAMES.get(cur, cur)}**")
+        cond = world_condition_line(cur)
+        lines.append(cond or f"-# {biome_location_line(cur)}")
+    sg = get_active_sighting()
     if sg:
-        now_bits.append(sg)
-    now_block = ("\n\n" + "\n\n".join(now_bits)) if now_bits else ""
+        what = f"**{sg['creature']}** was seen" if sg.get("revealed") else "Something big was reported"
+        lines.append(f"{emoji('siren')} {what} in **{BIOME_NAMES.get(sg.get('biome', ''), '')}**. More under News.")
 
-    body = header + now_block
-    if goal_line:
-        body += f"\n\n{goal_line}"
-    if not is_traveling(user_id):
-        body += f"\n\n{emoji('compass')} Pick a destination below to travel — you leave at once and can't hunt until you arrive."
+    here = (d["travel"]["dest"] if moving else cur)
+    places = [(b, lvl) for b, lvl in BIOME_LEVELS if d["level"] >= lvl and b != here]
+    nxt = next(((b, lvl) for b, lvl in BIOME_LEVELS if d["level"] < lvl), None)
+    lines += ["", "**Where you can go**"]
+    for b, _lvl in places[::-1][:3]:
+        need = BIOME_TOOL_TIER.get(b, 1)
+        mins = trip_minutes(user_id, b)
+        lines.append(f"{BIOME_EMOJIS.get(b, '')} **{BIOME_NAMES[b]}** · " + (f"{mins} min" if mins > 0 else "right away")
+                     + (f" · needs a tier {need} tool" if need > tier else ""))
+    if len(places) > 3:
+        lines.append(f"-# and {len(places) - 3} more in the list below")
+    if nxt:
+        lines.append(f"{emoji('lock')} **{BIOME_NAMES[nxt[0]]}** opens at level {nxt[1]:,} (you are {d['level']:,})")
 
-    comps = []
-    _map = world_map_url()
-    if _map:
-        comps.append({"type": 12, "items": [{"media": {"url": _map}}]})
-    comps += [
-        {"type": 10, "content": body},
-        {"type": 14, "divider": True, "spacing": 1},
+    best = None if moving else _world_best_trip(user_id)
+    main = []
+    if best:
+        main.append({"type": 2, "style": 3, "label": f"Travel to {BIOME_NAMES[best]}", "emoji": emoji_partial("plane"),
+                     "custom_id": f"world:go:{best}:{user_id}"})
+    if not moving:
+        main.append({"type": 2, "style": 2 if best else 3, "label": "Hunt", "emoji": emoji_partial("bow"),
+                     "custom_id": f"hunt:again:{user_id}"})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": "\n".join(lines)},
+        *([{"type": 1, "components": main}] if main else []),
         _biome_select_row(user_id),
         {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"),
-             "custom_id": f"hunt:again:{user_id}"},
-            {"type": 2, "style": 2, "label": "Collection", "emoji": emoji_partial('book'),
-             "custom_id": f"guide:open:{user_id}"},
-            {"type": 2, "style": 2, "label": "All Regions", "emoji": {"name": "🌐"},
-             "custom_id": f"nav:allregions:{user_id}"},
+            {"type": 2, "style": 2, "label": "Map", "emoji": emoji_partial("world_map"), "custom_id": f"world:map:{user_id}"},
+            {"type": 2, "style": 2, "label": "News", "custom_id": f"nav:allregions:{user_id}"},
+            {"type": 2, "style": 2, "label": "Collection", "custom_id": f"guide:open:{user_id}"},
+            {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"},
         ]},
-        ui_footer(user_id),
-    ]
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+    ]}]
 
-def build_world_regions_components(user_id: str) -> list:
-    """The full biome-by-biome status list — every region's condition and
-    lock state, one line each. Moved off the main World screen so that
-    screen can stay a map, not a spreadsheet."""
-    gc = guide_completion(user_id)
-    header = ui_header("🌐", "ALL REGIONS")
-    body = header + "\n\n" + "\n".join(_world_region_rows(user_id))
-    body += (f"\n\n-# {emoji('book')} Field Guide: **{gc['world_pct']:.0f}%** of the world "
-             f"({gc['species_have']}/{gc['species_total']} species · "
-             f"{gc['myths_have']}/{gc['myths_total']} mythic)")
+def build_world_map_components(user_id: str) -> list:
+    """The world map picture on its own."""
+    url = world_map_url()
+    head = [{"type": 10, "content": f"## {ph(emoji('world_map'))} World map"}]
+    body = ([{"type": 12, "items": [{"media": {"url": url}}]}] if url
+            else [{"type": 10, "content": "The map picture isn't available right now. The list on the World screen has every region."}])
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": body},
-        {"type": 14, "divider": True, "spacing": 1},
-        ui_footer(user_id, back=f"nav:world:{user_id}"),
+        *head, *body, ui_footer(user_id, back=f"nav:world:{user_id}", back_label="◀ World")]}]
+
+def build_world_regions_components(user_id: str, goal_line: str = "") -> list:
+    """News: what is going on in the regions right now (sighting, event, conditions, the server's weekly goal)."""
+    lvl, cur = data[user_id]["level"], data[user_id].get("biome", "village")
+    lines = [f"## {ph(emoji('announcement'))} News from the regions"]
+    if active_sighting_banner():
+        lines += [active_sighting_banner(), ""]
+    if get_active_event():
+        lines += [event_banner_line(), ""]
+    busy, calm = [], []
+    for b, need in BIOME_LEVELS:
+        cond = active_world_condition(b)
+        if not cond:
+            calm.append(BIOME_NAMES[b])
+            continue
+        mark = f" {emoji('location_pin')}" if b == cur else f" {emoji('lock')} level {need:,}" if lvl < need else ""
+        busy.append(f"{BIOME_EMOJIS.get(b, '')} **{BIOME_NAMES[b]}**{mark}\n-# {world_condition_line(b)}")
+    lines += busy or ["All regions are calm right now."]
+    if busy and calm:
+        lines.append(f"-# Calm: {', '.join(calm)}")
+    if goal_line:
+        lines += ["", goal_line]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": "\n".join(lines)},
+        ui_footer(user_id, back=f"nav:world:{user_id}", back_label="◀ World"),
     ]}]
 
 # ═══════════════════════════════════════════════════════════════
@@ -15020,33 +15001,42 @@ def _collection_region_select(user_id: str, custom_id: str, selected: str) -> di
             "placeholder": "Choose a region...", "min_values": 1, "max_values": 1,
             "options": opts}]}
 
+def _info_cat_select(user_id: str) -> dict:
+    return {"type": 1, "components": [{"type": 3, "custom_id": f"info:cat:{user_id}", "placeholder": "Look something up",
+            "min_values": 1, "max_values": 1, "flows": {},
+            "options": [{"label": _INFO_CAT_LABELS[c], "value": c} for c in _INFO_CATEGORIES]}]}
+
+def _info_search_btn(user_id: str, style: int = 2) -> dict:
+    return {"type": 2, "style": style, "label": "Search", "emoji": {"name": "🔎"}, "custom_id": f"info:find:{user_id}"}
+
+def _info_pick_row(user_id: str, hint: str, options: list) -> dict:
+    """A menu of (category, key, label) that opens each one's page."""
+    return {"type": 1, "components": [{"type": 3, "custom_id": f"info:name:{user_id}", "placeholder": hint,
+            "min_values": 1, "max_values": 1, "flows": {},
+            "options": [{"label": lbl[:100], "value": f"{c}|{k}"} for c, k, lbl in options[:25]]}]}
+
 def build_collection_components(user_id: str) -> list:
-    """Collection hub — 2026-09-16 rework of the old Hunter's Field Guide.
-    Trophies got their own tile here (see build_trophy_cabinet_components)
-    since they're now equippable relics, not sellable junk."""
+    """/guide: how much of the world you've found, and the look-up for everything else."""
     gc = guide_completion(user_id)
-    trophies_have = unique_trophies_count(user_id)
     earned = data[user_id].get("earned_titles", [])
     next_ms = next(((n, ttl) for n, ttl in GUIDE_TITLE_MILESTONES
                     if ttl not in earned and gc['world_pct'] < n), None)
     lines = [
-        f"## {emoji('collection')} COLLECTION",
-        f"-# World Completion: **{gc['world_pct']:.1f}%**",
+        f"## {ph(emoji('collection'))} Collection",
+        f"You've found **{gc['world_pct']:.1f}%** of the world",
         _guide_bar(int(gc['world_pct']), 100),
-        "",
-        f"{emoji('animal_fallback')} Species (Explore) **{gc['species_have']}** / {gc['species_total']}",
-        f"{emoji('ghost')} Mythicals       **{gc['myths_have']}** / {gc['myths_total']}",
-        f"{emoji('trophy')} Trophies        **{trophies_have}** / {gc['myths_total']}",
-        f"{emoji('earth')} Regions         **{gc['regions_have']}** / {gc['regions_total']}",
+        f"{emoji('animal_fallback')} Animals caught in Explore Mode: **{gc['species_have']}/{gc['species_total']}**",
+        f"{emoji('ghost')} Mythical creatures beaten: **{gc['myths_have']}/{gc['myths_total']}**",
+        f"{emoji('trophy')} Trophies: **{unique_trophies_count(user_id)}/{gc['myths_total']}**",
+        f"{emoji('earth')} Regions finished: **{gc['regions_have']}/{gc['regions_total']}**",
     ]
     if next_ms:
-        lines.append(f"\n-# Next reward: **{next_ms[0]}%** → *\"{next_ms[1]}\"*")
-
+        lines.append(f"-# At {next_ms[0]}% you earn the title \"{next_ms[1]}\"")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
-        {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "Species", "emoji": emoji_partial("animal_fallback"),
+            _info_search_btn(user_id, 3),
+            {"type": 2, "style": 2, "label": "Animals", "emoji": emoji_partial("animal_fallback"),
              "custom_id": f"collection:species:{user_id}"},
             {"type": 2, "style": 2, "label": "Mythicals", "emoji": emoji_partial("ghost"),
              "custom_id": f"collection:mythicals:{user_id}"},
@@ -15056,10 +15046,9 @@ def build_collection_components(user_id: str) -> list:
              "custom_id": f"collection:trophies:{user_id}"},
             {"type": 2, "style": 2, "label": "Regions", "emoji": emoji_partial("earth"),
              "custom_id": f"collection:regions:{user_id}"},
+            {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"},
         ]},
-        {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"},
-        ]},
+        _info_cat_select(user_id),
     ]}]
 
 def build_collection_species_components(user_id: str, biome: str = None) -> list:
@@ -15068,30 +15057,27 @@ def build_collection_species_components(user_id: str, biome: str = None) -> list
         biome = "village"
     rec     = data[user_id].get("record", {}) or {}
     species = _region_species(biome)
-    have    = sum(1 for a in species if rec.get(a, {}).get("count", 0) > 0)
+    found   = [a for a in species if rec.get(a, {}).get("count", 0) > 0]
     er      = data[user_id].get("explore_record", {}) or {}
     done_r, total_r = _guide_region_progress(user_id, biome)
-    lines = [f"## {BIOME_EMOJIS.get(biome,'')} {BIOME_NAMES[biome].upper()} COLLECTION",
-             f"-# {have} / {len(species)} Species found · 🧭 **{done_r} / {total_r}** caught in Explore (completes the region)", ""]
+    lines = [f"### {BIOME_EMOJIS.get(biome,'')} {BIOME_NAMES[biome]} animals",
+             f"**{len(found)}/{len(species)}** found · 🧭 **{done_r}/{total_r}** caught in Explore Mode"]
     for a in species:
-        entry  = rec.get(a)
-        rarity = ANIMAL_DATA.get(a, {}).get("rarity", "common")
-        if entry and entry.get("count", 0) > 0:
-            lines.append(f"{emoji('check_mark')} {animal_emoji(a)} **{a}**" + (" 🧭" if er.get(a, 0) > 0 else ""))
-            lines.append(f"-# Caught ×{entry['count']} · Best ◈{entry.get('best', 0):,}"
-                         + ("" if er.get(a, 0) > 0 else " · not yet caught in Explore"))
+        if a in found:
+            e = rec[a]
+            lines.append(f"{emoji('check_mark')} {animal_emoji(a)} **{a}** ×{e['count']:,} · best ◈ {_short_num(e.get('best', 0))}"
+                         + (" 🧭" if er.get(a, 0) > 0 else ""))
         else:
-            lines.append(f"{emoji('black_question_mark_ornament')} Unknown Species")
-            lines.append(f"-# {_rarity_label(rarity)}")
-    comps = [
+            lines.append(f"{emoji('black_question_mark_ornament')} Not found yet · {_rarity_label(ANIMAL_DATA.get(a, {}).get('rarity', 'common'))}")
+    lines.append("-# Catch them all in Explore Mode to finish the region.")
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
-        {"type": 14, "divider": True, "spacing": 1},
         _collection_region_select(user_id, f"collection:species_sel:{user_id}", biome),
+        *([_info_pick_row(user_id, "More about an animal", [("animals", a, a) for a in found])] if found else []),
         {"type": 1, "components": [
             {"type": 2, "style": 2, "label": "◀ Collection", "custom_id": f"collection:hub:{user_id}"},
         ]},
-    ]
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+    ]}]
 
 def build_collection_mythicals_components(user_id: str, biome: str = None) -> list:
     biome = biome if biome in BIOME_NAMES else data[user_id].get("biome", "village")
@@ -15100,46 +15086,41 @@ def build_collection_mythicals_components(user_id: str, biome: str = None) -> li
     creatures = BIOME_MYTHS.get(biome, [])
     mr = data[user_id].get("myth_record", {}) or {}
     mi = data[user_id].get("myth_items", {}) or {}
-    have = sum(1 for cr in creatures if mr.get(cr, {}).get("kills", 0) > 0)
-    lines = [f"## {emoji('ghost')} {BIOME_NAMES[biome].upper()} MYTHICALS",
-             f"-# {have} / {len(creatures)} discovered", ""]
+    beaten = [c for c in creatures if mr.get(c, {}).get("kills", 0) > 0]
+    lines = [f"### {emoji('ghost')} {BIOME_NAMES[biome]} mythical creatures",
+             f"**{len(beaten)}/{len(creatures)}** beaten"]
     for name in creatures:
-        entry = mr.get(name)
-        drop  = MYTHIC_CREATURES.get(name, {}).get("drop", "")
-        if entry and entry.get("kills", 0) > 0:
-            lines.append(f"{emoji('check_mark')} {creature_emoji(name)} **{name.upper()}**")
-            trophy_bit = f" · {emoji('trophy')} {drop} ×{mi.get(drop, 0)}" if drop else ""
-            lines.append(f"-# Kills: {entry['kills']}{trophy_bit}")
+        drop = MYTHIC_CREATURES.get(name, {}).get("drop", "")
+        if name in beaten:
+            lines.append(f"{emoji('check_mark')} {creature_emoji(name)} **{name}** · beaten ×{mr[name]['kills']:,}")
+            if drop:
+                lines.append(f"-# {emoji('trophy')} {drop} ×{mi.get(drop, 0):,}")
         else:
-            lines.append(f"{emoji('black_question_mark_ornament')} UNKNOWN CREATURE")
-            lines.append(f"-# {emoji('earth')} {BIOME_NAMES[biome]} · Not discovered")
-    comps = [
+            lines.append(f"{emoji('black_question_mark_ornament')} Not beaten yet")
+    if not creatures:
+        lines.append("No mythical creature lives here.")
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
-        {"type": 14, "divider": True, "spacing": 1},
         _collection_region_select(user_id, f"collection:mythicals_sel:{user_id}", biome),
+        *([_info_pick_row(user_id, "More about a creature", [("myths", c, c) for c in beaten])] if beaten else []),
         {"type": 1, "components": [
             {"type": 2, "style": 2, "label": "◀ Collection", "custom_id": f"collection:hub:{user_id}"},
         ]},
-    ]
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+    ]}]
 
 def build_collection_regions_components(user_id: str) -> list:
-    lines = [f"## {emoji('earth')} REGIONS",
-             "-# A region is complete when you've caught **every one of its animals in Explore**. Quick Hunt catches fill your species book but don't complete regions.", ""]
+    lines = [f"### {emoji('earth')} Regions",
+             "Catch every animal of a region in Explore Mode to finish it. Quick Hunt catches don't count here."]
     for biome_key, lvl_req in BIOME_LEVELS:
         h, t = _guide_region_progress(user_id, biome_key)
-        em = BIOME_EMOJIS.get(biome_key, "")
-        tick = f" {emoji('check_mark')}" if (t and h >= t) else ""
-        lines.append(f"{em} **{BIOME_NAMES[biome_key]}**  {h}/{t}{tick}")
-    comps = [
+        lines.append(f"{BIOME_EMOJIS.get(biome_key, '')} **{BIOME_NAMES[biome_key]}** {h}/{t}" + (f" {emoji('check_mark')}" if (t and h >= t) else ""))
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
-        {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
             {"type": 2, "style": 2, "label": "World", "emoji": emoji_partial('earth'), "custom_id": f"nav:world:{user_id}"},
             {"type": 2, "style": 2, "label": "◀ Collection", "custom_id": f"collection:hub:{user_id}"},
         ]},
-    ]
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+    ]}]
 
 # ─────────────────────────────────────────────
 # TROPHY CABINET  ·  equippable mythic-trophy relics
@@ -15150,26 +15131,22 @@ def build_trophy_cabinet_components(user_id: str, note: str = "") -> list:
     act    = active_trophies(user_id)
     slots  = trophy_slots_unlocked(user_id)
     copies = {t: n for t, n in owned.items() if n > 0 and t in TROPHY_EFFECTS}
-    lines = [f"## {emoji('trophy')} TROPHY CABINET",
-             f"-# Collected: {len(owned)} / {len(MYTHIC_CREATURES)} · "
-             f"Using a trophy spends one copy and switches its effect on for "
-             f"1–{TROPHY_MAX_ACTIVE_HOURS}h (tougher Mythicals last longer).", ""]
+    lines = [f"### {emoji('trophy')} Trophies", f"**{len(owned)}/{len(MYTHIC_CREATURES)}** collected"]
     if note:
-        lines += [note, ""]
+        lines.append(note)
     if slots:
-        lines.append(f"**ACTIVE — {len(act)}/{slots} slots**")
+        lines.append(f"**Active now: {len(act)}/{slots}**")
         for tname, exp in sorted(act.items(), key=lambda kv: kv[1]):
-            lines.append(f"{trophy_emoji(tname)} **{tname}** — ends <t:{int(exp)}:R>\n"
-                         f"-# {TROPHY_EFFECTS[tname]['desc']}")
+            lines.append(f"{trophy_emoji(tname)} **{tname}** ends <t:{int(exp)}:R>\n-# {TROPHY_EFFECTS[tname]['desc']}")
         if not act:
-            lines.append("-# Nothing running — use a trophy below.")
+            lines.append("Nothing is running. " + ("Pick a trophy below to use one." if copies else "Win a trophy from a Mythical creature, or buy one on the market."))
+        lines.append(f"-# Using a trophy spends it. Its boost lasts 1 to {TROPHY_MAX_ACTIVE_HOURS} hours.")
         next_th = next((t for t in TROPHY_SLOT_THRESHOLDS if t > len(owned)), None)
         if next_th:
-            lines.append(f"\n-# Slot {slots+1} unlocks at **{next_th}** different trophies collected.")
+            lines.append(f"-# Collect {next_th} different trophies to run {slots + 1} at once.")
     else:
-        lines.append("-# Your first trophy slot unlocks with your first trophy — "
-                     "kill a Mythical or buy one on `/market`.")
-    comps = [{"type": 10, "content": "\n".join(lines)}, {"type": 14, "divider": True, "spacing": 1}]
+        lines.append("You have no trophies yet. Beat a Mythical creature or buy one on the market. Using a trophy gives you a boost for some hours.")
+    comps = [{"type": 10, "content": "\n".join(lines)}]
     if slots and copies:
         options = []
         for tname, n in sorted(copies.items()):
@@ -15184,9 +15161,9 @@ def build_trophy_cabinet_components(user_id: str, note: str = "") -> list:
             span = f" ({part[0]['value'][0]}–{part[-1]['value'][0]})" if len(options) > 25 else ""
             comps.append({"type": 1, "components": [{"type": 3,
                 "custom_id": f"collection:use_sel:{i}:{user_id}" if i else f"collection:use_sel:{user_id}",
-                "placeholder": f"Use a trophy{span}…", "min_values": 1, "max_values": 1, "options": part}]})
+                "placeholder": f"Use a trophy{span}", "min_values": 1, "max_values": 1, "options": part}]})
     comps.append({"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "View All", "custom_id": f"collection:trophies_all:{user_id}"},
+        {"type": 2, "style": 2, "label": "All trophies", "custom_id": f"collection:trophies_all:{user_id}"},
         {"type": 2, "style": 1, "label": "Market", "custom_id": f"market:browse:trophy:{user_id}"},
         {"type": 2, "style": 2, "label": "◀ Collection", "custom_id": f"collection:hub:{user_id}"},
     ]})
@@ -15199,14 +15176,14 @@ def build_trophy_all_components(user_id: str, page: int = 0) -> list:
     names = sorted(TROPHY_EFFECTS, key=lambda t: t not in owned)          # collected ones first, otherwise the usual order
     pages = (len(names) + _TROPHIES_PER_PAGE - 1) // _TROPHIES_PER_PAGE
     page  = max(0, min(page, pages - 1))
-    lines = [f"## {emoji('trophy')} ALL TROPHIES", f"-# {len(owned)} / {len(TROPHY_EFFECTS)} collected", ""]
+    lines = [f"### {emoji('trophy')} All trophies", f"**{len(owned)}/{len(TROPHY_EFFECTS)}** collected"]
     for trophy in names[page * _TROPHIES_PER_PAGE:(page + 1) * _TROPHIES_PER_PAGE]:
         eff = TROPHY_EFFECTS[trophy]
         if trophy in owned:
-            lines.append(f"{emoji('check_mark')} {trophy_emoji(trophy)} **{trophy}** — {eff['creature']}")
+            lines.append(f"{emoji('check_mark')} {trophy_emoji(trophy)} **{trophy}** from {eff['creature']}")
             lines.append(f"-# {eff['desc']}")
         else:
-            lines.append(f"{emoji('black_question_mark_ornament')} **{trophy}** — {eff['creature']}")
+            lines.append(f"{emoji('black_question_mark_ornament')} **{trophy}** from {eff['creature']}")
     comps = [
         {"type": 10, "content": "\n".join(lines)},
         {"type": 14, "divider": True, "spacing": 1},
@@ -15219,7 +15196,7 @@ def build_trophy_all_components(user_id: str, page: int = 0) -> list:
              "custom_id": f"collection:trophies_all:{page + 1}:{user_id}"},
         ]},
         {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "◀ Trophy Cabinet", "custom_id": f"collection:trophies:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Trophies", "custom_id": f"collection:trophies:{user_id}"},
         ]},
     ]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
@@ -15228,118 +15205,109 @@ def build_trophy_all_components(user_id: str, page: int = 0) -> list:
 # EQUIP PANEL
 # ─────────────────────────────────────────────
 
+def best_gear(user_id: str) -> dict:
+    """What "Equip best" puts on: the highest tier tool you own that you can fire right now (Nukes are never picked for
+    you), its ammo (what's loaded, else the cheapest you own, so expensive ammo is never burned by accident) and the
+    fastest vehicle."""
+    d     = data[user_id]
+    inv   = d.get("ammo_inv", {})
+    cur   = d.get("tool", "Bare Hands")
+    owned = {t for t in d.get("owned_tools", []) if t in TOOLS} | {"Bare Hands", cur}
+
+    def ammo_for(tool: str) -> str | None:
+        have = [a for a in get_ammo_for_tool(tool) if inv.get(a, 0) > 0]
+        loaded = d.get("equipped_ammo")
+        return loaded if loaded in have else min(have, key=lambda a: (AMMO[a].get("currency") == "gems", AMMO[a].get("price", 0)), default=None)
+    ready = [t for t in owned if not tool_needs_ammo(t) or (ammo_for(t) and (t == cur or get_tool_ammo_type(t) != "nuke_only"))]
+    tool  = max(ready, key=get_tool_tier, default="Bare Hands")
+    cars  = [v for v in d.get("owned_vehicles", []) if v in VEHICLES and v != "None"]
+    return {"tool": tool, "equipped_ammo": ammo_for(tool) if tool_needs_ammo(tool) else None,
+            "vehicle": max(cars, key=lambda v: (VEHICLES[v].get("boost_cd", 0), VEHICLES[v].get("boost_luck", 0)), default=d.get("vehicle", "None"))}
+
 def build_equip_components(user_id: str) -> list:
-    """Redesigned 2026-09-15: was a paragraph explaining ammo state, then a
-    separate paragraph for vehicle state, each with its own dropdown and its
-    own divider. Now one compact loadout summary up top, then Tool/Ammo/
-    Vehicle each as a one-line label + its dropdown — no re-explaining how
-    equipment works every time this opens."""
-    owned    = data[user_id].get("owned_tools", ["Bare Hands"])
-    equipped = data[user_id].get("tool", "Bare Hands")
-    t_info   = TOOLS[equipped]
-    ammo_type = t_info.get("ammo_type")
+    """/equip: what you use now, what you own that is better (one tap), and a menu each for tool, ammo and vehicle."""
+    d        = data[user_id]
+    tool     = d.get("tool", "Bare Hands")
+    owned    = sorted({t for t in d.get("owned_tools", []) if t in TOOLS} | {tool}, key=get_tool_tier, reverse=True)
+    t_info   = TOOLS[tool]
+    needs    = tool_needs_ammo(tool)
+    kind     = AMMO_TYPE_LABELS.get(get_tool_ammo_type(tool), "ammo") if needs else ""
+    inv      = d.get("ammo_inv", {})
+    my_ammo  = sorted((a for a in get_ammo_for_tool(tool) if inv.get(a, 0) > 0), key=lambda a: AMMO[a].get("price", 0)) if needs else []
+    ammo     = d.get("equipped_ammo") if needs else None
+    if ammo and (not ammo_compatible_with_tool(ammo, tool) or inv.get(ammo, 0) <= 0):
+        ammo = None
+    vehicle  = d.get("vehicle") or "None"
+    cars     = sorted((v for v in d.get("owned_vehicles", []) if v in VEHICLES and v != "None"), key=lambda v: -VEHICLES[v].get("boost_cd", 0))
 
-    equipped_ammo = data[user_id].get("equipped_ammo")
-    ammo_count    = get_ammo_count(user_id, equipped_ammo) if equipped_ammo else 0
-    a_info_eq     = AMMO.get(equipped_ammo, {})
+    def pct(n, what):
+        return f"+{n}% {what}" if n else ""
+    def perks(*bits):
+        return " · ".join(b for b in bits if b)
 
-    equipped_vehicle = data[user_id].get("vehicle", "None")
-    v_info_eq        = VEHICLES.get(equipped_vehicle, {})
-
-    loadout = [
-        ui_header(emoji('settings'), "LOADOUT"),
-        "",
-        f"{tool_emoji(equipped)} **{equipped}** · Tier {get_tool_tier(equipped)}",
-        f"{ph(emoji('target'))} {t_info['multi_catch']} catch{'es' if t_info['multi_catch'] != 1 else ''}/hunt",
-        f"{USER_EMOJIS['luck_boost']} +{t_info['boost_luck']}% Luck · "
-        f"{USER_EMOJIS['xp_boost']} +{t_info['boost_xp']}% XP",
-    ]
+    n = t_info["multi_catch"]
+    lines = [f"## {ph(emoji('equipment'))} Equipment",
+             f"{tool_emoji(tool)} **{tool}** · tier {get_tool_tier(tool)}",
+             "-# " + perks(f"{n} catch{'es' if n != 1 else ''} a hunt", pct(t_info["boost_luck"], "luck"), pct(t_info["boost_xp"], "XP"))]
     if FEATURE_GEAR_ROLES:
-        _ri = tool_role_info(equipped)
-        loadout.append(f"-# {_ri['emoji']} **{_ri['label']}** — {_ri['blurb']}")
-    if ammo_type:
-        if equipped_ammo and ammo_compatible_with_tool(equipped_ammo, equipped):
-            loadout += [
-                "",
-                f"{ammo_emoji(equipped_ammo)} **{equipped_ammo}** ×{ammo_count}",
-                f"{USER_EMOJIS['luck_boost']} +{a_info_eq.get('boost_luck',0)}% · "
-                f"{USER_EMOJIS['sell_boost']} +{ammo_sell_boost(user_id, equipped_ammo)}% · "
-                f"{USER_EMOJIS['xp_boost']} +{a_info_eq.get('boost_xp',0)}%",
-            ]
-        else:
-            loadout += ["", f"-# {emoji('warning')} No {AMMO_TYPE_LABELS.get(ammo_type,'ammo')} equipped — hunting blocked!"]
-    if equipped_vehicle and equipped_vehicle != "None":
-        cd_luck = f" · {USER_EMOJIS['luck_boost']} +{v_info_eq['boost_luck']}% Luck" if v_info_eq.get("boost_luck") else ""
-        loadout += [
-            "",
-            f"{ph(v_info_eq.get('emoji', emoji('jeep')))} **{equipped_vehicle}**",
-            f"`⏱️` -{v_info_eq.get('boost_cd',0)}s Hunt cooldown{cd_luck}",
-        ]
+        ri = tool_role_info(tool)
+        lines.append(f"-# {ri['emoji']} **{ri['label']}:** {ri['blurb']}")
+    if ammo:
+        a = AMMO[ammo]
+        lines.append(f"{ammo_emoji(ammo)} **{ammo}** ×{inv.get(ammo, 0):,}")
+        fx = perks(pct(a.get("boost_luck", 0), "luck"), pct(ammo_sell_boost(user_id, ammo), "sell"), pct(a.get("boost_xp", 0), "XP"))
+        if fx:
+            lines.append(f"-# {fx}")
+    elif needs:
+        lines.append(f"{emoji('warning')} **No {kind} loaded.** You can't hunt with this tool until you load some."
+                     if my_ammo else f"{emoji('warning')} **You have no {kind}.** Buy some, or use another tool.")
+    if vehicle in VEHICLES and vehicle != "None":
+        v = VEHICLES[vehicle]
+        lines.append(f"{ph(v.get('emoji', emoji('jeep')))} **{vehicle}**\n-# "
+                     + perks(f"{v.get('boost_cd', 0)}s less wait between hunts", pct(v.get("boost_luck", 0), "luck")))
+    elif not cars:
+        lines.append("-# No vehicle yet. One makes the wait between hunts shorter.")
 
-    comps = [{"type": 10, "content": "\n".join(loadout)},
-              {"type": 14, "divider": True, "spacing": 1}]
+    best   = best_gear(user_id)
+    better = [best[k] for k in ("tool", "vehicle") if best[k] != (tool if k == "tool" else vehicle)]
+    btns = []
+    if needs and not ammo:
+        btns.append({"type": 2, "style": 3, "label": "Load ammo", "custom_id": f"tools:load:{user_id}"} if my_ammo else
+                    {"type": 2, "style": 3, "label": "Buy ammo", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop_ammo:{user_id}"})
+    if better:
+        lines.append(f"{emoji('sparkles')} You own something better: **{'** and **'.join(better)}**")
+        btns.append({"type": 2, "style": 2 if btns else 3, "label": "Equip best", "custom_id": f"tools:best:{user_id}"})
+    if not needs or ammo:                                   # without ammo there is nothing to hunt with
+        btns.append({"type": 2, "style": 2 if btns else 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"})
+    btns.append({"type": 2, "style": 2, "label": "Shop", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop:{user_id}"})
+    btns.append({"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"})
 
-    equip_opts = [
-        {"label": f"{n} (T{TOOLS[n]['tier']})" + (f" · {tool_role_info(n)['label']}" if FEATURE_GEAR_ROLES else ""),
-         "emoji": emoji_partial(tool_emoji(n)), "value": n,
-         "description": _clip(tool_role_info(n)["blurb"] if FEATURE_GEAR_ROLES else TOOLS[n]["description"], 100),
-         "default": n == equipped}
-        for n in owned
-    ]
-    comps += [
-        {"type": 10, "content": "**Tool**"},
-        {"type": 1, "components": [{"type": 3,
-            "custom_id": f"tools:equip:{user_id}",
-            "placeholder": "Select tool to equip...", "min_values": 1, "max_values": 1,
-            "flows": {}, "options": equip_opts}]},
-    ]
-
-    if ammo_type:
-        user_ammo_inv = data[user_id].get("ammo_inv", {})
-        compatible    = [
-            name for name, a in AMMO.items()
-            if a["ammo_type"] == ammo_type and user_ammo_inv.get(name, 0) > 0
-        ]
-        comps.append({"type": 10, "content": "**Ammo**"})
-        if compatible:
-            ammo_opts = [
-                {"label": n, "emoji": emoji_partial(ammo_emoji(n)), "value": n,
-                 "description": _clip(f"{user_ammo_inv.get(n, 0):,} left · {AMMO[n]['description']}", 50),
-                 "default": n == equipped_ammo}
-                for n in compatible
-            ]
-            comps.append({"type": 1, "components": [{"type": 3,
-                "custom_id": f"tools:ammo_equip:{user_id}",
-                "placeholder": f"Select {AMMO_TYPE_LABELS.get(ammo_type, 'ammo')} to equip...",
-                "min_values": 1, "max_values": 1, "flows": {},
-                "options": ammo_opts[:25]}]})
-        else:
-            comps.append({"type": 10, "content":
-                f"-# No {AMMO_TYPE_LABELS.get(ammo_type, 'ammo')} owned. Buy some in Shop → Ammo."})
-
-    owned_vehicles = data[user_id].get("owned_vehicles", [])
-    comps.append({"type": 10, "content": "**Vehicle**"})
-    if owned_vehicles:
-        vehicle_opts = [
-            {"label": n, "value": n, "emoji": emoji_partial(VEHICLES[n]['emoji']),
-             "description": f"-{VEHICLES[n]['boost_cd']}s cooldown · T{VEHICLES[n]['tier']}",
-             "default": n == equipped_vehicle}
-            for n in owned_vehicles
-        ]
-        comps.append({"type": 1, "components": [{"type": 3,
-            "custom_id": f"tools:vehicle_equip:{user_id}",
-            "placeholder": "Select vehicle...", "min_values": 1, "max_values": 1,
-            "flows": {}, "options": vehicle_opts[:25]}]})
-    else:
-        comps.append({"type": 10, "content": "-# No vehicles owned. Buy one in Shop → Vehicles."})
-
-    comps.append({"type": 14, "divider": True, "spacing": 1})
-    comps.append({"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "Shop", "emoji": emoji_partial("shop"),
-         "custom_id": f"nav:shop:{user_id}"},
-    ]})
-    comps.append(ui_footer(user_id))
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+    def menu(cid: str, hint: str, options: list) -> dict:
+        for o in options:
+            if not o.get("emoji"):
+                o.pop("emoji", None)
+        return {"type": 1, "components": [{"type": 3, "custom_id": f"tools:{cid}:{user_id}", "placeholder": hint,
+                                           "min_values": 1, "max_values": 1, "flows": {}, "options": options[:25]}]}
+    menus = []
+    if len(owned) > 1:
+        menus.append(menu("equip", "Change tool", [
+            {"label": f"{t} · tier {get_tool_tier(t)}" + (f" · {tool_role_info(t)['label']}" if FEATURE_GEAR_ROLES else ""), "value": t,
+             "emoji": emoji_partial(tool_emoji(t)), "default": t == tool,
+             "description": _clip(tool_role_info(t)["blurb"] if FEATURE_GEAR_ROLES else TOOLS[t]["description"], 100)} for t in owned]))
+    if my_ammo:
+        menus.append(menu("ammo_equip", f"Load {kind.lower()}", [
+            {"label": f"{a} ×{inv[a]:,}", "value": a, "emoji": emoji_partial(ammo_emoji(a)), "default": a == ammo,
+             "description": _clip(perks(pct(AMMO[a].get("boost_luck", 0), "luck"), pct(ammo_sell_boost(user_id, a), "sell"),
+                                        pct(AMMO[a].get("boost_xp", 0), "XP")) or AMMO[a]["description"], 100)} for a in my_ammo]))
+    if cars:
+        menus.append(menu("vehicle_equip", "Change vehicle", [
+            {"label": v, "value": v, "emoji": emoji_partial(VEHICLES[v]["emoji"]), "default": v == vehicle,
+             "description": perks(f"{VEHICLES[v]['boost_cd']}s less wait", pct(VEHICLES[v].get("boost_luck", 0), "luck"))} for v in cars]))
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": "\n".join(lines)},
+        {"type": 1, "components": btns},
+        *menus,
+    ]}]
 
 # ─────────────────────────────────────────────
 # SHOP PANEL
@@ -15713,7 +15681,7 @@ TUTORIAL_GUIDE: list[tuple[str, str]] = [
     ("Biome", (
         f"### {emoji('world_map')} Try a new biome!\n"
         "Better biomes have rarer animals and higher payouts.\n"
-        "Use `/world` → **Travel** to switch once you level up.\n"
+        "Open `/world` and pick a place to travel to once you level up.\n"
         "-# Each biome has a minimum level and tool tier requirement."
     )),
     ("Tools", (
@@ -15739,7 +15707,7 @@ TUTORIAL_GUIDE: list[tuple[str, str]] = [
     )),
     ("Hunting Camp", (
         f"### {emoji('idle_camp')} Set up a Hunting Camp!\n"
-        "Use `/idle` to station hunters in a biome — they catch animals into a "
+        "Use `/camp` to station hunters in a biome — they catch animals into a "
         "haul while you're away, and you collect it into your inventory.\n"
         "-# Pick a richer biome for better animals, and upgrade storage so the "
         "haul doesn't fill up while you're gone."
@@ -15794,76 +15762,57 @@ def init_notif(user_id: str):
     n.setdefault("daily_dm",       False)
     n.setdefault("leaderboard_dm", False)
 
-_settings_page: dict[str, int] = {}
-SETTINGS_PAGES = 2
+# Every on/off setting: (group, key, icon, name, one plain sentence)
+SETTINGS = [
+    ("Hunting", "explore_mode", "compass", "Explore Mode (beta)", "Hunt by walking a small map and aiming your own shots."),
+    ("Hunting", "auto_open_crates", "crate_sample", "Open crates right away", "Crates you find while hunting open by themselves."),
+    ("Hunting", "hunt_new_message", "bow", "New message per hunt", "The Hunt button posts a new message and keeps the old one."),
+    ("Hunting", "tips_enabled", "tip", "Hunt tips", "A short tip now and then while you hunt."),
+    ("Messages to you", "daily_dm", "daily", "Daily reminder", "A DM when your daily reward is ready."),
+    ("Messages to you", "leaderboard_dm", "leaderboard", "Rank alerts", "A DM when you drop out of the global top 3."),
+    ("Your profile", "profile_editor", "profile", "Profile Editor", "Write a bio and choose what `/profile` shows."),
+]
+
+
+def setting_on(user_id: str, key: str) -> bool:
+    d = data[user_id]
+    if key in ("daily_dm", "leaderboard_dm"):
+        return bool(d.get("notif", {}).get(key, False))
+    return bool(d.get(key, key == "tips_enabled"))
+
+
+def set_setting(user_id: str, key: str, on: bool) -> None:
+    if key in ("daily_dm", "leaderboard_dm"):
+        init_notif(user_id)
+        data[user_id]["notif"][key] = bool(on)
+    elif key in {k for _g, k, *_ in SETTINGS}:
+        data[user_id][key] = bool(on)
+    mark_user_dirty(user_id)
 
 
 def build_settings_components(user_id: str, page: int | None = None) -> list:
-    """Redesigned 2026-09-15: one section per setting, with the ON/OFF state itself as the clickable accessory.
-    Split into two pages once it got long: page 1 = notifications and hunting, page 2 = screens, modes and housekeeping."""
+    """/settings: every setting on one screen, grouped, each with its ON/OFF button. The button says where it switches to
+    in its id, so a double click can't flip it back. (`page` is ignored: old messages still ask for page 2.)"""
     init_notif(user_id)
-    n = data[user_id]["notif"]
-    page = _settings_page.get(user_id, 0) if page is None else page
-    page = max(0, min(SETTINGS_PAGES - 1, int(page)))
-    _settings_page[user_id] = page
-    header = ui_header(emoji('settings'), "SETTINGS", f"page {page + 1}/{SETTINGS_PAGES}")
-
-    def _setting_section(key: str, icon: str, label: str, blurb: str, on: bool):
-        content = f"{icon} **{label}**\n-# {blurb}"
-        _lbl, _em = ui_status_btn(on)
-        accessory = {"type": 2, "style": 3 if on else 2, "label": _lbl, "emoji": _em,
-                     "custom_id": f"settings:toggle:{key}:{user_id}"}
-        return ui_section(content, accessory)
-
-    tips_on      = data[user_id].get("tips_enabled", True)
-    auto_open_on = data[user_id].get("auto_open_crates", False)
-
-    pages = [
-        [
-            _setting_section("tips_enabled", emoji('tip'), "Hunt Tips",
-                              "Occasional gameplay tips, at most once every 10 minutes.", tips_on),
-            _setting_section("daily_dm", emoji('daily'), "Daily Reminder",
-                              "DM you once your daily reward is ready to claim.", n["daily_dm"]),
-            _setting_section("leaderboard_dm", emoji('leaderboard'), "Rank Alerts",
-                              "DM you if you fall out of the global Top 3.", n["leaderboard_dm"]),
-            _setting_section("auto_open_crates", emoji('crate_sample'), "Auto-Open Crates",
-                              "Instantly open crates you find while hunting instead of stacking them in your inventory.",
-                              auto_open_on),
-        ],
-        [
-            _setting_section("hunt_new_message", emoji('bow'), "New Message Per Hunt",
-                              "ON: every press of Hunt posts a fresh message (and keeps the old ones). "
-                              "OFF: Hunt updates the same message in place. `/hunt` always posts a new one.",
-                              hunt_new_message(user_id)),
-            _setting_section("profile_editor", emoji('profile'), "Profile Editor",
-                              "Adds an Edit Bio button and a \"what my profile shows\" picker to your own `/profile`. "
-                              "Off by default.", profile_editor_on(user_id)),
-            _setting_section("explore_mode", emoji('compass'), "Explore Mode (beta)",
-                              "Hunting becomes a walk on a 7x7 map: follow clues to roaming animals, get in your weapon's range and take "
-                              "real shots. Replaces the instant Hunt while it is on. Off by default.", explore_enabled(user_id)),
-        ],
+    comps, group = [{"type": 10, "content": f"## {ph(emoji('settings'))} Settings"}], ""
+    for g, key, icon, name, what in SETTINGS:
+        on = setting_on(user_id, key)
+        label, em = ui_status_btn(on)
+        comps.append(ui_section((f"**__{g}__**\n" if g != group else "") + f"{emoji(icon)} **{name}**\n-# {what}",
+                                {"type": 2, "style": 3 if on else 2, "label": label, "emoji": em,
+                                 "custom_id": f"settings:set-{int(not on)}:{key}:{user_id}"}))
+        group = g
+    comps += [
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "Color", "emoji": emoji_partial("palette"), "custom_id": f"settings:color:{user_id}"},
+            {"type": 2, "style": 2, "label": "Clear bot DMs", "emoji": {"name": "🧹"}, "custom_id": f"settings:cleardm:{user_id}"},
+        ]},
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "Tutorial", "emoji": emoji_partial("book"), "custom_id": f"settings:tutorial:{user_id}"},
+            {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"},
+        ]},
     ]
-
-    comps = [{"type": 10, "content": header}, {"type": 14, "divider": True, "spacing": 1}]
-    for i, sec in enumerate(pages[page]):
-        if i > 0:
-            comps.append({"type": 14, "divider": True, "spacing": 1})
-        comps.append(sec)
-    comps.append({"type": 14, "divider": True, "spacing": 1})
-    if page == SETTINGS_PAGES - 1:
-        comps.append({"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "Hunter's Guide", "emoji": emoji_partial("book"),
-             "custom_id": f"settings:tutorial:{user_id}"},
-            {"type": 2, "style": 2, "label": "Clear Bot DMs", "emoji": {"name": "🧹"},
-             "custom_id": f"settings:cleardm:{user_id}"},
-        ]})
-    comps.append({"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": f"settings:page:{page - 1}:{user_id}", "disabled": page == 0},
-        {"type": 2, "style": 2, "label": f"{page + 1}/{SETTINGS_PAGES}", "custom_id": f"settings:noop:{user_id}", "disabled": True},
-        {"type": 2, "style": 2, "label": "Next ▶", "custom_id": f"settings:page:{page + 1}:{user_id}",
-         "disabled": page >= SETTINGS_PAGES - 1},
-    ]})
-    comps.append(ui_footer(user_id))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
 
@@ -15874,10 +15823,8 @@ def build_cleardm_components(user_id: str, state: str = "ask", count: int = 0) -
     """The confirm / working / done panel for clearing the bot's old DMs."""
     if state == "ask":
         body = (f"### 🧹 Clear my DMs with the bot\n"
-                f"This deletes the messages **the bot** sent you in your DMs — up to the last **{CLEAR_DM_LIMIT}** — "
-                f"so the chat is tidy again. It can't be undone.\n"
-                f"-# Your own messages stay (Discord doesn't let a bot delete those). Run it again for anything older. "
-                f"Reminders and replies will keep arriving as normal.")
+                f"This deletes the last **{CLEAR_DM_LIMIT}** messages **the bot** sent you in DMs. It can't be undone.\n"
+                f"-# Your own messages stay, and new reminders still arrive.")
         row = [{"type": 2, "style": 4, "label": "Yes, clear them", "emoji": {"name": "🧹"}, "custom_id": f"cleardm:yes:{user_id}"},
                {"type": 2, "style": 2, "label": "Cancel", "custom_id": f"cleardm:no:{user_id}"}]
     elif state == "working":
@@ -15921,7 +15868,8 @@ async def _cleardm_run(interaction, user_id: str) -> None:
     except Exception:
         logger.exception("clear DMs failed")
         await smart_update_v2(interaction, [{"type": 17, "accent_color": 0xE74C3C, "spoiler": False, "components": [
-            {"type": 10, "content": "### 🧹 Couldn't clear your DMs\n-# Discord wouldn't let me read them right now — try again in a bit."}]}])
+            {"type": 10, "content": "### 🧹 Couldn't clear your DMs\nDiscord wouldn't let me read them right now. Try again in a few minutes."},
+            {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Settings", "custom_id": f"settings:nav:main:{user_id}"}]}]}])
         return
     await smart_update_v2(interaction, build_cleardm_components(user_id, "done", deleted))
 
@@ -16315,6 +16263,7 @@ def build_howto_components(user_id: str, key: str) -> list:
 
 def _short_num(n: int) -> str:
     n = int(n)
+    if n >= 1_000_000_000_000: return f"{n / 1_000_000_000_000:,.1f}T".replace(".0", "")
     if n >= 1_000_000_000: return f"{n / 1_000_000_000:.1f}B".replace(".0", "")
     if n >= 1_000_000:     return f"{n / 1_000_000:.1f}M".replace(".0", "")
     if n >= 1_000:         return f"{n / 1_000:.1f}K".replace(".0", "")
@@ -16324,21 +16273,22 @@ def _idle_biome_select(user_id: str) -> dict:
     lvl    = data[user_id]["level"]
     tier   = best_tool_tier(user_id)
     camp_b = idle_camp_biome(user_id)
+    crew   = max(1, min(data[user_id].get("idle", {}).get("stacks", 0), IDLE_MAX_HUNTERS))
     opts = []
     for biome_key, lvl_req in BIOME_LEVELS:
         tier_req = BIOME_TOOL_TIER.get(biome_key, 1)
         # Option text is plain — a custom emoji only renders in the `emoji` field.
         if lvl < lvl_req:
-            desc = f"Unlocks at Level {lvl_req:,}"
+            desc = f"Opens at level {lvl_req:,}"
             em   = emoji_partial("lock")
         elif tier < tier_req:
-            desc = f"Needs a Tier {tier_req}+ tool"
-            em   = emoji_partial(BIOME_EMOJIS.get(biome_key, ""))
+            desc = f"Needs a tier {tier_req} tool"
+            em   = emoji_partial("lock")
         else:
-            desc = f"Lv {lvl_req:,}+ · tier-{tier_req} game"
+            desc = f"About {crew * IDLE_BASE_CATCH_RATE / (1 + tier_req * 0.12):.1f} animals an hour"
             em   = emoji_partial(BIOME_EMOJIS.get(biome_key, ""))
         if biome_key == camp_b:
-            desc = f"Camp is here · {desc}"
+            desc = "Your camp is here"
             em   = emoji_partial("location_pin")
         opt = {"label": BIOME_NAMES[biome_key], "value": biome_key,
                "description": desc[:100], "default": biome_key == camp_b}
@@ -16347,98 +16297,90 @@ def _idle_biome_select(user_id: str) -> dict:
         opts.append(opt)
     return {"type": 1, "components": [{"type": 3,
         "custom_id": f"idle:biome:{user_id}",
-        "placeholder": "Move the camp to another biome...",
+        "placeholder": "Move the camp",
         "min_values": 1, "max_values": 1, "flows": {},
         "options": opts}]}
 
+def _camp_hire_btn(user_id: str, style: int) -> dict:
+    n = data[user_id]["idle"].get("stacks", 0)
+    if n >= IDLE_MAX_HUNTERS:
+        return {"type": 2, "style": 2, "label": f"All {n} hunters hired", "custom_id": f"idle:hire:{n}:{user_id}", "disabled": True}
+    return {"type": 2, "style": style, "label": f"Hire hunter (◈ {_short_num(idle_cost_for_stack(n))})", "emoji": {"name": "👤"},
+            "custom_id": f"idle:hire:{n}:{user_id}"}          # the number makes a double click hire one, not two
+
 def build_idle_components(user_id: str) -> list:
+    """/camp in one look: who is out hunting, how full the haul is, what it's worth, and Collect."""
     d       = data[user_id]
     idle    = d["idle"]
     hunters = idle.get("stacks", 0)
     camp_b  = idle_camp_biome(user_id)
+    place   = f"{BIOME_EMOJIS[camp_b]} **{BIOME_NAMES[camp_b]}**"
     cap     = idle_capacity(user_id)
     haul_n  = len(idle.get("haul", []))
     active  = idle.get("active") and hunters > 0
-    accent  = _accent(user_id)
-    up_cur  = idle.get("capacity_upgrades", 0)
-
-    if not active:
-        first_cost = idle_cost_for_stack(hunters)
-        body = (
-            f"### {emoji('idle_camp')} Hunting Camp\n"
-            f"{emoji('red_ball')} **No hunters stationed.**\n"
-            f"-# Hire a hunter and they'll bring back animals from your camp biome "
-            f"while you're away — you collect the haul into your inventory.\n\n"
-            f"-# {emoji('world_map')} Camp biome: {BIOME_EMOJIS[camp_b]} **{BIOME_NAMES[camp_b]}**\n"
-            f"-# {emoji('idle_camp')} Haul storage: **{haul_n}/{cap}**\n"
-            f"-# Balance: **◈ {d['money']:,}**"
-            + (("\n" + idle_camp_extras(user_id)) if idle_camp_extras(user_id) else "")
-        )
-        rows = []
-        if haul_n:
-            rows.append({"type": 1, "components": [
-                {"type": 2, "style": 3, "label": f"Collect Haul ({haul_n})", "emoji": emoji_partial("inventory"),
-                 "custom_id": f"idle:collect:{user_id}"}]})
-        rows.append({"type": 1, "components": [
-            {"type": 2, "style": 1, "label": f"👤 Hire Hunter (◈ {_short_num(first_cost)})",
-             "custom_id": f"idle:hire:{user_id}"}, *_lodge_button(user_id)]})
-        rows.append(_idle_biome_select(user_id))
-        rows.append(_back_row(user_id))
-        return [{"type": 17, "accent_color": accent, "spoiler": False, "components": [
-            {"type": 10, "content": body},
-            {"type": 14, "divider": True, "spacing": 1},
-            *rows,
-        ]}]
-
-    rate     = idle_catches_per_hour(user_id)
-    haul_val = idle_haul_sell_value(user_id)
-    full     = haul_n >= cap
-    if full:
-        fill_line = f"{emoji('warning')} **HAUL FULL** — your hunters are sitting idle! Collect to send them back out."
+    moving  = is_traveling(user_id)
+    lines   = [f"## {ph(emoji('idle_camp'))} Hunting Camp"]
+    if active:
+        lines.append(f"**{hunters}** hunter{'s' if hunters != 1 else ''} in {place}, about {idle_catches_per_hour(user_id):.1f} animals an hour")
     else:
-        ts = int(time.time() + idle_seconds_until_full(user_id))
-        fill_line = f"{emoji('cooldown')} Haul fills <t:{ts}:R>"
+        lines += [f"Hire a hunter and they catch animals in {place} for you, even while you're offline."]
+    if active or haul_n:
+        lines += ["", f"{emoji('inventory')} **{haul_n:,}/{cap:,}** animals waiting" + (f", worth **◈ {idle_haul_sell_value(user_id):,}**" if haul_n else ""),
+                  _progress_bar(min(haul_n, cap), cap, width=12)]
+        if not active:
+            pass
+        elif haul_n >= cap:
+            lines.append(f"{emoji('warning')} **Full!** Your hunters stopped. Collect to send them out again.")
+        else:
+            lines.append(f"{emoji('cooldown')} Full <t:{int(time.time() + idle_seconds_until_full(user_id))}:R>")
+    if moving and (active or haul_n):
+        lines.append(f"{emoji('plane')} You're traveling: you can collect when you land, <t:{int(d['travel']['arrive_ts'])}:R>.")
+    v = idle.get("visitor")
+    if v:
+        lines.append(f"🧳 **{v['name']}** came by with a small gift.")
+    if camp_look_line(user_id):
+        lines.append(f"-# {camp_look_line(user_id)}")
+    lines.append(f"-# You have ◈ {d['money']:,}")
 
-    hire_cost     = idle_cost_for_stack(hunters)
-    up_cost       = idle_capacity_upgrade_cost(up_cur)
-    up_maxed      = up_cur >= IDLE_MAX_CAPACITY_UPGRADES
-    hunters_maxed = hunters >= IDLE_MAX_HUNTERS
-
-    body = (
-        f"### {emoji('idle_camp')} Hunting Camp\n"
-        f"{emoji('green_ball')} **{hunters}** hunter(s) camping in {BIOME_EMOJIS[camp_b]} **{BIOME_NAMES[camp_b]}**\n\n"
-        f"{emoji('idle_camp')} **Haul: {haul_n}/{cap}**\n"
-        f"-# {_progress_bar(haul_n, cap, width=14)}\n"
-        f"{fill_line}\n\n"
-        f"-# `📈` Rate: **~{rate:.1f} catches/hr**\n"
-        f"-# {emoji('money_bag')} Haul value: **◈ {haul_val:,}** — goes to your inventory on collect\n"
-        f"-# Balance: **◈ {d['money']:,}**"
-        + (("\n" + idle_camp_extras(user_id)) if idle_camp_extras(user_id) else "")
-    )
-    btns = [
-        {"type": 2, "style": 3, "label": f"Collect ({haul_n})", "emoji": emoji_partial("inventory"),
-         "custom_id": f"idle:collect:{user_id}", "disabled": haul_n == 0},
-        {"type": 2, "style": 1,
-         "label": "👤 Hunters maxed" if hunters_maxed else f"👤 Hire (◈ {_short_num(hire_cost)})",
-         "custom_id": f"idle:hire:{user_id}", "disabled": hunters_maxed},
-        {"type": 2, "style": 1,
-         "label": "Storage maxed" if up_maxed else f"+Storage (◈ {_short_num(up_cost)})",
-         "emoji": emoji_partial('idle_camp'),
-         "custom_id": f"idle:upgrade:{user_id}", "disabled": up_maxed},
-    ]
-    if idle.get("visitor"):
-        btns.append({"type": 2, "style": 3, "label": "Welcome Visitor", "emoji": {"name": "🧳"},
-                     "custom_id": f"idle:visitor:{user_id}"})
-    btns += _lodge_button(user_id)
-    return [{"type": 17, "accent_color": accent, "spoiler": False, "components": [
-        {"type": 10, "content": body},
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": btns},
+    up_cur, up_max = idle.get("capacity_upgrades", 0), idle.get("capacity_upgrades", 0) >= IDLE_MAX_CAPACITY_UPGRADES
+    main, more = [], []
+    if haul_n or active:
+        main.append({"type": 2, "style": 3, "label": f"Collect {haul_n:,}" if haul_n else "Nothing to collect yet",
+                     "emoji": emoji_partial("inventory"), "custom_id": f"idle:collect:{user_id}", "disabled": not haul_n or moving})
+    if v:
+        main.append({"type": 2, "style": 1, "label": "Welcome Visitor", "emoji": {"name": "🧳"}, "custom_id": f"idle:visitor:{user_id}"})
+    if not active:
+        main.append(_camp_hire_btn(user_id, 2 if haul_n else 3))
+    else:
+        more.append(_camp_hire_btn(user_id, 2))
+        more.append({"type": 2, "style": 2, "label": "Storage is maxed" if up_max else
+                     f"+{IDLE_CAPACITY_PER_UPGRADE} storage (◈ {_short_num(idle_capacity_upgrade_cost(up_cur))})",
+                     "custom_id": f"idle:upgrade:{up_cur}:{user_id}", "disabled": up_max})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": "\n".join(lines)},
+        {"type": 1, "components": main},
+        *([{"type": 1, "components": more}] if more else []),
         _idle_biome_select(user_id),
-        _back_row(user_id),
+        {"type": 1, "components": [
+            *_lodge_button(user_id),
+            {"type": 2, "style": 2, "label": "How it works", "custom_id": f"idle:how:{user_id}"},
+            {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"}]},
     ]}]
 
-_HAUL_SPECIES_SHOWN = 15      # a camp that moved around can bring back animals from several regions at once
+def build_camp_how_components(user_id: str) -> list:
+    body = (f"### {emoji('idle_camp')} How the camp works\n"
+            f"- Your hunters bring back animals while you do something else. **Collect** puts them in your bag, with XP.\n"
+            f"- When the haul is full they stop, so collect now and then or buy more storage.\n"
+            f"- You can hire up to **{IDLE_MAX_HUNTERS}** hunters. Each one costs more than the last.\n"
+            f"- **Move the camp** to any region you've opened, if you own a tool that is good enough. "
+            f"Later regions are slower, but their animals are worth more.\n"
+            f"- Hunters use no ammo. A visitor sometimes leaves a gift and, after a few visits, a camp decoration.\n"
+            f"- You can't collect while you travel.")
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": body},
+        {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Camp", "custom_id": f"idle:camp:{user_id}"}]}]}]
+
+_HAUL_SPECIES_SHOWN = 8      # a camp that moved around can bring back animals from several regions at once
 
 def build_idle_haul_result_components(user_id: str, result: dict) -> list:
     d      = data[user_id]
@@ -16446,26 +16388,24 @@ def build_idle_haul_result_components(user_id: str, result: dict) -> list:
 
     if result["count"] == 0:
         body = (
-            f"### {emoji('idle_camp')} Hunting Camp — Nothing to Collect\n"
-            "Your hunters haven't brought anything back yet.\n"
-            "-# Check again later, or station more hunters."
+            f"### {emoji('idle_camp')} Nothing to collect yet\n"
+            "Your hunters haven't brought anything back. Look again later, or hire more hunters."
         )
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
             {"type": 10, "content": body},
-            {"type": 14, "divider": True, "spacing": 1},
             {"type": 1, "components": [
-                {"type": 2, "style": 2, "label": "◀ Back to Camp",
+                {"type": 2, "style": 2, "label": "◀ Camp",
                  "custom_id": f"idle:camp:{user_id}"}]},
         ]}]
 
     lines = []
     ranked = sorted(result["per_animal"].items(), key=lambda kv: -kv[1]["value"])
     for animal, e in ranked[:_HAUL_SPECIES_SHOWN]:
-        rare_tag = f" · {e['rare']}{emoji('sparkles')}" if e["rare"] else ""
-        lines.append(f"-# {animal_emoji(animal)} **{animal}** ×{e['count']}{rare_tag} · ◈ {e['value']:,}")
+        rare_tag = f" · {emoji('sparkles')} {e['rare']:,}" if e["rare"] else ""
+        lines.append(f"-# {animal_emoji(animal)} **{animal}** ×{e['count']:,}{rare_tag} · ◈ {e['value']:,}")
     rest = [e for _, e in ranked[_HAUL_SPECIES_SHOWN:]]
     if rest:
-        lines.append(f"-# …and **{len(rest)}** more species (×{sum(e['count'] for e in rest):,}) · ◈ {sum(e['value'] for e in rest):,}")
+        lines.append(f"-# and **{len(rest)}** more species (×{sum(e['count'] for e in rest):,}) · ◈ {sum(e['value'] for e in rest):,}")
 
     lvl_line = ""
     if result["level_ups"] == 1:
@@ -16477,28 +16417,25 @@ def build_idle_haul_result_components(user_id: str, result: dict) -> list:
     sell_val  = inv_sell_value(user_id)
     extra_line = ""
     if result.get("ration_bonus"):
-        extra_line += (f"\n-# {ITEMS['Camp Rations']['emoji']} Camp Rations kicked in — **+{int(CAMP_RATIONS_BONUS * 100)}%** "
+        extra_line += (f"\n-# {ITEMS['Camp Rations']['emoji']} Camp Rations: **+{int(CAMP_RATIONS_BONUS * 100)}%** "
                        f"on **{result['ration_bonus']}** of these animals.")
     if result.get("item_dropped"):
         it = ITEMS.get(result["item_dropped"], {})
         extra_line += f"\n-# {it.get('emoji', '')} Your hunters also found a **{result['item_dropped']}**!"
+    n = result["count"]
     body = (
-        f"### {d.get('_display_name', 'Hunter')}'s Hunting Camp — Haul Collected\n"
-        f"Your hunters brought back **{result['count']}** animals from "
-        f"{BIOME_EMOJIS[camp_b]} **{BIOME_NAMES[camp_b]}**:\n"
-        + "\n".join(lines)
-        + f"\n\n**+ {result['total_xp']:,} XP · Sell Value: ◈ {result['total_val']:,}**"
+        f"### {emoji('idle_camp')} Collected {n:,} animal{'s' if n != 1 else ''}\n"
+        f"**◈ {result['total_val']:,}** worth of animals · **+{result['total_xp']:,} XP**"
         f"{lvl_line}{extra_line}\n"
-        f"-# {emoji('inventory')} Inventory: **{inv_count}** · Sell value: **◈ {sell_val:,}**\n"
-        f"-# ◈ **{d['money']:,}** · Level **{d['level']:,}** "
-        f"({d['xp']:,}/{xp_for_level(d['level']):,})"
+        + "\n".join(lines)
+        + f"\n-# {_IDLE_AWAY_LINES[_zlib.crc32(f'{user_id}:{today_utc()}'.encode()) % len(_IDLE_AWAY_LINES)]}"
     )
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body},
-        {"type": 14, "divider": False, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 1, "label": "Sell All", "emoji": emoji_partial("coin_sample"), "custom_id": f"hunt:sell_all:{user_id}"},
-            {"type": 2, "style": 3, "label": "◀ Back to Camp", "custom_id": f"idle:camp:{user_id}"},
+            {"type": 2, "style": 3, "label": f"Sell all {inv_count:,} (◈ {_short_num(sell_val)})", "emoji": emoji_partial("money_bag"),
+             "custom_id": f"hunt:sell_all:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Camp", "custom_id": f"idle:camp:{user_id}"},
         ]},
     ]}]
 
@@ -17957,14 +17894,14 @@ HELP_PER_PAGE = 12
 # The categories on the first /help page: (name, emoji, commands). A command that isn't registered is simply left out,
 # and everything else is still under "All commands".
 HELP_CATEGORIES = [
-    ("Hunting",          "🏹", ["hunt", "equip", "world", "idle", "guide", "record", "log", "session start"]),
-    ("Money & items",    "💰", ["inventory", "shop", "balance", "craft", "use", "market browse", "market sell", "gift"]),
-    ("Daily & goals",    "🎯", ["daily", "quests daily", "quests weekly", "season view", "events", "vote", "progression", "prestige"]),
-    ("Tribe & friends",  "🤝", ["tribe menu", "tribe create", "expedition", "servergoal", "fight challenge", "leaderboard", "refer"]),
-    ("Games of chance",  "🎲", ["gamble menu", "lottery"]),
-    ("You & support",    "⚙️", ["profile", "settings", "tutorial", "info", "rules", "report", "suggest", "invite"]),
+    ("Hunting",          "🏹", ["hunt", "equip", "world", "camp", "guide", "profile"]),
+    ("Money & items",    "💰", ["inventory", "shop", "balance", "craft", "use", "market", "gift"]),
+    ("Daily & goals",    "🎯", ["menu", "daily", "quests", "season", "events", "vote", "progression", "prestige"]),
+    ("Tribe & friends",  "🤝", ["tribe", "fight", "leaderboard", "refer"]),
+    ("Games of chance",  "🎲", ["gamble", "lottery"]),
+    ("You & support",    "⚙️", ["settings", "mail", "updates", "tutorial", "rules", "report", "suggest", "invite", "verify"]),
 ]
-_STAFF_COMMAND_NAMES = {"bot", "giveaway", "inspect", "updates", "showcmd"}
+_STAFF_COMMAND_NAMES = {"bot", "giveaway", "inspect", "showcmd"}
 
 
 def _help_commands() -> list[tuple[str, str]]:
@@ -19192,204 +19129,165 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
 # RECORD PANELS
 # ─────────────────────────────────────────────
 
-def build_record_v2_components(user_id: str, biome_idx: int = 0) -> list:
-    total_biomes = len(BIOME_LEVELS)
-    biome_key    = BIOME_LEVELS[biome_idx][0]
-    biome_req    = BIOME_LEVELS[biome_idx][1]
-    user_level   = data[user_id].get("level", 1)
-    if user_level < biome_req:
-        content = (
-            f"### {BIOME_EMOJIS[biome_key]} {BIOME_NAMES[biome_key]} — Record Book\n"
-            f"{emoji('lock')} **Locked**\n-# Unlocks at Level **{biome_req}**."
-        )
+def build_record_components(user_id: str, biome_key: str | None = None, display_name: str = "", viewer_id: str = None) -> list:
+    """The Records tab: every animal of one region with how often it was caught, and a region picker."""
+    record = data[user_id].get("record", {})
+    level  = data[user_id].get("level", 1)
+    if biome_key not in BIOME_ANIMALS:
+        biome_key = data[user_id].get("biome", "village")
+    if biome_key not in BIOME_ANIMALS:
+        biome_key = "village"
+    name    = display_name or data[user_id].get("_display_name", "Hunter")
+    species = _region_species(biome_key)
+    seen, total = _guide_species_seen(user_id, biome_key)
+    earned  = sum(record.get(a, {}).get("total_earned", 0) for a in species)
+    lines = [_profile_title(emoji('book'), name, 'Records', user_id, viewer_id),
+             f"{BIOME_EMOJIS[biome_key]} **{BIOME_NAMES[biome_key]}**: {seen}/{total} animals caught"
+             + (f" · ◈ {_short_num(earned)} earned" if earned else "")]
+    if not seen and level < biome_level(biome_key):
+        lines.append(f"{emoji('lock')} Opens at level {biome_level(biome_key):,}.")
     else:
-        record = data[user_id].get("record", {})
-        lines  = []
-        for animal in BIOME_ANIMALS[biome_key]:
-            rarity     = ANIMAL_DATA.get(animal, {}).get("rarity", "common")
-            rarity_ico = RARITY_ICONS.get(rarity, "")
-            entry      = record.get(animal)
-            if entry:
-                top_tool = max(entry.get("tools", {"?": 0}), key=entry.get("tools", {"?": 0}).get)
-                lines.append(
-                    f"### {animal_emoji(animal)} {animal}\n"
-                    f"-# {rarity_ico} ×{entry['count']} caught · ◈ {entry['total_earned']:,} · {emoji('wrench')} {top_tool}"
-                )
+        for a in species:
+            e, ico = record.get(a), RARITY_ICONS.get(ANIMAL_DATA.get(a, {}).get("rarity", "common"), "")
+            if e and e.get("count", 0) > 0:
+                tools = e.get("tools") or {}
+                best  = f" · {max(tools, key=tools.get)}" if tools else ""
+                lines.append(f"{animal_emoji(a)} **{a}** ×{e['count']:,}\n"
+                             f"-# {ico} ◈ {_short_num(e.get('total_earned', 0))} earned{best}")
             else:
-                lines.append(f"### {ANIMAL_EMOJI} {animal}\n-# {rarity_ico} Not caught yet")
-        content = (f"### {BIOME_EMOJIS[biome_key]} {BIOME_NAMES[biome_key]} — Record Book\n\n"
-                   + "\n\n".join(lines))
-    btn_row = {"type": 1, "components": [
-        {"type": 2, "style": 1, "label": "◀ Prev Biome",
-         "custom_id": f"record:prev:{user_id}", "disabled": (biome_idx == 0)},
-        {"type": 2, "style": 1, "label": "Next Biome ▶",
-         "custom_id": f"record:next:{user_id}", "disabled": (biome_idx >= total_biomes - 1)},
-        {"type": 2, "style": 2, "label": "◀ Back to Profile",
-         "custom_id": f"profile:main:{user_id}"},
-    ]}
+                lines.append(f"-# {ico} {a}: not caught yet")
+    opts = []
+    for b, need in BIOME_LEVELS:
+        have, tot = _guide_species_seen(user_id, b)
+        o = {"label": BIOME_NAMES[b], "value": b, "default": b == biome_key,
+             "description": f"{have}/{tot} caught" if have or level >= need else f"Opens at level {need:,}"}
+        if emoji_partial(BIOME_EMOJIS.get(b, "")):
+            o["emoji"] = emoji_partial(BIOME_EMOJIS[b])
+        opts.append(o)
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
-        btn_row,
-    ]}]
-
-def build_record_standalone_v2_components(viewer_id: str, target_id: str, biome_idx: int = 0) -> list:
-    total_biomes = len(BIOME_LEVELS)
-    biome_key    = BIOME_LEVELS[biome_idx][0]
-    biome_req    = BIOME_LEVELS[biome_idx][1]
-    user_level   = data[target_id].get("level", 1)
-    target_name  = data[target_id].get("_display_name", "Hunter")
-    if user_level < biome_req:
-        content = (
-            f"### {BIOME_EMOJIS[biome_key]} {BIOME_NAMES[biome_key]} — {target_name}'s Record\n"
-            f"{emoji('lock')} **Locked**"
-        )
-    else:
-        record = data[target_id].get("record", {})
-        lines  = []
-        for animal in BIOME_ANIMALS[biome_key]:
-            rarity     = ANIMAL_DATA.get(animal, {}).get("rarity", "common")
-            rarity_ico = RARITY_ICONS.get(rarity, "")
-            entry      = record.get(animal)
-            if entry:
-                top_tool = max(entry.get("tools", {"?": 0}), key=entry.get("tools", {"?": 0}).get)
-                lines.append(
-                    f"### {animal_emoji(animal)} {animal}\n"
-                    f"-# {rarity_ico} ×{entry['count']} ·◈ {entry['total_earned']:,} · {emoji('wrench')} {top_tool}"
-                )
-            else:
-                lines.append(f"### {ANIMAL_EMOJI} {animal}\n-# {rarity_ico} Not caught yet")
-        content = (f"### {BIOME_EMOJIS[biome_key]} {BIOME_NAMES[biome_key]} — {target_name}'s Record\n\n"
-                   + "\n\n".join(lines))
-    btn_row = {"type": 1, "components": [
-        {"type": 2, "style": 1, "label": "◀ Prev Biome",
-         "custom_id": f"record_cmd:prev:{viewer_id}:{target_id}", "disabled": (biome_idx == 0)},
-        {"type": 2, "style": 1, "label": "Next Biome ▶",
-         "custom_id": f"record_cmd:next:{viewer_id}:{target_id}",
-         "disabled": (biome_idx >= total_biomes - 1)},
-    ]}
-    return [{"type": 17, "accent_color": _accent(viewer_id), "spoiler": False, "components": [
-        {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
-        btn_row,
+        {"type": 10, "content": "\n".join(lines)},
+        {"type": 1, "components": [{"type": 3, "custom_id": f"profile:recsel:{_profile_owner_seg(user_id, viewer_id)}",
+            "placeholder": "Choose a region", "min_values": 1, "max_values": 1, "options": opts}]},
+        *_profile_tab_rows("records", user_id, viewer_id),
     ]}]
 
 # ─────────────────────────────────────────────
 # LOG PANELS
 # ─────────────────────────────────────────────
 
-def build_log_v2_components(user_id: str, page: int = 0,
-                            display_name: str = "", viewer_id: str = None) -> list:
-    seg     = _profile_owner_seg(user_id, viewer_id)
-    other   = _viewing_other(user_id, viewer_id)
-    title   = f"### {emoji('eyes')} {display_name}'s Hunt Log" if other and display_name else f"### {emoji('list')} Hunt Log"
-    log   = data[user_id].get("log", [])
-    total = len(log)
-    if not log or page >= total:
-        content = f"{title}\nNo hunts recorded yet."
-        btn_row = {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "◀ Back to Profile",
-             "custom_id": f"profile:main:{seg}"}
-        ]}
-        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content": content},
-            {"type": 14, "divider": True, "spacing": 1},
-            btn_row,
-        ]}]
-    entry    = log[page]
-    ts       = entry.get("ts", 0)
-    biome    = entry.get("biome", "village")
-    tool     = entry.get("tool", "Bare Hands")
-    ammo_log = entry.get("ammo")
-    catches  = entry.get("catches", [])
-    total_xp = entry.get("total_xp", 0)
-    lv_ups   = entry.get("level_ups", 0)
-    catch_lines = []
-    if entry.get("myth"):
-        catch_lines.append(f"{RARITY_ICONS.get('mythic','')} **Encountered {entry['myth']}** "
-                           f"— a mythic hunt (no other game)")
-    for c in catches:
-        animal     = c["animal"]
-        rarity     = ANIMAL_DATA.get(animal, {}).get("rarity", "common")
-        rarity_ico = RARITY_ICONS.get(rarity, "")
-        rare_tag   = f" · {emoji('sparkles')} **Rare!**" if c.get("is_rare") else ""
-        catch_lines.append(
-            f"### {animal_emoji(animal)} {animal}{rare_tag}\n"
-            f"-# {rarity_ico} {rarity.title()} · +{c['xp_earned']:,} XP · ◈ {c['sell_value']:,}"
-        )
-    footer    = f"\n\n-# Total XP: **+{total_xp:,}**"
-    if lv_ups:
-        footer += f"\n-# {USER_EMOJIS['level_up']} Leveled up **×{lv_ups}**"
-    ammo_line = f" · {ammo_emoji(ammo_log)} {ammo_log}" if ammo_log else ""
-    content   = (
-        f"{title} — Entry {page+1}/{total}\n"
-        f"-# <t:{ts}:F> · {tool_emoji(tool)} **{tool}**{ammo_line} · "
-        f"{BIOME_NAMES.get(biome, biome)}\n\n"
-        + "\n\n".join(catch_lines) + footer
-    )
-    btn_row = {"type": 1, "components": [
-        {"type": 2, "style": 1, "label": "◀ Newer",
-         "custom_id": f"log:prev:{seg}", "disabled": (page == 0)},
-        {"type": 2, "style": 1, "label": "Older ▶",
-         "custom_id": f"log:next:{seg}", "disabled": (page >= total - 1)},
-        {"type": 2, "style": 2, "label": "◀ Back to Profile",
-         "custom_id": f"profile:main:{seg}"},
-    ]}
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
-        btn_row,
-    ]}]
+_LOG_PER_PAGE = 5
 
-def build_log_standalone_v2_components(user_id: str, page: int = 0) -> list:
-    log   = data[user_id].get("log", [])
-    total = len(log)
-    if not log or page >= total:
-        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content": f"### {emoji('list')} Hunt Log\nNo hunts recorded yet."},
-        ]}]
-    entry    = log[page]
-    ts       = entry.get("ts", 0)
-    biome    = entry.get("biome", "village")
-    tool     = entry.get("tool", "Bare Hands")
-    ammo_log = entry.get("ammo")
-    catches  = entry.get("catches", [])
-    total_xp = entry.get("total_xp", 0)
-    lv_ups   = entry.get("level_ups", 0)
-    catch_lines = []
+def _log_entry_text(entry: dict) -> tuple[str, str]:
+    """("Red Fox ×2, Crow", "◈ 1,234 · +56 XP") for one hunt, plain text (it is also used as a menu label)."""
     if entry.get("myth"):
-        catch_lines.append(f"{RARITY_ICONS.get('mythic','')} **Encountered {entry['myth']}** "
-                           f"— a mythic hunt (no other game)")
-    for c in catches:
-        animal     = c["animal"]
-        rarity     = ANIMAL_DATA.get(animal, {}).get("rarity", "common")
-        rarity_ico = RARITY_ICONS.get(rarity, "")
-        rare_tag   = f" · {emoji('sparkles')} **Perfect Catch!**" if c.get("is_rare") else ""
-        catch_lines.append(
-            f"### {animal_emoji(animal)} {animal}{rare_tag}\n"
-            f"-# {rarity_ico} {rarity.title()} · +{c['xp_earned']:,} XP · ◈ {c['sell_value']:,}"
-        )
-    footer    = f"\n\n-# Total XP: **+{total_xp:,}**"
-    if lv_ups:
-        footer += f"\n-# {USER_EMOJIS['level_up']} Leveled up **×{lv_ups}**"
-    ammo_line = f" · {ammo_emoji(ammo_log)} {ammo_log}" if ammo_log else ""
-    content   = (
-        f"### {emoji('list')} Hunt Log — Entry {page+1}/{total}\n"
-        f"-# <t:{ts}:F> · {tool_emoji(tool)} **{tool}**{ammo_line} · "
-        f"{BIOME_NAMES.get(biome, biome)}\n\n"
-        + "\n\n".join(catch_lines) + footer
-    )
-    btn_row = {"type": 1, "components": [
-        {"type": 2, "style": 1, "label": "◀ Newer",
-         "custom_id": f"log_cmd:prev:{user_id}", "disabled": (page == 0)},
-        {"type": 2, "style": 1, "label": "Older ▶",
-         "custom_id": f"log_cmd:next:{user_id}", "disabled": (page >= total - 1)},
-    ]}
+        return f"Met {entry['myth']}", "a Mythical, no other animals"
+    counts = Counter(c["animal"] for c in entry.get("catches", []))
+    if not counts:
+        return "Nothing caught", f"+{entry.get('total_xp', 0):,} XP"
+    what = ", ".join(f"{a} ×{n}" if n > 1 else a for a, n in counts.most_common(3))
+    if len(counts) > 3:
+        what += f" and {len(counts) - 3} more"
+    return what, f"◈ {sum(c.get('sell_value', 0) for c in entry['catches']):,} · +{entry.get('total_xp', 0):,} XP"
+
+def build_log_v2_components(user_id: str, page: int = 0, display_name: str = "", viewer_id: str = None) -> list:
+    """The Hunt log tab: the last hunts, five a page; the menu opens one of them in full."""
+    seg   = _profile_owner_seg(user_id, viewer_id)
+    log   = data[user_id].get("log", [])
+    pages = max(1, (len(log) + _LOG_PER_PAGE - 1) // _LOG_PER_PAGE)
+    page  = max(0, min(int(page), pages - 1))
+    name  = display_name or data[user_id].get("_display_name", "Hunter")
+    lines = [_profile_title(emoji('list'), name, 'Hunt log', user_id, viewer_id)]
+    if not log:
+        lines.append("No hunts yet." if _viewing_other(user_id, viewer_id) else "No hunts yet. Your last 50 hunts show up here.")
+        rows = ([] if _viewing_other(user_id, viewer_id) else [{"type": 1, "components": [
+            {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"}]}])
+    else:
+        opts = []
+        for i, e in list(enumerate(log))[page * _LOG_PER_PAGE:(page + 1) * _LOG_PER_PAGE]:
+            what, worth = _log_entry_text(e)
+            place = BIOME_NAMES.get(e.get("biome", "village"), "") + (" camp" if e.get("idle") else "")
+            star  = f" {emoji('sparkles')}" if any(c.get("is_rare") for c in e.get("catches", [])) else ""
+            up    = f" {USER_EMOJIS['level_up']}" if e.get("level_ups") else ""
+            lines.append(f"**{what}**{star}{up}\n-# <t:{int(e.get('ts', 0))}:R> · {place} · {worth}")
+            opts.append({"label": _clip(what, 60), "value": f"{i}|{int(e.get('ts', 0))}", "description": _clip(f"{place} · {worth}", 60)})
+        rows = [
+            {"type": 1, "components": [{"type": 3, "custom_id": f"log:open:{seg}", "placeholder": "See one hunt in full",
+                                        "min_values": 1, "max_values": 1, "options": opts}]},
+        ]
+        if pages > 1:
+            rows.append({"type": 1, "components": [
+                {"type": 2, "style": 2, "label": "◀ Newer", "custom_id": f"log:prev:{seg}", "disabled": page == 0},
+                {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"log:noop:{seg}", "disabled": True},
+                {"type": 2, "style": 2, "label": "Older ▶", "custom_id": f"log:next:{seg}", "disabled": page >= pages - 1}]})
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
-        btn_row,
-    ]}]
+        {"type": 10, "content": "\n".join(lines)}, *rows, *_profile_tab_rows("log", user_id, viewer_id)]}]
+
+_LOG_CATCHES_SHOWN = 10          # a camp haul can hold dozens of species
+
+def build_log_entry_components(user_id: str, idx: int, display_name: str = "", viewer_id: str = None) -> list:
+    """One hunt from the log in full: every catch with its XP and value."""
+    log = data[user_id].get("log", [])
+    if not 0 <= idx < len(log):
+        return build_log_v2_components(user_id, 0, display_name, viewer_id)
+    e = log[idx]
+    tool, ammo = e.get("tool", "Bare Hands"), e.get("ammo")
+    used = f"{emoji('idle_camp')} Hunting Camp" if e.get("idle") else f"{tool_emoji(tool)} {tool}" + (f" · {ammo_emoji(ammo)} {ammo}" if ammo else "")
+    biome = e.get("biome", "village")
+    lines = [f"### {BIOME_EMOJIS.get(biome, '')} {BIOME_NAMES.get(biome, biome)}, <t:{int(e.get('ts', 0))}:f>", f"-# {used}"]
+    if e.get("myth"):
+        lines.append(f"{RARITY_ICONS.get('mythic', '')} You met **{e['myth']}**. A Mythical scares off all other animals."
+                     if not _viewing_other(user_id, viewer_id) else f"{RARITY_ICONS.get('mythic', '')} Met **{e['myth']}**.")
+    catches = sorted(e.get("catches", []), key=lambda c: -c.get("sell_value", 0))
+    for c in catches[:_LOG_CATCHES_SHOWN]:
+        rar = ANIMAL_DATA.get(c["animal"], {}).get("rarity", "common")
+        lines.append(f"{animal_emoji(c['animal'])} **{c['animal']}**" + (f" · {emoji('sparkles')} Perfect Catch!" if c.get("is_rare") else "")
+                     + f"\n-# {RARITY_ICONS.get(rar, '')} {rar.title()} · ◈ {c.get('sell_value', 0):,} · +{c.get('xp_earned', 0):,} XP")
+    if len(catches) > _LOG_CATCHES_SHOWN:
+        rest = catches[_LOG_CATCHES_SHOWN:]
+        lines.append(f"-# and {len(rest)} more worth ◈ {sum(c.get('sell_value', 0) for c in rest):,}")
+    if catches:
+        lines.append(f"**Total:** ◈ {sum(c.get('sell_value', 0) for c in catches):,} · +{e.get('total_xp', 0):,} XP")
+    ups = e.get("level_ups", 0)
+    if ups:
+        lines.append(f"{USER_EMOJIS['level_up']} {ups} level{'s' if ups != 1 else ''} gained")
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": "\n".join(lines)},
+        {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Hunt log",
+                                    "custom_id": f"log:back:{_profile_owner_seg(user_id, viewer_id)}"}]}]}]
+
+# ─────────────────────────────────────────────
+# SESSION TAB
+# ─────────────────────────────────────────────
+
+_session_last: dict[str, dict] = {}        # the session a player just stopped, so its totals stay on the tab
+
+def build_session_components(user_id: str, display_name: str = "") -> list:
+    """The Session tab: start or stop counting your hunts and gambling. Your own profile only."""
+    sess = data[user_id].get("session")
+    last = _session_last.get(user_id)
+    if sess:
+        lines = [f"### {emoji('stats')} Your session is running",
+                 f"-# Started <t:{int(sess['started_ts'])}:R>. It counts your hunts and your casino games.", *session_summary_lines(sess)]
+        row = [{"type": 2, "style": 4, "label": "Stop session", "custom_id": f"profile:sess_stop-{int(sess['started_ts'])}:{user_id}"},
+               {"type": 2, "style": 2, "label": "Refresh", "custom_id": f"profile:sess_look:{user_id}"},
+               {"type": 2, "style": 2, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"}]
+    else:
+        lines = ([f"### {emoji('stats')} Session finished", *session_summary_lines(last)] if last else
+                 [f"### {emoji('stats')} No session running",
+                  "Start one to count your hunts, what you earn and your casino games from now until you stop it."])
+        row = [{"type": 2, "style": 3, "label": "Start a new session" if last else "Start session", "custom_id": f"profile:sess_start:{user_id}"}]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": "\n".join(lines)}, {"type": 1, "components": row},
+        *_profile_tab_rows("session", user_id)]}]
+
+def session_click(user_id: str, act: str) -> None:
+    """Start, stop-<started_ts> or look. A second click on the same button changes nothing. Call in a user_transaction."""
+    sess = data[user_id].get("session")
+    if act == "sess_start" and not sess:
+        session_start(user_id)
+        _session_last.pop(user_id, None)
+    elif act.startswith("sess_stop-") and sess and act == f"sess_stop-{int(sess['started_ts'])}":
+        _session_last[user_id] = {**session_stop(user_id), "ended_ts": time.time()}
 
 # ─────────────────────────────────────────────
 # PERSONAL LEADERBOARD
@@ -19406,7 +19304,7 @@ def build_personal_leaderboard_components(user_id: str, display_name: str = "",
             f"{heading}\n\n"
             f"### {emoji('test_tube')} Not ranked — TESTER account\n"
             f"-# Tester accounts are excluded from every leaderboard.\n\n"
-            f"-# ◈ {d['money']:,} · Lv. {d['level']} · {d.get('total_caught', 0):,} caught"
+            f"-# ◈ {d['money']:,} · Lv. {d['level']:,} · {d.get('total_caught', 0):,} caught"
         )
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
             {"type": 10, "content": content},
@@ -19435,18 +19333,17 @@ def build_personal_leaderboard_components(user_id: str, display_name: str = "",
         t_level_sorted = sorted(tribe_members, key=lambda x: (x[1].get("level", 1), x[1].get("xp", 0)), reverse=True)
         t_level_rank   = next((i+1 for i, (uid, _) in enumerate(t_level_sorted) if uid == user_id), len(tribe_members))
         tribe_section  = (
-            f"\n\n### {TRIBE_EMOJIS['tribe']} Tribe Rankings — {tribe_nm}\n"
-            f"{emoji('money_bag')} **Balance:** #{t_money_rank}/{len(tribe_members)}\n"
+            f"\n**{TRIBE_EMOJIS['tribe']} {tribe_nm}**\n"
+            f"{emoji('money_bag')} **Money:** #{t_money_rank}/{len(tribe_members)}\n"
             f"{USER_EMOJIS['levels']} **Level:** #{t_level_rank}/{len(tribe_members)}"
         )
     content = (
-        f"{heading}\n\n"
-        f"### {emoji('earth')} Global\n"
-        f"{emoji('money_bag')} **Balance:** #{money_rank:,}/{total_players:,}\n"
+        f"{heading}\n"
+        f"**{emoji('earth')} Everyone**\n"
+        f"{emoji('money_bag')} **Money:** #{money_rank:,}/{total_players:,}\n"
         f"{USER_EMOJIS['levels']} **Level:** #{level_rank:,}/{total_players:,}\n"
         f"{emoji('target')} **Animals:** #{caught_rank:,}/{total_players:,}"
-        f"{tribe_section}\n\n"
-        f"-# ◈ {d['money']:,} · Lv. {d['level']} · {d.get('total_caught', 0):,} caught"
+        f"{tribe_section}"
     )
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": content},
@@ -19598,9 +19495,9 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
     elif panel == "biome":
         await smart_update_v2(interaction, build_biome_panel_components(user_id))
     elif panel == "world":
-        await smart_update_v2(interaction, build_world_components(user_id, await _world_goal_line(interaction)))
+        await smart_update_v2(interaction, build_world_components(user_id))
     elif panel == "allregions":
-        await smart_update_v2(interaction, build_world_regions_components(user_id))
+        await smart_update_v2(interaction, build_world_regions_components(user_id, await _world_goal_line(interaction)))
     elif panel in ("guide", "fieldguide"):
         await smart_update_v2(interaction, build_collection_components(user_id))
     elif panel in ("refer", "referral"):
@@ -19624,6 +19521,10 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
         await smart_update_v2(interaction, build_quests_components(user_id))
     elif panel == "shop_tools":
         await smart_update_v2(interaction, build_shop_components(user_id, "tools"))
+    elif panel == "use":
+        await smart_update_v2(interaction, build_use_components(user_id))
+    elif panel == "shop_ammo":
+        await smart_update_v2(interaction, build_shop_components(user_id, "ammo"))
     elif panel == "hpath":
         await smart_update_v2(interaction, build_hunters_path_components(user_id))
     elif panel == "daily":
@@ -20511,6 +20412,8 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
 
     if a == "hunter_color_hex":
         return True
+    if a == "info" and b == "find":
+        return True
     if a == "crate" and b == "buy":
         return True
     if a == "shop" and b in ("ammo_buy", "ammo_buy_acc"):
@@ -20658,6 +20561,7 @@ _CROSS_USER_PANELS = {
     "tools":          lambda uid, it: build_equip_components(uid),
     "gamble":         lambda uid, it: build_gamble_menu(uid),
     "inv":            lambda uid, it: build_inventory_components(uid, it.user.display_name),
+    "use":            lambda uid, it: build_use_components(uid),
     "crate":          lambda uid, it: build_crate_shop_components(uid),
     "craft":          lambda uid, it: build_craft_components(uid),
     "idle":           lambda uid, it: build_idle_components(uid),
@@ -20671,6 +20575,7 @@ _CROSS_USER_PANELS = {
     "biome":          lambda uid, it: build_biome_panel_components(uid),
     "world":          lambda uid, it: build_world_components(uid),
     "guide":          lambda uid, it: build_collection_components(uid),
+    "info":           lambda uid, it: build_collection_components(uid),
     "collection":     lambda uid, it: build_collection_components(uid),
     "exped":          lambda uid, it: build_expedition_components(uid),
     "tribe":          lambda uid, it: build_tribe_home(uid),
@@ -20681,8 +20586,10 @@ _CROSS_USER_PANELS = {
     "help":           lambda uid, it: build_help_start_components(uid),
     "update":         lambda uid, it: build_update_components(uid),
     "tutorial_guide": lambda uid, it: build_tutorial_guide_components(uid, 0),
-    "record_cmd":     lambda uid, it: build_record_standalone_v2_components(uid, uid, 0),
-    "log_cmd":        lambda uid, it: build_log_standalone_v2_components(uid, 0),
+    "profile":        lambda uid, it: build_profile_components(uid, it.user.display_name),
+    "record":         lambda uid, it: build_record_components(uid, None, it.user.display_name),
+    "log":            lambda uid, it: build_log_v2_components(uid, 0, it.user.display_name),
+    "log_cmd":        lambda uid, it: build_log_v2_components(uid, 0, it.user.display_name),
 }
 
 
@@ -21278,6 +21185,14 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
         return
 
+    # ── USE ────────────────────────────────────
+    if parts[0] == "use":
+        if str(interaction.user.id) != parts[-1]:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(parts[-1]), 0xE74C3C)
+            return
+        await use_click(interaction, parts, values)
+        return
+
     # ── SCRATCH PAD ────────────────────────────
     if parts[0] == "scratch":
         owner_id = parts[-1]
@@ -21464,11 +21379,12 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await smart_update_v2(interaction, build_settings_components(owner_id))
             return
 
-        if parts[1] == "page":
-            await smart_update_v2(interaction, build_settings_components(owner_id, int(parts[2])))
+        if parts[1] in ("page", "noop"):             # messages from when settings had two pages
+            await smart_update_v2(interaction, build_settings_components(owner_id))
             return
 
-        if parts[1] == "noop":
+        if parts[1] == "color":
+            await smart_update_v2(interaction, build_color_panel_components(owner_id))
             return
 
         if parts[1] == "cleardm":
@@ -21479,22 +21395,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await smart_update_v2(interaction, build_tutorial_guide_components(owner_id, 0))
             return
 
-        if parts[1] == "toggle":
-            key = parts[2]
-            init_notif(owner_id)
-            if key in ("daily_dm", "leaderboard_dm"):
-                data[owner_id]["notif"][key] = not data[owner_id]["notif"][key]
-            elif key == "tips_enabled":
-                data[owner_id]["tips_enabled"] = not data[owner_id].get("tips_enabled", True)
-            elif key == "auto_open_crates":
-                data[owner_id]["auto_open_crates"] = not data[owner_id].get("auto_open_crates", False)
-            elif key == "hunt_new_message":
-                data[owner_id]["hunt_new_message"] = not data[owner_id].get("hunt_new_message", False)
-            elif key == "profile_editor":
-                data[owner_id]["profile_editor"] = not data[owner_id].get("profile_editor", False)
-            elif key == "explore_mode":
-                data[owner_id]["explore_mode"] = not data[owner_id].get("explore_mode", False)
-            mark_user_dirty(owner_id)
+        if parts[1] in ("set-0", "set-1", "toggle"):       # "toggle" is on messages from before
+            on = not setting_on(owner_id, parts[2]) if parts[1] == "toggle" else parts[1] == "set-1"
+            async with user_transaction(owner_id):
+                set_setting(owner_id, parts[2], on)
             await smart_update_v2(interaction, build_settings_components(owner_id))
             return
 
@@ -22042,27 +21946,30 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
         return
 
-    # ── /info ENCYCLOPEDIA ────────────────────
+    # ── LOOK-UP PAGES (/guide) ────────────────────
     if parts[0] == "info":
         owner_id = parts[-1]
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
         sub = parts[1] if len(parts) > 1 else ""
-        st  = _info_state.get(owner_id) or {"category": "biomes", "group": None, "name": None}
-        if sub == "cat":
-            new_cat = values[0] if values else "biomes"
-            first   = _info_entries(new_cat)[0][0]
-            st = {"category": new_cat, "group": _info_group_of(new_cat, first), "name": first}
-        elif sub == "grp":
-            _, _, g = (values[0] if values else "").partition("|")
-            ents = _info_entries_in_group(st.get("category", "biomes"), g)
-            st = {"category": st.get("category", "biomes"), "group": g,
-                  "name": ents[0][0] if ents else st.get("name")}
-        elif sub == "name":
-            _, _, nm = (values[0] if values else "").partition("|")
+        if sub == "find":
+            await interaction.response.send_modal(GuideSearchModal(owner_id))
+            return
+        st = dict(_info_state.get(owner_id) or {"category": "biomes", "group": None, "name": None})
+        cat, _, picked = (values[0] if values else "").partition("|")
+        if cat not in _INFO_CATEGORIES:
             cat = st.get("category", "biomes")
-            st = {"category": cat, "group": _info_group_of(cat, nm), "name": nm}
+        if sub == "cat":
+            first = _info_first(owner_id, cat)
+            st = {"category": cat, "group": _info_group_of(cat, first), "name": first}
+        elif sub == "grp":
+            ents = _info_entries_in_group(cat, picked)
+            st = {"category": cat, "group": picked, "name": ents[0][0] if ents else st.get("name")}
+        elif sub == "name":
+            st = {"category": cat, "group": _info_group_of(cat, picked), "name": picked}
+        elif sub in ("lore", "facts"):
+            st["lore"] = sub == "lore"
         _info_state[owner_id] = st
         await smart_update_v2(interaction, build_info_components(owner_id))
         return
@@ -22140,8 +22047,12 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         init_user(owner_id)
         if parts[0] == "guide":
             await smart_update_v2(interaction, build_collection_components(owner_id))
+        elif parts[1] == "map":
+            await smart_update_v2(interaction, build_world_map_components(owner_id))
+        elif parts[1] == "go" and parts[2] in BIOME_NAMES:
+            await smart_update_v2(interaction, _travel_confirm_components(owner_id, parts[2]))
         else:
-            await smart_update_v2(interaction, build_world_components(owner_id, await _world_goal_line(interaction)))
+            await smart_update_v2(interaction, build_world_components(owner_id))
         return
 
     # ── MARKET ────────────────────────────────
@@ -22233,21 +22144,11 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
         biome_key = values[0] if values else None
-        if not biome_key:
-            return
-        lvl_req = next((lvl for k, lvl in BIOME_LEVELS if k == biome_key), 1)
-        if data[owner_id]["level"] < lvl_req:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} {BIOME_NAMES[biome_key]} unlocks at Level {lvl_req}.", 0xE74C3C)
+        if biome_key not in BIOME_NAMES:
             return
         travel_tick(owner_id)
-        if biome_key == data[owner_id]["biome"] and not is_traveling(owner_id):
-            await send_ephemeral_v2(interaction, f"{emoji('location_pin')} You're already here.", 0xE67E22)
-            return
-        # Every travel path — this select and the "Travel Now" announcement
-        # button alike — funnels through the same confirmation card in a
-        # fresh ephemeral, so nothing commits a trip on a single stray click.
-        await send_v2_followup(interaction, _travel_confirm_components(owner_id, biome_key), ephemeral=True)
+        # The place's card, in the same message: "Go now" when you can go, or what is still missing.
+        await smart_update_v2(interaction, _travel_confirm_components(owner_id, biome_key))
         return
 
     if parts[0] == "travel" and parts[1] == "cancel":
@@ -22255,8 +22156,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
-        await smart_update_v2(interaction, [{"type": 17, "accent_color": 0x95A5A6, "spoiler": False,
-            "components": [{"type": 10, "content": f"{emoji('cross_mark')} Travel cancelled."}]}])
+        await smart_update_v2(interaction, build_world_components(owner_id))
         return
 
     if parts[0] == "travel" and parts[1] == "confirm":
@@ -22279,24 +22179,12 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 f"{emoji('cross_mark')} {BIOME_NAMES[biome_key]} unlocks at Level {lvl_req}.", 0xE74C3C)
             return
         travel_tick(owner_id)
-        if biome_key == data[owner_id]["biome"] and not is_traveling(owner_id):
-            await smart_update_v2(interaction, [{"type": 17, "accent_color": 0xE67E22, "spoiler": False,
-                "components": [{"type": 10, "content": f"{emoji('location_pin')} You're already here."}]}])
-            return
         async with user_transaction(owner_id):
-            tr = start_travel(owner_id, biome_key)
-        if tr["mins"] <= 0:
-            body = (f"{emoji('plane')} You arrive at "
-                    f"**{BIOME_NAMES.get(biome_key, biome_key)}** ({biome_location_line(biome_key)}). "
-                    f"Hunt away.")
-            color = 0x2ECC71
-        else:
-            body = (f"{emoji('plane')} Departing for **{BIOME_NAMES.get(biome_key, biome_key)}** "
-                    f"({biome_location_line(biome_key)}). Arrives <t:{int(tr['arrive_ts'])}:R> "
-                    f"(~{tr['mins']} min). No hunting or camp until you land.")
-            color = 0x3498DB
-        await smart_update_v2(interaction, [{"type": 17, "accent_color": color, "spoiler": False,
-            "components": [{"type": 10, "content": body}]}])
+            # A second click on "Go now" must not restart the trip it just started (or say "already here" after an instant one).
+            tr = data[owner_id].get("travel") if is_traveling(owner_id) else None
+            if not (tr and tr["dest"] == biome_key) and (tr or data[owner_id]["biome"] != biome_key):
+                start_travel(owner_id, biome_key)
+        await smart_update_v2(interaction, build_trip_components(owner_id))
         return
 
     # ── TOOLS ─────────────────────────────────
@@ -22304,6 +22192,16 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         owner_id = parts[2]
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+            return
+
+        if parts[1] in ("best", "load"):
+            async with user_transaction(owner_id):
+                if parts[1] == "best":
+                    data[owner_id].update(best_gear(owner_id))
+                    mark_user_dirty(owner_id)
+                elif not data[owner_id].get("equipped_ammo"):       # a second click keeps what the first one loaded
+                    quick_equip_ammo(owner_id)
+            await smart_update_v2(interaction, build_equip_components(owner_id))
             return
 
         if parts[1] == "equip":
@@ -22658,6 +22556,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await smart_update_v2(interaction, build_idle_components(owner_id))
             return
 
+        if sub == "how":
+            await smart_update_v2(interaction, build_camp_how_components(owner_id))
+            return
+
         if sub in ("lodge", "lodge_buy"):
             ok = True
             if sub == "lodge_buy":
@@ -22681,6 +22583,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         if sub == "collect":
+            if is_traveling(owner_id):           # the rule on every travel screen: no collecting until you land
+                await smart_update_v2(interaction, build_idle_components(owner_id))
+                return
             async with user_transaction(owner_id):
                 result = collect_idle_haul(owner_id)
             await smart_update_v2(interaction, build_idle_haul_result_components(owner_id, result))
@@ -22696,10 +22601,13 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 # handler that already passed any pre-lock check.
                 idle = data[owner_id]["idle"]
                 cost = idle_cost_for_stack(idle.get("stacks", 0))
-                if idle.get("stacks", 0) >= IDLE_MAX_HUNTERS:
+                if len(parts) > 3 and parts[2] != str(idle.get("stacks", 0)):
+                    pass                         # a second click on the same button: just show the camp as it is now
+                elif idle.get("stacks", 0) >= IDLE_MAX_HUNTERS:
                     _err = f"`👤` You've hit the max of **{IDLE_MAX_HUNTERS}** hunters."
                 elif data[owner_id]["money"] < cost:
-                    _err = f"{emoji('cross_mark')} You need **◈ {cost:,}** to hire another hunter."
+                    _err = (f"{emoji('cross_mark')} You need **◈ {cost:,}** to hire another hunter. "
+                            f"You're **◈ {cost - data[owner_id]['money']:,}** short.")
                 else:
                     idle_tick(owner_id)   # bank catches at the old rate first
                     if not spend_money(owner_id, cost, "idle: hire hunter"):
@@ -22723,7 +22631,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 idle = data[owner_id]["idle"]
                 cur  = idle.get("capacity_upgrades", 0)
                 cost = idle_capacity_upgrade_cost(cur)
-                if cur >= IDLE_MAX_CAPACITY_UPGRADES:
+                if len(parts) > 3 and parts[2] != str(cur):
+                    pass
+                elif cur >= IDLE_MAX_CAPACITY_UPGRADES:
                     _err = f"{emoji('idle_camp')} Storage is already fully upgraded."
                 elif data[owner_id]["money"] < cost:
                     _err = (f"{emoji('cross_mark')} You need **◈ {cost:,}** to expand storage "
@@ -24071,9 +23981,20 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await smart_update_v2(interaction, build_personal_leaderboard_components(target_id, nm, viewer_id=vid))
             return
         if panel == "log":
-            key      = vid or target_id
-            log_page = _profile_log_page.get(key, 0)
-            await smart_update_v2(interaction, build_log_v2_components(target_id, log_page, nm, viewer_id=vid))
+            _profile_log_page[f"{self_id}:{target_id}"] = 0
+            await smart_update_v2(interaction, build_log_v2_components(target_id, 0, nm, viewer_id=vid))
+            return
+        if panel in ("records", "recsel"):
+            await smart_update_v2(interaction, build_record_components(
+                target_id, values[0] if panel == "recsel" and values else None, nm, viewer_id=vid))
+            return
+        if panel == "session" or panel.startswith("sess_"):
+            if not is_self:                      # a session is private
+                await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Only {nm} can see their session.", 0xE74C3C)
+                return
+            async with user_transaction(self_id):
+                session_click(self_id, panel)
+            await smart_update_v2(interaction, build_session_components(self_id, nm))
             return
         await _navigate(interaction, self_id, panel, interaction.user.display_name)
         return
@@ -24115,80 +24036,45 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await smart_update_v2(interaction, build_verify_v2(owner_id))
         return
 
-    # ── LOG PROFILE ───────────────────────────
+    # ── HUNT LOG TAB ──────────────────────────
     if parts[0] == "log":
         target_id  = parts[2]
         self_id    = str(interaction.user.id)
         cid_viewer = parts[3] if len(parts) > 3 else self_id
-        if self_id != cid_viewer and self_id != target_id:
+        if (self_id != cid_viewer and self_id != target_id) or target_id not in data:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(cid_viewer), 0xE74C3C)
             return
         is_self = (target_id == self_id)
         vid = None if is_self else self_id
-        key = vid or target_id
+        key = f"{self_id}:{target_id}"
         nm  = (interaction.user.display_name if is_self
                else (data.get(target_id, {}).get("_display_name") or get_username(target_id)))
-
-        current_page = _profile_log_page.get(key, 0)
-        total        = len(data[target_id].get("log", []))
-        if parts[1] == "prev":
-            _profile_log_page[key] = max(0, current_page - 1)
-        elif parts[1] == "next":
-            _profile_log_page[key] = min(max(total - 1, 0), current_page + 1)
-        await smart_update_v2(interaction,
-            build_log_v2_components(target_id, _profile_log_page.get(key, 0), nm, viewer_id=vid))
-        return
-
-    # ── RECORD PROFILE ────────────────────────
-    if parts[0] == "record":
-        owner_id = parts[-1]
-        if str(interaction.user.id) != owner_id:
-            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+        log = data[target_id].get("log", [])
+        if parts[1] == "open" and values:
+            i, _, ts = values[0].partition("|")
+            idx = int(i) if i.isdigit() else -1
+            if not (0 <= idx < len(log) and str(int(log[idx].get("ts", 0))) == ts):       # newer hunts pushed it down the list
+                idx = next((n for n, e in enumerate(log) if str(int(e.get("ts", 0))) == ts), -1)
+            await smart_update_v2(interaction, build_log_entry_components(target_id, idx, nm, viewer_id=vid))
             return
-
-        current_page = _profile_record_page.get(owner_id, 0)
-        total        = len(BIOME_LEVELS)
-        if parts[1] == "prev":
-            _profile_record_page[owner_id] = max(0, current_page - 1)
-        elif parts[1] == "next":
-            _profile_record_page[owner_id] = min(total - 1, current_page + 1)
-        await smart_update_v2(interaction, build_record_v2_components(owner_id, _profile_record_page[owner_id]))
+        last = max(0, (len(log) - 1) // _LOG_PER_PAGE)
+        page = min(_profile_log_page.get(key, 0), last)
+        page = max(0, page - 1) if parts[1] == "prev" else min(last, page + 1) if parts[1] == "next" else page
+        _profile_log_page[key] = page
+        await smart_update_v2(interaction, build_log_v2_components(target_id, page, nm, viewer_id=vid))
         return
 
-    # ── LOG CMD ───────────────────────────────
-    if parts[0] == "log_cmd":
-        owner_id = parts[-1]
-        if str(interaction.user.id) != owner_id:
-            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
-            return
-
-        current_page = _log_state.get(owner_id, 0)
-        total        = len(data[owner_id].get("log", []))
-        if parts[1] == "prev":
-            _log_state[owner_id] = max(0, current_page - 1)
-        elif parts[1] == "next":
-            _log_state[owner_id] = min(total - 1, current_page + 1)
-        await smart_update_v2(interaction, build_log_standalone_v2_components(owner_id, _log_state[owner_id]))
-        return
-
-    # ── RECORD CMD ────────────────────────────
-    if parts[0] == "record_cmd":
-        action    = parts[1]
+    # ── OLD /record AND /log MESSAGES ─────────  (both are /profile tabs now)
+    if parts[0] in ("record", "record_cmd", "log_cmd"):
         viewer_id = parts[2]
-        target_id = parts[3]
+        target_id = parts[3] if len(parts) > 3 and parts[3] in data else viewer_id
         if str(interaction.user.id) != viewer_id:
-            await send_ephemeral_v2(interaction, show_incorrect_user_message(target_id), 0xE74C3C)
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(viewer_id), 0xE74C3C)
             return
-
-        state        = _record_state.get(viewer_id, {"target_id": target_id, "biome_idx": 0})
-        current_page = state["biome_idx"]
-        total        = len(BIOME_LEVELS)
-        if action == "prev":
-            state["biome_idx"] = max(0, current_page - 1)
-        elif action == "next":
-            state["biome_idx"] = min(total - 1, current_page + 1)
-        _record_state[viewer_id] = state
-        await smart_update_v2(interaction, build_record_standalone_v2_components(viewer_id, target_id, state["biome_idx"]))
+        vid = None if target_id == viewer_id else viewer_id
+        nm  = interaction.user.display_name if vid is None else (data[target_id].get("_display_name") or get_username(target_id))
+        await smart_update_v2(interaction, build_log_v2_components(target_id, 0, nm, viewer_id=vid) if parts[0] == "log_cmd"
+                              else build_record_components(target_id, None, nm, viewer_id=vid))
         return
 
     # ── LEADERBOARD ───────────────────────────
@@ -25268,10 +25154,10 @@ async def menu_cmd(interaction: discord.Interaction):
     await send_v2_followup(interaction, build_menu_components(user_id, interaction.user.display_name))
     await check_everything(interaction, str(interaction.user.id))
 
-@bot.tree.command(name="profile", description="View your hunter profile (or another player's)")
+@bot.tree.command(name="profile", description="See your stats, records and hunt log, or another player's")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(user="User to view (leave empty for yourself)")
+@app_commands.describe(user="Player to look at (leave empty for yourself)")
 async def profile_cmd(interaction: discord.Interaction, user: discord.User = None):
     viewer_id = await _common_init(interaction)
     if not viewer_id: return
@@ -25305,20 +25191,21 @@ def build_balance_components(user_id: str, display_name: str, viewer_id: str | N
         shards = sum(shard_count(user_id, r) for r in RARITY_KEYS)
         crystals = sum(crystal_count(user_id, r) for r in RARITY_KEYS)
         crates = sum(int(v) for v in d.get("crate_inv", {}).values())
-        lines.append(f"-# {emoji('inventory')} Bag: **{bag_n}** animal{'s' if bag_n != 1 else ''} worth ◈ {bag_val:,}"
-                     f" → net worth ◈ {d.get('money', 0) + bag_val:,}")
-        lines.append(f"-# {emoji('crystal_rare')} {shards} shards · {crystals} crystals · "
-                     f"{emoji('crate_sample')} {crates} crate{'s' if crates != 1 else ''}")
+        lines.append(f"-# {emoji('inventory')} Bag: **{bag_n:,}** animal{'s' if bag_n != 1 else ''}"
+                     + (f" worth ◈ {bag_val:,} · net worth ◈ {d.get('money', 0) + bag_val:,}" if bag_n else ""))
+        if shards or crystals or crates:
+            lines.append(f"-# {emoji('crystal_rare')} {shards:,} shard{'s' if shards != 1 else ''} · {crystals:,} crystal{'s' if crystals != 1 else ''} · "
+                         f"{emoji('crate_sample')} {crates:,} crate{'s' if crates != 1 else ''}")
     else:
-        lines.append(f"-# Level {d.get('level', 1):,} · Prestige {d.get('prestige', 0)}")
+        lines.append(f"-# Level {d.get('level', 1):,} · Prestige {d.get('prestige', 0):,}")
     comps = [{"type": 17, "accent_color": _accent(viewer_id or user_id), "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)}]}]
     if own:
         comps[0]["components"] += [
-            {"type": 14, "divider": True, "spacing": 1},
             {"type": 1, "components": [
-                {"type": 2, "style": 3, "label": "Sell All", "emoji": emoji_partial("money_bag"),
-                 "custom_id": f"hunt:sell_all:{user_id}", "disabled": bag_n == 0},
+                ({"type": 2, "style": 3, "label": "Sell all", "emoji": emoji_partial("money_bag"),
+                  "custom_id": f"hunt:sell_all:{user_id}"} if bag_n else
+                 {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"}),
                 {"type": 2, "style": 2, "label": "Daily", "emoji": emoji_partial("daily"),
                  "custom_id": f"nav:daily:{user_id}"},
                 {"type": 2, "style": 2, "label": "Shop", "emoji": emoji_partial("shop"),
@@ -25394,7 +25281,7 @@ async def showcmd_autocomplete(interaction: discord.Interaction, current: str):
     return [app_commands.Choice(name=f"/{p}", value=p) for p in sorted(command_paths()) if typed in p][:25]
 
 
-@bot.tree.command(name="balance", description="See your money and gems (or another player's)")
+@bot.tree.command(name="balance", description="See your money and gems, or another player's")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.describe(user="Player to look at (leave empty for yourself)")
@@ -26392,15 +26279,7 @@ async def season_cmd(interaction: discord.Interaction):
     await season_show(interaction, user_id, new=True)
 
 
-@bot.tree.command(name="cleardm", description="Delete the bot's old messages from your DMs")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-async def cleardm_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    await send_v2_followup(interaction, build_cleardm_components(user_id, "ask"), ephemeral=interaction.guild is not None)
-
-@bot.tree.command(name="settings", description="Manage your preferences, notifications and hunter's guide")
+@bot.tree.command(name="settings", description="Turn tips, reminders and other options on or off")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def settings_cmd(interaction: discord.Interaction):
@@ -26430,48 +26309,16 @@ async def _world_screen(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id: return
     if await _maybe_onboard(interaction, user_id): return
-    goal_line = await _world_goal_line(interaction)
-    await send_v2_followup(interaction, build_world_components(user_id, goal_line))
+    await send_v2_followup(interaction, build_world_components(user_id))
     await check_everything(interaction, user_id)
 
-@bot.tree.command(name="world", description="Biomes, regions & travel — the world map and what's happening in each region now")
+@bot.tree.command(name="world", description="See where you are and travel to another region")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def world_cmd(interaction: discord.Interaction):
     await _world_screen(interaction)
 
-# Players guess the old / obvious names, so the same screen answers to them too (typing "/biome" lists /biomes).
-@bot.tree.command(name="biomes", description="Same as /world — every biome and region, the map and travel")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-async def biomes_cmd(interaction: discord.Interaction):
-    await _world_screen(interaction)
-
-@bot.tree.command(name="travel", description="Same as /world — pick a biome to travel to, see the map")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-async def travel_cmd(interaction: discord.Interaction):
-    await _world_screen(interaction)
-
-@bot.tree.command(name="guide", description="Your Collection — species, Mythicals, trophies & world completion")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-async def guide_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    await send_v2_followup(interaction, build_collection_components(user_id))
-    await check_everything(interaction, user_id)
-
-@bot.tree.command(name="color", description="Change your color for containers")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-async def color_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    await send_v2_followup(interaction, build_color_panel_components(user_id))
-    await check_everything(interaction, user_id)
-
-@bot.tree.command(name="equip", description="Equip your tools, ammo and vehicles")
+@bot.tree.command(name="equip", description="Change your tool, ammo or vehicle")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def equip_cmd(interaction: discord.Interaction):
@@ -26480,19 +26327,12 @@ async def equip_cmd(interaction: discord.Interaction):
     await send_v2_followup(interaction, build_equip_components(user_id))
     await check_everything(interaction, user_id)
 
-@bot.tree.command(name="idle", description="Manage your passive Hunting Camp")
+@bot.tree.command(name="camp", description="Your hunters catch animals while you're away: collect them")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-async def idle_cmd(interaction: discord.Interaction):
+async def camp_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id: return
-    if is_traveling(user_id):
-        t = data[user_id]["travel"]
-        await send_ephemeral_v2(interaction,
-            f"{emoji('plane')} You're in transit to **{BIOME_NAMES.get(t['dest'], t['dest'])}** — "
-            f"arrives <t:{int(t['arrive_ts'])}:R>. The Hunting Camp is on hold until you land.",
-            0xE67E22)
-        return
     async with user_transaction(user_id):
         idle_tick(user_id)
     await send_v2_followup(interaction, build_idle_components(user_id))
@@ -27652,38 +27492,6 @@ async def leaderboard_cmd(interaction: discord.Interaction):
         build_leaderboard_v2_components(user_id, interaction.guild, "hunter", "global", "Level", 0, "all"))
     await check_everything(interaction, user_id)
 
-@bot.tree.command(name="record", description="View a hunter's catch record book")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(user="User to view (leave empty for yourself)")
-async def record_cmd(interaction: discord.Interaction, user: discord.User = None):
-    viewer_id = await _common_init(interaction)
-    if not viewer_id: return
-    target    = user or interaction.user
-    target_id = str(target.id)
-    if target_id != viewer_id and target_id not in data:
-        # Looking someone up must not create an account for them (fake leaderboard
-        # rows, analytics, ledger entries).
-        await send_ephemeral_v2(interaction,
-            f"{emoji('cross_mark')} That player hasn't started Idle Hunter yet.", 0xE74C3C)
-        return
-    init_user(target_id)
-    data[target_id]["_display_name"] = target.display_name
-    _record_state[viewer_id] = {"target_id": target_id, "biome_idx": 0}
-    await send_v2_followup(interaction,
-        build_record_standalone_v2_components(viewer_id, target_id, 0))
-    await check_everything(interaction, viewer_id)
-
-@bot.tree.command(name="log", description="View your recent hunt log")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-async def log_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    _log_state[user_id] = 0
-    await send_v2_followup(interaction, build_log_standalone_v2_components(user_id, 0))
-    await check_everything(interaction, user_id)
-
 # Gem gifts are the alt-farming exit: a fresh account collects ~395 gems of
 # starter bonuses (~$4 at the 100 gems ≈ $1 rate) and could just /gift them out.
 # Gate gem gifting on account maturity and cap what one player can send per day.
@@ -27888,10 +27696,10 @@ async def refer_cmd(interaction: discord.Interaction, code: str = None):
         return
     await send_v2_followup(interaction, await _refer_panel(user_id))
 
-@bot.tree.command(name="id", description="Get a user's Discord ID")
+@bot.tree.command(name="id", description="Show your Discord ID, or another player's")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(user="User to look up")
+@app_commands.describe(user="Whose ID? Leave empty for your own")
 async def id_cmd(interaction: discord.Interaction, user: discord.User = None):
     viewer_id = str(interaction.user.id)
     init_user(viewer_id)
@@ -27904,36 +27712,38 @@ async def id_cmd(interaction: discord.Interaction, user: discord.User = None):
         "flags": V2_FLAGS | 64,
         "components": [{"type": 17, "accent_color": _accent(viewer_id), "spoiler": False,
             "components": [{"type": 10, "content":
-                f"### {target.name}'s ID\n`{target.id}`\n"
-                f"-# Use this to invite players to your tribe."
+                f"### {'Your' if str(target.id) == viewer_id else discord.utils.escape_markdown(target.name) + chr(39) + 's'} Discord ID\n`{target.id}`\n"
+                f"-# A tribe leader needs it to invite you, and support may ask for it."
             }]}],
         "allowed_mentions": {"parse": []},
     })
 
 # ─────────────────────────────────────────────
-# /info  — encyclopedia: biomes · tools · ammo · animals
+# The look-up inside /guide: regions · tools · ammo · animals · creatures · badges · items · story · events
 # ─────────────────────────────────────────────
 
 _INFO_CATEGORIES = ("biomes", "tools", "ammo", "animals", "myths", "badges", "items", "story", "events")
-_INFO_CAT_LABELS = {"biomes": "Biomes", "tools": "Tools", "ammo": "Ammo",
-                    "animals": "Animals", "myths": "Mythical Creatures", "badges": "Badges",
-                    "items": "Items", "story": "Story: The Hollow Star", "events": "Events & Daily Themes"}
+_INFO_CAT_LABELS = {"biomes": "Regions", "tools": "Tools", "ammo": "Ammo",
+                    "animals": "Animals", "myths": "Mythical creatures", "badges": "Badges",
+                    "items": "Items", "story": "Story: The Hollow Star", "events": "Events and daily themes"}
+_INFO_KIND = {"biomes": "region", "tools": "tool", "ammo": "ammo", "animals": "animal", "myths": "mythical creature", "badges": "badge",
+              "items": "item", "story": "story", "events": "event"}
 
 # game_data.py has no per-biome flavour text of its own — keep short blurbs here.
 _INFO_BIOME_BLURB = {
     "village":            "Rain-soaked evergreen country on the edge of the Pacific Northwest.",
     "forest":             "The hedgerows, moors and old woodland of the British Isles.",
-    "woods":              "Boreal Scandinavia — elk, bear and wolverine under tall pines.",
+    "woods":              "Boreal Scandinavia: elk, bear and wolverine under tall pines.",
     "small_desert":       "The Nile's edge and the open Sahara: scorpions, vipers, jackals.",
-    "sunken_coast":       "The cold North Atlantic off Cape Ann — cod, seals, whales and worse.",
-    "tundra":             "The treeless alpine summits of the Transylvanian Alps — the cold roof above vampire country.",
+    "sunken_coast":       "The cold North Atlantic off Cape Ann: cod, seals, whales and worse.",
+    "tundra":             "The treeless alpine summits of the Transylvanian Alps: the cold roof above vampire country.",
     "jungle":             "The steaming forests of Southeast Asia and the hills of Japan.",
     "swamp":              "The billabongs and flooded backwaters of southeastern Australia.",
     "volcanic_highlands": "The volcanic highlands of Anatolia, in Turkey.",
     "cursed_ruins":       "The ruins and mountains of Ancient Greece.",
     "rainbow":            "The reefs and rainforest of the Caribbean.",
     "abyssal_depths":     "The lightless deep of the Mediterranean Sea.",
-    "celestial_peaks":    "The roof of the world — the highest ridges of the Himalayas.",
+    "celestial_peaks":    "The roof of the world: the highest ridges of the Himalayas.",
 }
 
 # animal name -> [biome_key, ...]  (a few animals live in more than one biome)
@@ -27967,7 +27777,7 @@ def _info_entries(category: str) -> list[tuple[str, str]]:
     if category == "ammo":
         return [(n, n) for n in AMMO]
     if category == "animals":
-        return [(n, n) for n in sorted(ANIMAL_DATA)]
+        return [(n, n) for n in sorted(_ANIMAL_BIOMES)]           # animals that live somewhere (old ones no longer do)
     if category == "myths":
         return [(n, n) for n in sorted(MYTHIC_CREATURES)]
     if category == "badges":
@@ -27976,9 +27786,9 @@ def _info_entries(category: str) -> list[tuple[str, str]]:
     if category == "items":
         return [(n, n) for n in sorted(list(ITEMS) + list(HEALING_ITEMS))]
     if category == "story":
-        return ([("prologue", f"Prologue — {ED.SEASON['title']}")]
+        return ([("prologue", f"Prologue: {ED.SEASON['title']}")]
                 + [(k, f"{i}. {ED.EVENT_SPECS[k]['name']}") for i, k in enumerate(ED.STORY_ORDER, 1)]
-                + [("epilogue", "Epilogue — The Wilds Remember")])
+                + [("epilogue", "Epilogue: The Wilds Remember")])
     if category == "events":
         return ([("rules", "How events work")]
                 + [(k, ED.EVENT_SPECS[k]["name"]) for k in ED.STORY_ORDER]
@@ -28040,33 +27850,23 @@ def _info_render_biome(key: str):
     animals = BIOME_ANIMALS[key]
     vals    = [ANIMAL_DATA[a]["value"] for a in animals]
     xps     = [ANIMAL_DATA[a]["xp"] for a in animals]
-    rar: list[str] = []
-    for a in animals:
-        r = ANIMAL_DATA[a]["rarity"]
-        if r not in rar:
-            rar.append(r)
+    rar   = list(dict.fromkeys(ANIMAL_DATA[a]["rarity"] for a in animals))
     reg   = biome_region(key)
     myths = BIOME_MYTHS.get(key, [])
     lines = [
-        f"### {USER_EMOJIS['biome']} Hunting Information",
-        f"-# {emoji('location_pin')} **Location:** {reg['region']}, {reg['continent']}",
-        f"-# **Unlocks at:** Level {lvl:,}",
-        f"-# **Tool needed:** Tier {tier}+" + (f" (e.g. {at_tier[0]})" if at_tier else ""),
-        f"-# **Species:** {len(animals)}",
-        f"-# **Value range:** ◈ {min(vals):,} – ◈ {max(vals):,}",
-        f"-# **XP range:** {min(xps):,} – {max(xps):,}",
-        f"-# **Rarities:** " + " ".join(RARITY_ICONS.get(r, r.title()) for r in rar),
+        f"{emoji('location_pin')} {reg['region']}, {reg['continent']}",
+        f"Opens at **level {lvl:,}** with a **tier {tier}** tool" + (f" ({at_tier[0]})" if at_tier else ""),
+        f"Animals: ◈ {min(vals):,} to ◈ {max(vals):,}, {min(xps):,} to {max(xps):,} XP",
+        "Rarities: " + " ".join(RARITY_ICONS.get(r, r.title()) for r in rar),
     ]
     if myths:
-        lines.append(f"-# **{RARITY_ICONS.get('mythic','')} Mythical creatures:** "
-                     + ", ".join(myths))
+        lines.append(f"{RARITY_ICONS.get('mythic','')} Mythical creatures: " + ", ".join(myths))
     if FEATURE_BIOME_RULES and key in BIOME_RULES:
-        lines.append(f"-# **{emoji('compass') or ''} Region rule:** {biome_rule_line(key)}")
-    lines += ["", f"### {emoji('animal_fallback')} Animals here"]
+        lines.append(f"{emoji('compass') or ''} {biome_rule_line(key)}")
+    lines.append(f"**Animals here**")
     for a in animals:
         ad = ANIMAL_DATA[a]
-        lines.append(f"-# {RARITY_ICONS.get(ad['rarity'], '')} **{a}** — "
-                     f"◈ {ad['value']:,} · {ad['xp']:,} XP")
+        lines.append(f"-# {RARITY_ICONS.get(ad['rarity'], '')} **{a}** · ◈ {ad['value']:,} · {ad['xp']:,} XP")
     map_img = reg.get("map_image") or ""
     thumb   = map_img if map_img.startswith("http") else _emoji_cdn_url(em)
     return f"# {em} {name}", f"-# {_INFO_BIOME_BLURB.get(key, '')}", "\n".join(lines), thumb
@@ -28078,21 +27878,13 @@ def _info_render_tool(key: str):
     unlockable = [BIOME_NAMES[b] for b, _ in BIOME_LEVELS
                   if BIOME_TOOL_TIER.get(b, 1) <= t["tier"]]
     lines = [
-        f"### {emoji('bow')} Hunting Information",
-        f"-# **Tier:** {t['tier']}",
-        f"-# **Price:** {_info_price(t['price'], t['currency'])}",
-        f"-# **Luck boost:** +{t['boost_luck']}",
-        f"-# **XP boost:** +{t['boost_xp']}",
-        f"-# **Catches per hunt:** {t['multi_catch']}",
-        *([f"-# **Role:** {tool_role_info(key)['emoji']} {tool_role_info(key)['label']} — {tool_role_info(key)['blurb']}"]
-          if FEATURE_GEAR_ROLES else []),
-        f"-# **Ammo:** " + (AMMO_TYPE_LABELS.get(at, at) if at else "None needed"),
-        f"-# **Unlocks biomes up to:** " +
-            (f"{unlockable[-1]} ({len(unlockable)} total)" if unlockable else "—"),
+        f"**Tier {t['tier']}** · " + (_info_price(t['price'], t['currency']) if t['price'] else "free"),
+        f"Catches **{t['multi_catch']}** a hunt" + (f" · +{t['boost_luck']}% luck" if t['boost_luck'] else "") + (f" · +{t['boost_xp']}% XP" if t['boost_xp'] else ""),
+        *([f"{tool_role_info(key)['emoji']} **{tool_role_info(key)['label']}:** {tool_role_info(key)['blurb']}"] if FEATURE_GEAR_ROLES else []),
+        ("Ammo: " + ", ".join(n for n, a in AMMO.items() if a["ammo_type"] == at)) if at else "Needs no ammo",
     ]
-    if at:
-        lines.append("-# **Compatible ammo:** " +
-                     ", ".join(n for n, a in AMMO.items() if a["ammo_type"] == at))
+    if unlockable:
+        lines.append(f"Good enough for {len(unlockable)} region{'s' if len(unlockable) != 1 else ''}, up to {unlockable[-1]}")
     return (f"# {tool_emoji(key)} {key}", f"-# {t['description']}", "\n".join(lines),
             _emoji_cdn_url(tool_emoji(key)) or _emoji_cdn_url("bow"))
 
@@ -28101,16 +27893,13 @@ def _info_render_ammo(key: str):
     a     = AMMO[key]
     at    = a["ammo_type"]
     tools = AMMO_TYPE_TOOLS.get(at, [])
+    fx = [f"+{a[k]}% {w}" for k, w in (("boost_luck", "luck"), ("boost_sell", "sell"), ("boost_xp", "XP")) if a.get(k)]
     lines = [
-        f"### {emoji('equipment')} Hunting Information",
-        f"-# **Type:** {AMMO_TYPE_LABELS.get(at, at)}",
-        f"-# **Price:** {_info_price(a['price'], a['currency'])} per round",
-        f"-# **Luck boost:** +{a.get('boost_luck', 0)}%",
-        f"-# **Sell boost:** +{a.get('boost_sell', 0)}%"
-        + ("" if at == "nuke_only" or not a.get("boost_sell") else f" (grows {AMMO_SELL_PER_PRESTIGE * 100:.0f}% of itself per prestige)"),
-        f"-# **XP boost:** +{a.get('boost_xp', 0)}%",
-        f"-# **Used by:** " + (", ".join(tools) if tools else "—"),
-        f"-# **Max stack:** {AMMO_MAX_STACK:,}",
+        f"{_info_price(a['price'], a['currency'])} per round · {AMMO_TYPE_LABELS.get(at, at)}",
+        *([" · ".join(fx)] if fx else []),
+        *([f"-# The sell boost grows by {AMMO_SELL_PER_PRESTIGE * 100:.0f}% of itself each prestige."] if at != "nuke_only" and a.get("boost_sell") else []),
+        *(["Used by: " + ", ".join(tools)] if tools else []),
+        f"-# You can hold up to {AMMO_MAX_STACK:,}.",
     ]
     return (f"# {ammo_emoji(key)} {key}", f"-# {a['description']}", "\n".join(lines),
             _emoji_cdn_url(ammo_emoji(key)) or _emoji_cdn_url("equipment"))
@@ -28120,18 +27909,14 @@ def _info_render_animal(key: str):
     ad     = ANIMAL_DATA[key]
     r      = ad["rarity"]
     biomes = _ANIMAL_BIOMES.get(key, [])
-    b_txt  = ", ".join(BIOME_NAMES[b] for b in biomes) or "—"
+    b_txt  = ", ".join(BIOME_NAMES[b] for b in biomes) or "no region right now"
     unlock = min((dict(BIOME_LEVELS)[b] for b in biomes), default=1)
     a_em   = animal_emoji(key)
     lines = [
-        f"### {emoji('animal_fallback')} Hunting Information",
-        f"-# **Rarity:** {RARITY_ICONS.get(r, '')} {r.title()}",
-        f"-# **Found in:** {b_txt}",
-        f"-# **Unlocks at:** Level {unlock:,}",
-        f"-# **Base value:** ◈ {ad['value']:,}",
-        f"-# **Base XP:** {ad['xp']:,}",
-        f"-# **Perfect Catch:** ◈ {ad['value'] * 3:,} · {ad['xp'] * 2:,} XP",
-        f"-# Perfect Catches fire on ~5% of hits — every point of Luck raises that.",
+        f"{emoji('location_pin')} Found in: {b_txt} (from level {unlock:,})",
+        f"Worth **◈ {ad['value']:,}** and **{ad['xp']:,} XP**",
+        f"Perfect Catch: ◈ {ad['value'] * 3:,} and {ad['xp'] * 2:,} XP",
+        "-# About 1 in 20 hits is a Perfect Catch. More luck means more of them.",
     ]
     header = f"# {RARITY_ICONS.get(r, '')} {a_em} {key}".replace("  ", " ").strip()
     return header, f"-# {r.title()} animal", "\n".join(lines), _emoji_cdn_url(RARITY_ICONS.get(r))
@@ -28142,32 +27927,27 @@ def _info_render_myth(key: str):
     ico   = creature_emoji(key)
     biome = c["biome"]
     reg   = biome_region(biome)
+    lo, hi = myth_repeat_bounty_range(key)
+    style  = FIGHT_STYLES[_myth_style(key)]
+    xp     = f"{int(c['xp']*MYTH_XP_MULT):,} XP"
     lines = [
-        f"### {emoji('book')} Vital Statistics",
-        f"-# **Also known as:** {c['aka']}",
-        f"-# **Height:** {c['height']}",
-        f"-# **Description:** {c['description']}",
-        f"-# **Call:** {c['call']}",
-        f"-# **Diet:** {c['diet']}",
-        f"-# **Behavior:** {c['behavior']}",
-        "",
-        f"### {emoji('world_map')} Hunting Information",
-        f"-# **Region:** {BIOME_NAMES.get(biome, biome)} — {emoji('location_pin')} {reg['region']}, {reg['continent']}",
-        f"-# **Encounter:** ~{MYTH_ENCOUNTER_BASE*100:.1f}%–{MYTH_ENCOUNTER_MAX*100:.0f}% per hunt there "
-        f"ambiently (scales with luck); a Global Sighting there makes it guaranteed-huntable "
-        f"for {SIGHTING_ENCOUNTER_WINDOW_MIN // 60}h · **Rarity:** {RARITY_ICONS.get('mythic','')} Mythic",
-        f"-# **First-ever mythic kill:** ◈ {myth_first_kill_bounty(key):,} · {emoji('gem')} {MYTH_FIRST_KILL_GEMS:,} · {int(c['xp']*MYTH_XP_MULT):,} XP\n"
-        f"-# **Bounty:** ◈ {myth_repeat_bounty_range(key)[0]:,}–{myth_repeat_bounty_range(key)[1]:,} · "
-        f"{emoji('gem')} {MYTH_REPEAT_GEMS_RANGE[0]}–{MYTH_REPEAT_GEMS_RANGE[1]} · {int(c['xp']*MYTH_XP_MULT):,} XP",
-        f"-# **Drops:** {c['drop']} — trophy, use for {trophy_duration_hours(c['drop'])}h: "
-        f"{TROPHY_EFFECTS.get(c['drop'], {}).get('desc', '')} (tradeable on `/market`)",
-        f"-# **The fight:** {FIGHT_STYLES[_myth_style(key)]['label']} — {FIGHT_STYLES[_myth_style(key)]['blurb']}. "
-        f"{_myth_monster_hp(biome)} HP. It shows its next move: answer with Attack, Power Attack, Defend or Dodge. "
-        f"With a loaded ranged weapon each attack uses **{FIGHT_SHOOT_AMMO} rounds**. At half HP it is cornered and hits harder. "
-        f"Lose and it costs at most **{int(MYTH_DEATH_LOSS_CASH*100)}%** of your cash.",
+        f"{emoji('location_pin')} **{BIOME_NAMES.get(biome, biome)}** · {reg['region']}, {reg['continent']}",
+        f"Chance: about {MYTH_ENCOUNTER_BASE*100:.1f}% to {MYTH_ENCOUNTER_MAX*100:.0f}% a hunt, more with luck. During a Global Sighting it's certain to be there for {SIGHTING_ENCOUNTER_WINDOW_MIN // 60} hours.",
+        f"First Mythical kill ever: ◈ {myth_first_kill_bounty(key):,} · {emoji('gem')} {MYTH_FIRST_KILL_GEMS:,} · {xp}",
+        f"After that: ◈ {lo:,} to ◈ {hi:,} · {emoji('gem')} {MYTH_REPEAT_GEMS_RANGE[0]} to {MYTH_REPEAT_GEMS_RANGE[1]} · {xp}",
+        f"{emoji('trophy')} Drops **{c['drop']}**: {TROPHY_EFFECTS.get(c['drop'], {}).get('desc', '')} ({trophy_duration_hours(c['drop'])} hours, can be sold on `/market`)",
+        f"**The fight:** {style['label']}, {_myth_monster_hp(biome)} HP. {style['blurb'][:1].upper() + style['blurb'][1:]}.",
+        f"-# It shows its next move, you pick the answer. Attacks with a ranged weapon use {FIGHT_SHOOT_AMMO} rounds. "
+        f"At half health it hits harder. If you lose, it costs at most {int(MYTH_DEATH_LOSS_CASH*100)}% of your cash.",
     ]
     return (f"# {ico} {key}", f"-# {c['blurb']}", "\n".join(lines),
             _emoji_cdn_url(creature_emoji(key)))
+
+
+def _info_myth_lore(key: str) -> str:
+    c = MYTHIC_CREATURES[key]
+    return "\n".join([f"Also known as **{c['aka']}**", f"**Height:** {c['height']}", c['description'],
+                      f"**Call:** {c['call']}", f"**Diet:** {c['diet']}", f"**Behavior:** {c['behavior']}"])
 
 
 def _info_render_badge(key: str):
@@ -28175,11 +27955,8 @@ def _info_render_badge(key: str):
         sb  = SPECIAL_BADGES[key]
         ico = badge_emoji(key, 1) or "★"
         lines = [
-            "### `★` Special Badge",
-            "-# **Tracks:** nothing — this one is handed out by the developers.",
-            f"-# **Tag:** `[{sb['abbr']}]` (shown on your profile once granted)",
-            "",
-            "-# Can't be earned by playing. Grateful recipients only.",
+            "A special badge. The developers hand it out, you can't earn it by playing.",
+            f"-# Its tag on your profile: `[{sb['abbr']}]`",
         ]
         return (f"# {ico} {sb['label']}", f"-# {sb['blurb']}", "\n".join(lines),
                 _emoji_cdn_url(badge_emoji(key, 1)))
@@ -28187,18 +27964,10 @@ def _info_render_badge(key: str):
     gold_e  = badge_emoji(key, 1) or "🥇"
     plat_e  = badge_emoji(key, 2) or "🏆"
     lines = [
-        f"### {emoji('military_medal')} Badge Info",
-        f"-# **Tracks:** {b.get('tracks', b['stat'])}",
-        f"-# {gold_e} **Gold** at {b['gold']:,}",
-    ]
-    if b.get("plat"):
-        lines.append(f"-# {plat_e} **Platinum** at {b['plat']:,}")
-    else:
-        lines.append(f"-# {emoji('trophy')} No Platinum tier — Gold is the top of this one.")
-    lines += [
-        f"-# **Tag:** `[{b['abbr']}]` (shown on your profile once earned)",
-        "",
-        f"-# Earn badges just by playing — check progress in `/progression` → {emoji('military_medal')} Badges.",
+        f"Counts: {b.get('tracks', b['stat'])}",
+        f"{gold_e} **Gold** at {b['gold']:,}",
+        f"{plat_e} **Platinum** at {b['plat']:,}" if b.get("plat") else "-# Gold is the highest tier of this one.",
+        f"-# Its tag on your profile: `[{b['abbr']}]`. All your badges are in `/progression`.",
     ]
     return (f"# {gold_e} {b['label']}", f"-# {b['blurb']}", "\n".join(lines),
             _emoji_cdn_url(badge_emoji(key, 1)))
@@ -28230,20 +27999,13 @@ def _info_render_item(key: str):
     if key in HEALING_ITEMS:
         it = HEALING_ITEMS[key]
         source = "Gold shop (Healing tab)" if key != "Regen Tonic" else _ITEM_SOURCE_LINES["Regen Tonic"]
-        lines = [
-            f"### {emoji('adhesive_bandage')} Item Information",
-            f"-# **Heals:** {it['heal']} HP",
-            f"-# **Tradable on `/market`:** No",
-            f"-# **Source:** {source}",
-        ]
+        lines = [f"Heals **{it['heal']} HP**", f"Get it from: {source}", "-# Tradable on `/market`: no"]
         return f"# {it['emoji']} {key}", "-# Healing item", "\n".join(lines), None
     it = ITEMS[key]
     lines = [
-        f"### {emoji('crate_sample')} Item Information",
-        f"-# **Effect:** {it['description']}",
-        f"-# **Tradable on `/market`:** {'Yes' if it['tradable'] else 'No'}",
-        f"-# **Max stack:** {ITEM_STACK_CAP}",
-        f"-# **Source:** {_ITEM_SOURCE_LINES.get(key, '—')}",
+        it['description'],
+        f"Get it from: {_ITEM_SOURCE_LINES.get(key, 'nowhere right now')}",
+        f"-# Tradable on `/market`: {'yes' if it['tradable'] else 'no'} · you can hold {ITEM_STACK_CAP}",
     ]
     return f"# {it['emoji']} {key}", "-# Consumable item", "\n".join(lines), None
 
@@ -28261,12 +28023,12 @@ _MECH_BLURB = {
 
 def _info_render_story(key: str):
     if key == "prologue":
-        cast = "\n".join(f"**{n}** — {t}" for n, t in ED.CAST.items())
+        cast = "\n".join(f"-# **{n}**: {t}" for n, t in ED.CAST.items())
         return (f"# {ED.SEASON['title']}", f"-# {ED.SEASON['tagline']}",
                 f"{ED.SEASON['prologue']}\n\n### Who's who\n{cast}\n\n"
-                f"-# Play the events to unlock each chapter — your **Chronicle** is in `/events`.", None)
+                f"-# Play the events to unlock each chapter. Your **Chronicle** is in `/events`.", None)
     if key == "epilogue":
-        return ("# Epilogue — The Wilds Remember", "-# The last page",
+        return ("# Epilogue: The Wilds Remember", "-# The last page",
                 "Finish enough of the season's chapters in your Chronicle and the last page writes itself.", None)
     sp = ED.EVENT_SPECS[key]
     chapters = "\n".join(f"-# {i}. **{c['title']}**" for i, c in enumerate(sp["story"], 1))
@@ -28279,7 +28041,7 @@ def _info_render_event(key: str):
     if key == "rules":
         return ("# How events work", "-# The rules every event follows",
                 "- Events change **what you do**, never what things cost: no price cuts, no doubled income, no free ammo.\n"
-                "- Every event has a **fixed reward budget** per player — a token cap, at most one capped crate.\n"
+                "- Every event has a **fixed reward budget** per player: a token cap, at most one capped crate.\n"
                 "- Event tokens can't be traded or turned into gold, and they only buy **cosmetics**: titles, badges and "
                 "profile keepsakes.\n"
                 "- Each event is a **chapter** of *The Hollow Star*. Progress unlocks story in your Chronicle.\n"
@@ -28336,98 +28098,172 @@ def _info_render(category: str, key: str):
     return "# ?", "", "Nothing to show.", None
 
 
+def _info_yours(user_id: str, cat: str, key: str) -> str:
+    """What this player has done with the thing on the page, shown first."""
+    d = data[user_id]
+    if cat == "biomes":
+        lvl = dict(BIOME_LEVELS)[key]
+        rec, sp = d.get("record", {}) or {}, _region_species(key)
+        ex, total = _guide_region_progress(user_id, key)
+        if d.get("level", 1) < lvl:
+            return f"{emoji('lock')} You need level {lvl:,}. You are level {d.get('level', 1):,}."
+        return f"{emoji('collection')} You found **{sum(1 for a in sp if rec.get(a, {}).get('count', 0) > 0)}/{total}** animals, 🧭 {ex}/{total} in Explore Mode"
+    if cat == "tools":
+        return (f"{emoji('check_mark')} You're using it" if d.get("tool") == key else f"{emoji('check_mark')} You own it"
+                if key in d.get("owned_tools", []) or key == "Bare Hands" else "You don't own it yet")
+    if cat == "ammo":
+        return f"You have **{d.get('ammo_inv', {}).get(key, 0):,}**"
+    if cat == "animals":
+        e = (d.get("record", {}) or {}).get(key) or {}
+        if not e.get("count"):
+            return "You haven't caught it yet"
+        return (f"{emoji('check_mark')} Caught **{e['count']:,}** · best ◈ {e.get('best', 0):,}"
+                + (" · 🧭 also in Explore Mode" if (d.get("explore_record", {}) or {}).get(key) else ""))
+    if cat == "myths":
+        k = (d.get("myth_record", {}) or {}).get(key, {}).get("kills", 0)
+        t = (d.get("myth_items", {}) or {}).get(MYTHIC_CREATURES[key]["drop"], 0)
+        return f"{emoji('check_mark')} Beaten **{k:,}** time{'s' if k != 1 else ''} · trophies: {t:,}" if k else "You haven't beaten it yet"
+    if cat == "badges":
+        tier = _badge_tier(user_id, key)
+        if key in SPECIAL_BADGES:
+            return f"{emoji('check_mark')} You have it" if tier else "You don't have it"
+        have = d.get("stats", {}).get(BADGES[key]["stat"], 0)
+        have = f"**{have:,}** so far" if isinstance(have, int) else ""
+        return " · ".join(x for x in ((f"{emoji('check_mark')} You have {'Platinum' if tier > 1 else 'Gold'}" if tier else "Not earned yet"), have) if x)
+    if cat == "items":
+        n = (d.get("healing_inv" if key in HEALING_ITEMS else "items", {}) or {}).get(key, 0)
+        return f"You have **{n:,}**"
+    return ""
+
+
+def _info_first(user_id: str, cat: str) -> str:
+    """The page a category opens on: the player's own region or tool where that makes sense."""
+    d, b = data[user_id], data[user_id].get("biome", "village")
+    mine = {"biomes": b, "tools": d.get("tool"), "ammo": d.get("equipped_ammo"), "animals": next(iter(BIOME_ANIMALS.get(b, [])), None),
+            "myths": next(iter(BIOME_MYTHS.get(b, [])), None)}.get(cat)
+    keys = [k for k, _ in _info_entries(cat)]
+    return mine if mine in keys else keys[0]
+
+
 def build_info_components(user_id: str) -> list:
     st  = _info_state.get(user_id) or {}
     cat = st.get("category") if st.get("category") in _INFO_CATEGORIES else "biomes"
-    key = st.get("name")
-
     entries = _info_entries(cat)
-    keyset  = {k for k, _ in entries}
-    if key not in keyset:
-        key = entries[0][0]
-    grp = st.get("group") or _info_group_of(cat, key)
-    _info_state[user_id] = {"category": cat, "group": grp, "name": key}
+    key = st.get("name")
+    if key not in {k for k, _ in entries}:
+        key = _info_first(user_id, cat)
+    groups = _info_groups(cat)
+    grp    = st.get("group") if st.get("group") in {g for g, _ in groups} else _info_group_of(cat, key)
+    lore   = cat == "myths" and bool(st.get("lore"))
+    _info_state[user_id] = {"category": cat, "group": grp, "name": key, "lore": lore}
 
     header, blurb, body, img = _info_render(cat, key)
-    top_text = f"{header}\n{blurb}" if blurb else header
+    if lore:
+        body = _info_myth_lore(key)
+    yours = _info_yours(user_id, cat, key)
+    top   = {"type": 10, "content": "\n".join(x for x in ("##" + header[1:], blurb, yours) if x)}
     if img:
-        top = {"type": 9,
-               "components": [{"type": 10, "content": top_text}],
-               "accessory": {"type": 11, "media": {"url": img}}}
-    else:
-        top = {"type": 10, "content": top_text}
+        top = {"type": 9, "components": [top], "accessory": {"type": 11, "media": {"url": img}}}
 
-    rows: list = [
-        top,
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 10, "content": body},
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [{"type": 3,
-            "custom_id": f"info:cat:{user_id}",
-            "placeholder": "Category…", "min_values": 1, "max_values": 1, "flows": {},
-            "options": [{"label": _INFO_CAT_LABELS[c], "value": c, "default": c == cat}
-                        for c in _INFO_CATEGORIES]}]},
-    ]
+    btns = []
+    if cat == "items" and key != "Scratch Pad" and _use_owned(user_id)["heal" if key in HEALING_ITEMS else "item"].get(key):
+        btns.append({"type": 2, "style": 3, "label": "Use it", "custom_id": f"use:card:{key}:{user_id}"})
+    elif cat in ("tools", "ammo"):
+        btns.append({"type": 2, "style": 2, "label": "Equipment", "emoji": emoji_partial("equipment"), "custom_id": f"nav:equip:{user_id}"}
+                    if cat == "tools" and key in data[user_id].get("owned_tools", []) else
+                    {"type": 2, "style": 2, "label": "Shop", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop{'_ammo' if cat == 'ammo' else ''}:{user_id}"})
+    elif cat == "myths":
+        btns.append({"type": 2, "style": 2, "label": "Hunting facts" if lore else "About it", "custom_id": f"info:{'facts' if lore else 'lore'}:{user_id}"})
+    btns += [_info_search_btn(user_id), {"type": 2, "style": 2, "label": "◀ Collection", "custom_id": f"collection:hub:{user_id}"}]
 
-    groups = _info_groups(cat)
+    rows = [top, {"type": 10, "content": body}, {"type": 1, "components": btns}]
     if groups:
-        rows.append({"type": 1, "components": [{"type": 3,
-            "custom_id": f"info:grp:{user_id}",
-            "placeholder": "Filter…", "min_values": 1, "max_values": 1, "flows": {},
-            "options": [{"label": lbl, "value": f"{cat}|{g}", "default": g == grp}
-                        for g, lbl in groups[:25]]}]})
-        name_entries = _info_entries_in_group(cat, grp)
-    else:
-        name_entries = entries
-
-    rows.append({"type": 1, "components": [{"type": 3,
-        "custom_id": f"info:name:{user_id}",
-        "placeholder": "Select an entry…", "min_values": 1, "max_values": 1, "flows": {},
-        "options": [{"label": lbl[:100], "value": f"{cat}|{k}", "default": k == key}
-                    for k, lbl in name_entries[:25]]}]})
-
-    rows.append(_back_row(user_id))
+        rows.append({"type": 1, "components": [{"type": 3, "custom_id": f"info:grp:{user_id}",
+            "placeholder": "Filter", "min_values": 1, "max_values": 1, "flows": {},
+            "options": [{"label": lbl, "value": f"{cat}|{g}", "default": g == grp} for g, lbl in groups[:25]]}]})
+    names = _info_entries_in_group(cat, grp) if groups else entries
+    for i in range(0, len(names), 25):                          # a menu holds 25: a long list gets a second one
+        part = names[i:i + 25]
+        rows.append({"type": 1, "components": [{"type": 3, "custom_id": f"info:name:{i}:{user_id}" if i else f"info:name:{user_id}",
+            "placeholder": f"{len(part)} more" if i else "Look at another one", "min_values": 1, "max_values": 1, "flows": {},
+            "options": [{"label": lbl[:100], "value": f"{cat}|{k}", "default": k == key} for k, lbl in part]}]})
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": rows}]
 
 
-async def _info_name_autocomplete(interaction: discord.Interaction, current: str):
-    cat = getattr(interaction.namespace, "category", None) or "biomes"
-    cur = (current or "").lower()
-    out = []
-    for key, label in _info_entries(cat):
-        if cur in label.lower() or cur in key.lower():
-            out.append(app_commands.Choice(name=label[:100], value=key[:100]))
-        if len(out) >= 25:
-            break
-    return out
+def _info_find(query: str, limit: int = 25) -> list[tuple[str, str, str]]:
+    """(category, key, label) for everything whose name has `query` in it: exact names first, then names that start with it."""
+    q = (query or "").strip().lower()
+    cat, _, key = (query or "").partition("|")
+    if cat in _INFO_CATEGORIES and any(k == key for k, _ in _info_entries(cat)):
+        return [(cat, key, key)]                                # picked from the list
+    if not q:
+        return []
+    hits = []
+    for c in _INFO_CATEGORIES:
+        for k, lbl in _info_entries(c):
+            names = (lbl.lower(), k.lower())
+            if any(q in n for n in names):
+                hits.append((0 if q in names else 1 if any(n.startswith(q) for n in names) else 2, len(hits), (c, k, lbl)))
+    return [h for _r, _i, h in sorted(hits, key=lambda x: x[:2])[:limit]]
 
 
-@bot.tree.command(name="info",
-                  description="Look up info on biomes, tools, ammo, animals, mythical creatures and badges")
+def info_open(user_id: str, cat: str, key: str) -> list:
+    _info_state[user_id] = {"category": cat, "group": _info_group_of(cat, key), "name": key}
+    return build_info_components(user_id)
+
+
+def build_guide_search_components(user_id: str, query: str) -> list:
+    """The page itself when one thing matches, a short list when several do, and a way to try again when nothing does."""
+    hits  = _info_find(query)
+    exact = [h for h in hits if query.strip().lower() in (h[1].lower(), h[2].lower())]
+    if len(hits) == 1 or len(exact) == 1:
+        c, k, _ = (exact or hits)[0]
+        return info_open(user_id, c, k)
+    shown = _clip(discord.utils.escape_markdown(query.strip()), 60)
+    text  = (f"### 🔎 {len(hits)}{' or more' if len(hits) >= 25 else ''} results for \"{shown}\"\nPick one below." if hits else
+             f"### 🔎 Nothing called \"{shown}\"\nTry a part of the name, like `wolf` or `bow`, or pick a topic below.")
+    row = {"type": 1, "components": [_info_search_btn(user_id, 2 if hits else 3),
+                                     {"type": 2, "style": 2, "label": "◀ Collection", "custom_id": f"collection:hub:{user_id}"}]}
+    pick = _info_pick_row(user_id, "Choose one", [(c, k, f"{lbl} · {_INFO_KIND[c]}") for c, k, lbl in hits]) if hits else _info_cat_select(user_id)
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [{"type": 10, "content": text}, pick, row]}]
+
+
+class GuideSearchModal(_V2Modal, title="Search the guide"):
+    query = discord.ui.TextInput(label="What are you looking for?", placeholder="An animal, tool, item, badge, region...", max_length=60)
+
+    def __init__(self, user_id: str):
+        super().__init__()
+        self.user_id = str(user_id)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.user_id):
+            return
+        await smart_update_v2(interaction, build_guide_search_components(self.user_id, self.query.value))
+
+
+async def _guide_autocomplete(interaction: discord.Interaction, current: str):
+    uid = str(interaction.user.id)
+    if current.strip():
+        hits = _info_find(current)
+    elif uid in data:                                           # nothing typed yet: where you are and what you hold
+        b    = data[uid].get("biome", "village")
+        hits = [("biomes", b, BIOME_NAMES.get(b, b)), ("tools", data[uid].get("tool", "Bare Hands"), data[uid].get("tool", "Bare Hands"))]
+        hits += [("animals", a, a) for a in _region_species(b)] + [("myths", m, m) for m in BIOME_MYTHS.get(b, [])]
+    else:
+        hits = []
+    return [app_commands.Choice(name=f"{lbl} · {_INFO_KIND[c]}"[:100], value=f"{c}|{k}"[:100]) for c, k, lbl in hits[:25]]
+
+
+@bot.tree.command(name="guide", description="Your collection, and a search for anything in the game")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(category="What kind of thing to look up",
-                       name="Which one — type to search")
-@app_commands.choices(category=[
-    app_commands.Choice(name=_INFO_CAT_LABELS[c], value=c) for c in _INFO_CATEGORIES
-])
-@app_commands.autocomplete(name=_info_name_autocomplete)
-async def info_cmd(interaction: discord.Interaction,
-                   category: app_commands.Choice[str], name: str):
+@app_commands.describe(search="An animal, tool, item, badge, region... Leave empty for your collection")
+@app_commands.autocomplete(search=_guide_autocomplete)
+async def guide_cmd(interaction: discord.Interaction, search: str | None = None):
     user_id = await _common_init(interaction)
-    if not user_id:
-        return
-    cat = category.value
-    key = _info_resolve(cat, name)
-    if key is None:
-        await send_ephemeral_v2(
-            interaction,
-            f"{emoji('cross_mark')} Couldn't find a **{_INFO_CAT_LABELS.get(cat, cat)}** entry called `{name}`.\n"
-            f"-# Start typing in the **name** field and pick one from the list.",
-            0xE74C3C)
-        return
-    _info_state[user_id] = {"category": cat, "group": _info_group_of(cat, key), "name": key}
-    await send_v2_followup(interaction, build_info_components(user_id))
+    if not user_id: return
+    await send_v2_followup(interaction, build_guide_search_components(user_id, search) if (search or "").strip() else
+                           build_collection_components(user_id))
     await check_everything(interaction, user_id)
 
 
@@ -28522,9 +28358,11 @@ def _pouch_ammo_for(user_id: str) -> str | None:
     return min(basics)[1] if basics else None
 
 
-async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: str, item_name: str):
+async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: str, item_name: str, say=None):
+    """`say(text, color)` shows the result: a private message for the typed command, a note on the card for the button."""
+    say = say or (lambda text, color: send_ephemeral_v2(interaction, text, color))
     if item_count(user_id, item_name) <= 0:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
+        await say(f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
         return
     it = ITEMS[item_name]
 
@@ -28537,21 +28375,21 @@ async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: 
         # _flush_tribes().
         tribe_name = data[user_id].get("tribe")
         if not tribe_name or tribe_name not in tribe_data:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You need to be in a tribe to sound the horn.", 0xE74C3C)
+            await say(f"{emoji('cross_mark')} You need to be in a tribe to sound the horn.", 0xE74C3C)
             return
         async with user_tribe_transaction(user_id, tribe_name):
             if item_count(user_id, item_name) <= 0:
-                await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
+                await say(f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
                 return
             if tribe_name not in tribe_data:
-                await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That tribe no longer exists.", 0xE74C3C)
+                await say(f"{emoji('cross_mark')} That tribe no longer exists.", 0xE74C3C)
                 return
             _append_temp_boost(tribe_data[tribe_name], "luck", WAR_HORN_LUCK, WAR_HORN_HOURS * 60)
             iv = data[user_id]["items"]
             iv[item_name] -= 1
             if iv[item_name] <= 0:
                 del iv[item_name]
-        await send_ephemeral_v2(interaction,
+        await say(
             f"{it['emoji']} You sound the horn — **{tribe_name}** gets **+{WAR_HORN_LUCK}% Luck** for {WAR_HORN_HOURS}h.",
             0x2ECC71)
         return
@@ -28560,7 +28398,7 @@ async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: 
 
     async with user_transaction(user_id):
         if item_count(user_id, item_name) <= 0:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
+            await say(f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
             return
 
         if item_name == "Smoke Bomb":
@@ -28697,23 +28535,24 @@ async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: 
                 del iv[item_name]
             mark_user_dirty(user_id)
 
-    await send_ephemeral_v2(interaction, msg, color)
+    await say(msg, color)
 
-async def _use_healing_item_and_show(interaction: discord.Interaction, user_id: str, item_name: str):
+async def _use_healing_item_and_show(interaction: discord.Interaction, user_id: str, item_name: str, say=None):
+    """`say(text, color)` shows the result: a private message for the typed command, a note on the card for the button."""
+    say = say or (lambda text, color: send_ephemeral_v2(interaction, text, color))
     inv = data[user_id].get("healing_inv", {})
     if inv.get(item_name, 0) <= 0:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
+        await say(f"{emoji('cross_mark')} You don't have any **{item_name}**.", 0xE74C3C)
         return
     if player_in_combat(user_id):
-        await send_ephemeral_v2(interaction,
-            f"{emoji('warning')} You can't patch yourself up between blows. Use **Heal** inside the fight "
-            "— it costs your turn.", 0xE74C3C)
+        await say(
+            f"{emoji('warning')} You're in a fight. Use **Heal** on the fight screen, it costs your turn.", 0xE74C3C)
         return
     refresh_health(user_id)
     hp, mx = player_hp(user_id)
     if hp >= mx:
-        await send_ephemeral_v2(interaction,
-            f"`❤️` You're already at full HP (**{hp}/{mx}**) — save your **{item_name}** for later.", 0x2ECC71)
+        await say(
+            f"`❤️` You're already at full health (**{hp}/{mx}**). Save your **{item_name}** for later.", 0x2ECC71)
         return
     async with user_transaction(user_id):
         inv = data[user_id]["healing_inv"]
@@ -28726,64 +28565,174 @@ async def _use_healing_item_and_show(interaction: discord.Interaction, user_id: 
         healed = h["hp"] - before
         new_hp, new_mx = h["hp"], effective_max_hp(user_id)
     ico = emoji("hp") or "❤️"
-    await send_ephemeral_v2(interaction,
+    await say(
         f"{HEALING_ITEMS[item_name]['emoji']} You use a **{item_name}** (+{healed} HP).\n"
         f"{ico} **{new_hp}/{new_mx}**", 0x2ECC71)
 
-@bot.tree.command(name="use", description="Open a crate, use a trophy or a healing item you own")
+def _use_owned(user_id: str) -> dict:
+    """{kind: {name: count}} of everything a player can use right now."""
+    d = data[user_id]
+    return {"crate":  {n: d.get("crate_inv", {}).get(n, 0) for n in CRATE_TIERS if d.get("crate_inv", {}).get(n, 0) > 0},
+            "heal":   {n: d.get("healing_inv", {}).get(n, 0) for n in HEALING_ITEMS if d.get("healing_inv", {}).get(n, 0) > 0},
+            "item":   {n: d.get("items", {}).get(n, 0) for n in ITEMS if d.get("items", {}).get(n, 0) > 0},
+            "trophy": {n: c for n, c in (d.get("myth_items") or {}).items() if c > 0 and n in TROPHY_EFFECTS}}
+
+
+def _use_info(name: str) -> tuple:
+    """(kind, emoji, what it does) for a crate, healing item, item or trophy."""
+    if name in CRATE_TIERS:
+        return "crate", CRATE_TIERS[name]["emoji"], CRATE_TIERS[name]["description"]
+    if name in HEALING_ITEMS:
+        return "heal", HEALING_ITEMS[name]["emoji"], f"Heals up to {HEALING_ITEMS[name]['heal']} HP."
+    if name in ITEMS:
+        return "item", ITEMS[name]["emoji"], ITEMS[name]["description"]
+    if name in TROPHY_EFFECTS:
+        return "trophy", trophy_emoji(name), f"{TROPHY_EFFECTS[name]['desc']} Lasts {trophy_duration_hours(name)} hours."
+    return "", "", ""
+
+
+def _use_resolve(raw: str) -> str | None:
+    return (_canon_crate_name(raw) or _canon_healing_name(raw) or _canon_item_name(raw)
+            or next((t for t in TROPHY_EFFECTS if t.lower() == raw.strip().lower()), None))
+
+
+def build_use_components(user_id: str, note: str = "") -> list:
+    """/use: everything you own that can be used, one menu per kind."""
+    own  = _use_owned(user_id)
+    pad  = data[user_id].get("scratch_pad")
+    menu = {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"}
+    note = f"{note}\n" if note else ""
+    if not any(own.values()) and not pad:
+        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+            {"type": 10, "content": f"## 🎒 Use an item\n{note}You have nothing to use yet. Crates drop while you hunt, and the shop sells healing and other items."},
+            {"type": 1, "components": [
+                {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
+                {"type": 2, "style": 2, "label": "Shop", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop:{user_id}"}, menu]}]}]
+    hp, mx = player_hp(user_id)
+    lines  = ["## 🎒 Use an item"]
+    rows   = []
+    for kind, title, hint in (("crate", "Crates", "Open a crate"), ("heal", f"Healing · {hp}/{mx} HP", "Heal yourself"),
+                              ("item", "Items", "Use an item"), ("trophy", "Trophies", "")):
+        have = own[kind]
+        if not have:
+            continue
+        total = sum(have.values())
+        lines.append(f"**{title}** · {total:,}")
+        if hint:
+            rows.append({"type": 1, "components": [{"type": 3, "custom_id": f"use:pick_{kind}:{user_id}", "placeholder": hint,
+                "min_values": 1, "max_values": 1, "flows": {}, "options": [
+                    {k: v for k, v in (("label", f"{n} ×{c:,}"), ("value", n), ("emoji", emoji_partial(_use_info(n)[1])),
+                                       ("description", _clip(_use_info(n)[2], 100))) if v} for n, c in list(have.items())[:25]]}]})
+    btns = []
+    if pad:
+        btns.append({"type": 2, "style": 1, "label": "Finish Scratch Pad", "custom_id": f"scratch:again:{user_id}"})
+    if own["trophy"]:
+        btns.append({"type": 2, "style": 2, "label": "Use a trophy", "emoji": emoji_partial("trophy"), "custom_id": f"collection:trophies:{user_id}"})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": note + "\n".join(lines) if not note else f"{lines[0]}\n{note}" + "\n".join(lines[1:])},
+        *rows, {"type": 1, "components": btns + [menu]}]}]
+
+
+def build_use_card_components(user_id: str, name: str, note: str = "") -> list:
+    """One item: what it does, how many you have, and the amounts as buttons. The count you have is in each button's id,
+    so a double click uses one, not two."""
+    kind, em, what = _use_info(name)
+    have = _use_owned(user_id).get(kind, {}).get(name, 0)
+    body = (f"### {em} {name}\n" + (f"{note}\n" if note else "") + f"-# {what}\nYou have **{have:,}**.")
+    if kind == "heal":
+        body += " Your health is **{}/{}**.".format(*player_hp(user_id))
+    btns = []
+    if have and kind == "crate":
+        amounts = [n for n in (1, 5, 10, 25) if n < have] + ([have] if have <= 25 else [])
+        for i, n in enumerate(amounts[-4:] if 1 in amounts[-4:] else [1] + amounts[-3:]):
+            btns.append({"type": 2, "style": 2 if i else 3, "label": f"Open {n}" if n < have or n == 1 else f"Open all {n}",
+                         "custom_id": f"use:go:{have}:{n}:{name}:{user_id}"})
+    elif have:
+        btns.append({"type": 2, "style": 3, "label": "Use it", "custom_id": f"use:go:{have}:1:{name}:{user_id}"})
+    back = {"type": 2, "style": 2, "label": "◀ All items", "custom_id": f"use:open:{user_id}"}
+    rows = [btns + [back]] if len(btns) < 4 else [btns, [back]]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": body}, *({"type": 1, "components": r} for r in rows)]}]
+
+
+async def _use_now(interaction, user_id: str, name: str, qty: int = 1, say=None) -> None:
+    """Use `name` with the action every item already had. Crates and the Scratch Pad show their own result screen."""
+    kind = _use_info(name)[0]
+    if kind == "crate":
+        if qty > 1:
+            await _open_crates_bulk_and_show(interaction, user_id, name, qty)
+        else:
+            await _open_crate_and_show(interaction, user_id, name)
+    elif kind == "heal":
+        await _use_healing_item_and_show(interaction, user_id, name, say)
+    elif name == "Scratch Pad":
+        await _start_scratch_pad_and_show(interaction, user_id)
+    elif kind == "item":
+        await _use_generic_item_and_show(interaction, user_id, name, say)
+    elif kind == "trophy":
+        async with user_transaction(user_id):
+            res = use_trophy(user_id, name)
+        await (say or (lambda t, c: send_ephemeral_v2(interaction, t, c)))(_trophy_use_note(name, res), 0x2ECC71 if res.get("ok") else 0xE74C3C)
+
+
+_use_busy: dict[str, float] = {}         # user -> until when another click on a Use button is the same click
+
+
+async def use_click(interaction, parts: list, values: list) -> None:
+    """use:open | use:pick_<kind> | use:go:<count you had>:<amount>:<name>"""
+    uid = parts[-1]
+    if parts[1] == "card" and len(parts) == 4 and _use_info(parts[2])[0]:
+        await smart_update_v2(interaction, build_use_card_components(uid, parts[2]))
+        return
+    if parts[1].startswith("pick_") and values and _use_info(values[0])[0]:
+        await smart_update_v2(interaction, build_use_card_components(uid, values[0]))
+        return
+    if parts[1] == "go" and len(parts) == 6:
+        name, kind = parts[4], _use_info(parts[4])[0]
+        if time.time() < _use_busy.get(uid, 0):                               # the second half of a double click: keep the first one's result
+            return
+        if str(_use_owned(uid).get(kind, {}).get(name, 0)) != parts[2]:       # an old message: show it as it is now
+            await smart_update_v2(interaction, build_use_card_components(uid, name))
+            return
+        _use_busy[uid] = time.time() + 1.5
+
+        async def say(text, _color):
+            await smart_update_v2(interaction, build_use_card_components(uid, name, text))
+        await _use_now(interaction, uid, name, max(1, min(25, int(parts[3]))), say)
+        return
+    await smart_update_v2(interaction, build_use_components(uid))
+
+
+@bot.tree.command(name="use", description="Open a crate or use an item you own")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(item="What to use — start typing to pick a crate, trophy or healing item you own",
-                       quantity="How many crates to open at once (crates only, up to 25)")
-async def use_cmd(interaction: discord.Interaction, item: str, quantity: app_commands.Range[int, 1, 25] = 1):
+@app_commands.describe(item="What to use. Leave empty to pick from everything you own",
+                       quantity="How many crates to open at once (up to 25)")
+async def use_cmd(interaction: discord.Interaction, item: str | None = None, quantity: app_commands.Range[int, 1, 25] = 1):
     user_id = await _common_init(interaction)
     if not user_id:
         return
-    crate_name = _canon_crate_name(item)
-    if crate_name:
-        if quantity > 1:
-            await _open_crates_bulk_and_show(interaction, user_id, crate_name, quantity)
-        else:
-            await _open_crate_and_show(interaction, user_id, crate_name)
+    name = _use_resolve(item) if item else None
+    if name and (_use_owned(user_id)[_use_info(name)[0]].get(name) or (name == "Scratch Pad" and data[user_id].get("scratch_pad"))):
+        await _use_now(interaction, user_id, name, quantity)
         return
-    heal_name = _canon_healing_name(item)
-    if heal_name:
-        await _use_healing_item_and_show(interaction, user_id, heal_name)
-        return
-    item_name = _canon_item_name(item)
-    if item_name == "Scratch Pad":
-        await _start_scratch_pad_and_show(interaction, user_id)
-        return
-    if item_name:
-        await _use_generic_item_and_show(interaction, user_id, item_name)
-        return
-    trophy = next((t for t in TROPHY_EFFECTS if t.lower() == item.strip().lower()), None)
-    if trophy:
-        async with user_transaction(user_id):
-            res = use_trophy(user_id, trophy)
-        await send_ephemeral_v2(interaction, _trophy_use_note(trophy, res),
-                                0x2ECC71 if res.get("ok") else 0xE74C3C)
-        return
-    await send_ephemeral_v2(interaction,
-        f"{emoji('cross_mark')} `{item}` isn't something you can use. `/use` opens Hunting Crates, heals with items like a "
-        f"Bandage, or uses a consumable like a Smoke Bomb — buy them in </craft:{COMMAND_ID.get('craft','0')}> or "
-        f"the shop.", 0xE67E22)
+    note = ""
+    if name:
+        note = f"{emoji('cross_mark')} You don't have any **{name}**."
+    elif item:
+        note = f"{emoji('cross_mark')} **{_clip(discord.utils.escape_markdown(item), 60)}** isn't something you can use."
+    await send_v2_followup(interaction, build_use_components(user_id, note))
+    await check_everything(interaction, user_id)
 
 @use_cmd.autocomplete("item")
 async def _use_item_autocomplete(interaction: discord.Interaction, current: str):
     uid = str(interaction.user.id)
-    d = data.get(uid) or {}
+    if uid not in data:
+        return []
     cur = current.lower()
-    out = [app_commands.Choice(name=f"{n} (×{c})", value=n)
-           for n, c in (d.get("crate_inv") or {}).items() if c > 0 and cur in n.lower()]
-    out += [app_commands.Choice(name=f"{n} (×{c}) — heal {HEALING_ITEMS[n]['heal']} HP", value=n)
-            for n, c in (d.get("healing_inv") or {}).items() if c > 0 and cur in n.lower()]
-    out += [app_commands.Choice(name=f"{n} (×{c}) — trophy, {trophy_duration_hours(n)}h"[:100], value=n)
-            for n, c in (d.get("myth_items") or {}).items()
-            if c > 0 and n in TROPHY_EFFECTS and cur in n.lower()]
-    out += [app_commands.Choice(name=f"{n} (×{c})"[:100], value=n)
-            for n, c in (d.get("items") or {}).items() if c > 0 and cur in n.lower()]
-    return out[:25]
+    return [app_commands.Choice(name=_clip(f"{n} ×{c:,}" + (f" · heals {HEALING_ITEMS[n]['heal']} HP" if kind == "heal" else
+                                                          f" · trophy, {trophy_duration_hours(n)} hours" if kind == "trophy" else ""), 100), value=n)
+            for kind, have in _use_owned(uid).items() for n, c in have.items() if cur in n.lower()][:25]
 
 @bot.tree.command(name="rules", description="Read the rules: the short version first")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -30623,65 +30572,6 @@ async def _insp_component(interaction: discord.Interaction, parts: list[str], va
 
 
 
-# ─────────────────────────────────────────────
-# SESSION  ·  opt-in "since I last checked" continuity log
-# ─────────────────────────────────────────────
-
-session_group = app_commands.Group(
-    name="session",
-    description="Track hunts and gambling since you started a session",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
-)
-
-@session_group.command(name="start", description="Start tracking hunts and gambling as one session")
-async def session_start_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    if session_active(user_id):
-        await send_ephemeral_v2(
-            interaction,
-            f"{emoji('stats')} You already have a session running — `/session stop` to close it out first, "
-            "or `/session status` to check it.",
-            0xE67E22)
-        return
-    session_start(user_id)
-    await send_ephemeral_v2(
-        interaction,
-        f"{emoji('stats')} **Session started.** Your hunts and gambling from here on get tallied up — "
-        "check in any time with `/session status`, or wrap it up with `/session stop`.",
-        0x2ECC71)
-
-@session_group.command(name="status", description="See your current session's totals so far")
-async def session_status_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    sess = data[user_id].get("session")
-    if not sess:
-        await send_ephemeral_v2(
-            interaction,
-            f"{emoji('stats')} No session running. Start one with `/session start`.",
-            0xE67E22)
-        return
-    lines = "\n".join(session_summary_lines(sess))
-    await send_ephemeral_v2(interaction, f"### {emoji('stats')} Session So Far\n{lines}", 0x3498DB)
-
-@session_group.command(name="stop", description="Stop your session and see the final tally")
-async def session_stop_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    sess = data[user_id].get("session")
-    if not sess:
-        await send_ephemeral_v2(
-            interaction,
-            f"{emoji('stats')} No session running. Start one with `/session start`.",
-            0xE67E22)
-        return
-    session_stop(user_id)
-    lines = "\n".join(session_summary_lines(sess))
-    await send_ephemeral_v2(interaction, f"### {emoji('stats')} Session Complete\n{lines}", 0x2ECC71)
-
-bot.tree.add_command(session_group)
 
 
 # /bot opens the admin panel; everything that used to be its own subcommand is a button or a menu entry in there.
@@ -32237,7 +32127,7 @@ async def _lrwte(error): print("Leaderboard rank watch task error:", error)
 
 @tasks.loop(hours=6)
 async def world_map_url_refresh_task():
-    """Keep the /biomes world-map image URL signed and loading. Discord CDN
+    """Keep the /world map picture's URL signed and loading. Discord CDN
     signatures last ~24h, so re-sign well inside that window."""
     await refresh_world_map_url(force=True)
 
@@ -32337,7 +32227,7 @@ async def world_condition_task():
         changed = rotate_world_conditions()
         global _last_condition_announce_ts
         if changed and time.time() - _last_condition_announce_ts < WORLD_CONDITION_ANNOUNCE_GAP_H * 3600:
-            # Conditions still rotate (they're live in /biomes), but each one
+            # Conditions still rotate (they're live in /world → News), but each one
             # used to ping the events role — too often to stay special.
             changed = []
         if changed:

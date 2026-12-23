@@ -121,7 +121,7 @@ def test_choosing_sections_hides_the_rest_for_everyone():
         run(app._dispatch_component(tr.FakeInteraction("5", "profile:sections:5", values=["bio", "tribe", "bogus"])))
     assert d["profile_show"] == ["bio", "tribe"]                                         # unknown keys dropped, canonical order
     page = seen[0]
-    assert "I hunt dragons" in page and "123,456" not in page and "Bare Hands" not in page and "Luck:" not in page
+    assert "I hunt dragons" in page and "123,456" not in page and "Bare Hands" not in page and "Luck +" not in page
     assert "Lv." in page                                                                 # name / level always show
     # a stranger sees the same trimmed profile
     tr._mk_user("6")
@@ -338,7 +338,7 @@ def test_statistics_fits_with_every_species_caught():
     d["record"] = _full_record()
     blob = _fits(app.build_statistics_components("1", "H" * 32))
     top = max(d["record"], key=lambda a: d["record"][a]["count"])
-    assert top in blob and f"**{len(d['record']) - 5}** more species" in blob and "/record" in blob
+    assert top in blob and f"**{len(d['record']) - 5}** more species" in blob and "Records" in blob
 
 
 def test_a_full_gift_mailbox_is_paged_and_only_shown_gifts_are_marked_read():

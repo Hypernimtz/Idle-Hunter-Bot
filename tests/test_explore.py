@@ -84,8 +84,7 @@ def still_world():
 def test_explore_is_off_by_default_and_has_a_settings_toggle():
     td._fresh()
     assert app.explore_enabled(U) is False
-    assert "explore_mode" in json.dumps(app.build_settings_components(U, 1))          # (settings has two pages; this one is on page 2)
-    assert "explore_mode" not in json.dumps(app.build_settings_components(U, 0))
+    assert "explore_mode" in json.dumps(app.build_settings_components(U))
     with tr.Harness() as h:
         run(app._dispatch_component(tr.FakeInteraction(U, f"settings:toggle:explore_mode:{U}")))
     assert app.explore_enabled(U) is True
@@ -1705,9 +1704,8 @@ def test_camp_visitors_give_a_small_gift_and_unlock_decorations():
     with tr.Harness() as h:
         run(app._dispatch_component(tr.FakeInteraction(U, f"idle:visitor:{U}")))
     assert idle["visitor"] is None and idle["visitors_met"] == 1 and any("Old Marta" in m for m in h.ephemerals)
-    assert "Campfire" in app.idle_camp_extras(U) and "Welcome Visitor" not in json.dumps(app.build_idle_components(U), ensure_ascii=False)
-    idle["haul"] = [COMMON]
-    assert "Welcome back" in app.idle_camp_extras(U)
+    assert "Campfire" in app.camp_look_line(U) and "Campfire" in json.dumps(app.build_idle_components(U), ensure_ascii=False)
+    assert "Welcome Visitor" not in json.dumps(app.build_idle_components(U), ensure_ascii=False)
     # visitors turn up while hunters work
     idle["haul"], idle["visitor"] = [], None
     idle["started_at"] = time.time() - 3 * 3600
@@ -2303,23 +2301,6 @@ def sky(key):
         app._ex_weather_force = old
 
 
-def test_settings_has_two_pages_with_navigation_and_remembers_the_page():
-    _fresh()
-    p1 = json.dumps(app.build_settings_components(U, 0), ensure_ascii=False)
-    p2 = json.dumps(app.build_settings_components(U, 1), ensure_ascii=False)
-    assert "Hunt Tips" in p1 and "Auto-Open Crates" in p1 and "Explore Mode" not in p1 and "Clear Bot DMs" not in p1
-    assert "Explore Mode" in p2 and "Profile Editor" in p2 and "New Message Per Hunt" in p2 and "Clear Bot DMs" in p2
-    assert f"settings:page:1:{U}" in p1 and f"settings:page:0:{U}" in p2 and "page 2/2" in p2
-    with tr.Harness() as h:
-        run(app._dispatch_component(tr.FakeInteraction(U, f"settings:page:1:{U}")))
-        assert "Explore Mode" in json.dumps(h.panels[-1], ensure_ascii=False)
-        run(app._dispatch_component(tr.FakeInteraction(U, f"settings:toggle:profile_editor:{U}")))     # a toggle stays on page 2
-        assert "Explore Mode" in json.dumps(h.panels[-1], ensure_ascii=False)
-        run(app._dispatch_component(tr.FakeInteraction(U, f"settings:page:0:{U}")))
-        assert "Hunt Tips" in json.dumps(h.panels[-1], ensure_ascii=False)
-    assert app.build_settings_components(U, 99) and app.build_settings_components(U, -3)
-
-
 def test_clear_dms_asks_first_and_only_deletes_the_bots_own_messages():
     import types
     _fresh()
@@ -2359,7 +2340,7 @@ def test_clear_dms_asks_first_and_only_deletes_the_bots_own_messages():
             run(app._dispatch_component(tr.FakeInteraction(U, f"settings:cleardm:{U}")))
             assert "Clear my DMs" in json.dumps(h.panels[-1], ensure_ascii=False) and deleted == []        # it asks first
             run(app._dispatch_component(tr.FakeInteraction(U, f"cleardm:no:{U}")))
-            assert deleted == [] and "SETTINGS" in json.dumps(h.panels[-1], ensure_ascii=False)
+            assert deleted == [] and "Open crates right away" in json.dumps(h.panels[-1], ensure_ascii=False)
             run(app._dispatch_component(tr.FakeInteraction("999", f"cleardm:yes:{U}")))                    # someone else's button
             assert deleted == []
             it = tr.FakeInteraction(U, f"cleardm:yes:{U}")
@@ -2368,7 +2349,6 @@ def test_clear_dms_asks_first_and_only_deletes_the_bots_own_messages():
             assert sorted(deleted) == [1, 3, 4] and "Deleted **3**" in json.dumps(h.panels[-1], ensure_ascii=False)
     finally:
         app.bot, app.asyncio.sleep = real_bot, real_sleep
-    assert app.bot.tree.get_command("cleardm") is not None
 
 
 def test_the_sold_panel_offers_hunt_and_menu_and_old_back_buttons_still_hunt():
@@ -3186,17 +3166,6 @@ def test_only_explore_catches_complete_a_region_and_old_completions_are_kept():
     blob = json.dumps(app.build_collection_species_components(U, "village"), ensure_ascii=False)
     assert "caught in Explore" in blob and "🧭" in blob
     assert "Quick Hunt" in json.dumps(app.build_collection_regions_components(U), ensure_ascii=False)
-
-
-def test_the_world_screen_answers_to_biomes_and_travel_and_says_what_it_is():
-    names = {c.name for c in app.bot.tree.get_commands()}
-    assert {"world", "biomes", "travel"} <= names
-    assert len(app.bot.tree.get_command("world").description) <= 100
-    d = _fresh(level=300)
-    blob = json.dumps(app.build_world_components(U), ensure_ascii=False)
-    assert "Biomes" in blob and "Travel" in blob and "Regions" in blob
-    for n in ("world", "biomes", "travel"):
-        assert len(app.bot.tree.get_command(n).description) <= 100
 
 
 def test_a_fight_won_from_explore_is_an_explore_catch_with_drops_and_a_way_back():

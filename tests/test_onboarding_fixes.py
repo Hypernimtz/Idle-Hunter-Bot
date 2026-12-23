@@ -375,9 +375,9 @@ def test_the_first_trip_of_an_account_takes_two_minutes_and_only_that_one():
     d.pop("first_trip_used", None)
     full = app.travel_time_min("village", "forest")
     assert full > 2
-    assert "~2 min" in _text(app._travel_confirm_components(U, "forest")) and "first trip" in _text(app._travel_confirm_components(U, "forest"))
+    assert "**2 min** away" in _text(app._travel_confirm_components(U, "forest")) and "first trip" in _text(app._travel_confirm_components(U, "forest"))
     opts = {o["value"]: o["description"] for o in app._biome_select_row(U)["components"][0]["options"]}
-    assert "~2 min away" in opts["forest"]
+    assert "2 min away" in opts["forest"]
     assert app.start_travel(U, "forest")["mins"] == 2
     assert app.start_travel(U, "woods")["mins"] == 2                                  # changed their mind on the way
     d["travel"]["arrive_ts"] = 1
