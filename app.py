@@ -21749,7 +21749,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if sub == "on" and FEATURE_EXPLORE:                    # from the Quick Hunt panel: back to the map
             async with user_transaction(owner_id):
                 data[owner_id]["explore_mode"] = True
-                _ex_state(owner_id)
+                _ex_reopen(owner_id)
             if _hunt_moves_public(interaction, owner_id):
                 _ix_public.set(True)
             if not await _first_public_hunt(interaction, owner_id, lambda: explore_show(interaction, owner_id, new=True)):
@@ -25610,6 +25610,14 @@ async def _claim_all_quests(interaction, owner_id: str, *, say: bool = True) -> 
     return text
 
 
+def _ex_reopen(user_id: str) -> None:
+    """The map is opened again: the text of the last step (an old catch) is not news any more. Call inside a user_transaction."""
+    st = _ex_state(user_id)
+    if st.get("msg") or st.get("confirm_new"):
+        st["msg"], st["confirm_new"], st["confirm_realm"] = "", False, False
+        mark_user_dirty(user_id)
+
+
 async def explore_hunt_entry(interaction, user_id: str, *, owner: bool = True) -> bool:
     """Explore Mode swaps Hunt for the map. Returns True when it handled the interaction (the caller stops there).
     A fight / track / flight in progress shows that panel instead, exactly as a normal hunt would."""
@@ -25632,7 +25640,7 @@ async def explore_hunt_entry(interaction, user_id: str, *, owner: bool = True) -
         await hunt_reply(interaction, comps, user_id, owner=owner)
         return True
     async with user_transaction(user_id):
-        _ex_state(user_id)
+        _ex_reopen(user_id)
     msg = getattr(interaction, "message", None)
     is_comp = msg is not None
     if not is_comp:                                                    # a slash command: always a new message

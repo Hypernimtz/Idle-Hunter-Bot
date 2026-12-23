@@ -312,6 +312,22 @@ def test_a_fight_or_a_shot_can_find_the_last_animal_too():
     assert "You found all" in st["msg"] and "opens at level 10" in st["msg"], st["msg"]
 
 
+# ── A6: no old news on the map ────────────────────────────────
+def test_opening_the_map_again_does_not_repeat_the_last_catch():
+    with tg._InServer(), tg._Clicks() as c, _Map() as m:
+        tr._reset()
+        d = _user(A)
+        d["stats"]["lifetime_hunts"] = 500
+        for cid in (f"hunt:again:{A}", f"explore:on:{A}"):
+            d["explore_mode"] = True
+            st = app._ex_state(A)
+            st["msg"], st["confirm_new"] = "**You caught a Rabbit!**", True
+            steps = st["steps"]
+            c.press(A, cid, **SERVER)
+            assert "You caught" not in m.shown[-1][1] and "Really start new?" not in m.shown[-1][1], cid
+            assert app._ex_state(A) is st and st["steps"] == steps                    # the same trip goes on
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 
