@@ -358,7 +358,8 @@ def test_balance_command_for_yourself_and_for_others():
     theirs = json.dumps(app.build_balance_components("53", "Other", viewer_id="52"), ensure_ascii=False)
     assert "Other's balance" in theirs and "777" in theirs and "Bag:" not in theirs and "hunt:sell_all" not in theirs
     d["inv"] = []
-    assert '"disabled": true' in json.dumps(app.build_balance_components("52", "me"))      # nothing to sell
+    empty = json.dumps(app.build_balance_components("52", "me"))                          # nothing to sell: the button is Hunt
+    assert "hunt:sell_all" not in empty and "hunt:again:52" in empty
     out = []
 
     async def follow(interaction, comps, *, ephemeral=False):

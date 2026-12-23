@@ -176,6 +176,133 @@ def test_world_news_map_and_old_buttons_answer():
     assert eph and not panels and not app.data[U]["travel"]
 
 
+# ───────── /profile ─────────
+def test_profile_is_one_command_with_every_old_page_behind_a_tab():
+    tr._reset()
+    assert {"profile", "balance"} <= names() and not {"record", "log", "session"} & names()
+    for d in (new(), maxed()):
+        now = int(time.time())
+        d["log"] = [{"ts": now - i, "biome": "forest", "tool": "Slingshot", "ammo": None, "total_xp": 50, "level_ups": 1,
+                     "catches": [{"animal": "Red Fox", "sell_value": 100, "xp_earned": 50, "is_rare": True}]} for i in range(d["level"] // 100)]
+        tabs = ids(app.build_profile_components(U, "Me"))
+        for tab, word in (("main", "Profile"), ("statistics", "Stats"), ("records", "Records"), ("log", "Hunt log"),
+                          ("leaderboard", "Rankings"), ("inventory", "Bag"), ("session", "ession")):
+            assert f"profile:{tab}:{U}" in tabs
+            panels, _ = click(U, f"profile:{tab}:{U}")
+            assert word in fits(panels[-1]).split("\n")[0], tab
+            assert f"profile:main:{U}" in ids(panels[-1]) and f"nav:menu:{U}" in ids(panels[-1])   # never a dead end
+        fits(app.build_balance_components(U, "Me"))
+    assert "Discord ID" in fits(app.build_statistics_components(U, "Me"))
+
+
+def test_records_open_where_you_hunt_and_reach_every_region():
+    tr._reset()
+    d = new(level=30, biome="forest")
+    d["record"]["Red Fox"] = {"count": 1234, "best": 9, "total_earned": 5000, "tools": {"Slingshot": 3, "Longbow": 9}}
+    comps = app.build_record_components(U, None, "Me")
+    assert "Forest" in fits(comps)
+    sel = next(c for c in _walk(comps) if c["type"] == 3)
+    assert [o["value"] for o in sel["options"]] == [b for b, _ in app.BIOME_LEVELS]
+    panels, _ = click(U, f"profile:recsel:{U}", ["village"])
+    text = fits(panels[-1])
+    assert "×1,234" in text and "◈ 5K earned · Longbow" in text and "not caught yet" in text
+    panels, _ = click(U, f"profile:recsel:{U}", ["jungle"])
+    assert "Opens at level 200" in fits(panels[-1])
+
+
+def test_hunt_log_pages_and_opens_one_hunt_even_after_new_ones_came_in():
+    tr._reset()
+    d = new()
+    d["log"] = [{"ts": 1_700_000_000 - i, "biome": "village", "tool": "Slingshot", "ammo": None, "total_xp": 7, "level_ups": 0,
+                 "catches": [{"animal": "Red Fox", "sell_value": 1000 + i, "xp_earned": 7, "is_rare": False}]} for i in range(12)]
+    panels, _ = click(U, f"profile:log:{U}")
+    sel = next(c for c in _walk(panels[-1]) if c["type"] == 3)
+    assert len(sel["options"]) == 5 and "1/3" in buttons(panels[-1])
+    pick = sel["options"][2]["value"]
+    d["log"].insert(0, {"ts": 1_700_000_500, "biome": "village", "tool": "Slingshot", "catches": [], "total_xp": 0, "myth": "Bigfoot"})
+    panels, _ = click(U, f"log:open:{U}", [pick])
+    assert "◈ 1,002" in fits(panels[-1]) and f"log:back:{U}" in ids(panels[-1])
+    for _ in range(5):
+        panels, _e = click(U, f"log:next:{U}")
+    assert "3/3" in buttons(panels[-1]) and buttons(panels[-1])["Older ▶"]["disabled"]
+    assert "Met Bigfoot" in fits(click(U, f"profile:log:{U}")[0][-1])
+    d["log"] = [{"ts": 5, "biome": "village", "tool": "Idle Camp", "idle": True, "total_xp": 5, "level_ups": 0,
+                 "catches": [{"animal": a, "sell_value": 10 ** 9, "xp_earned": 10 ** 6, "is_rare": True} for a in gd.ANIMAL_DATA][:250]}]
+    assert "Hunting Camp" in fits(app.build_log_entry_components(U, 0, "Me"))
+
+
+def test_looking_at_someone_else_keeps_working_and_stays_private():
+    tr._reset()
+    d = maxed(U)
+    d["session"] = {"started_ts": 1, "hunts": 1, "value_earned": 1}
+    d["tribe_inv"] = "Secret Tribe"
+    new(V)
+    first = app.build_profile_components(U, "Star", viewer_id=V)
+    assert "Star's Profile" in fits(first) and "Secret Tribe" not in fits(first) and not [i for i in ids(first) if "session" in i]
+    for tab in ("main", "statistics", "records", "log", "leaderboard", "inventory"):
+        panels, _ = click(V, f"profile:{tab}:{U}:{V}")
+        fits(panels[-1])
+        mine = [i for i in ids(panels[-1]) if i.split(":")[-1] != V]
+        assert not mine, mine                                                           # every button stays with the viewer
+    assert "×123,456" in fits(click(V, f"profile:recsel:{U}:{V}", ["jungle"])[0][-1])
+    for act in ("session", "sess_start", "sess_stop-1", "bio", "sections"):
+        panels, eph = click(V, f"profile:{act}:{U}:{V}", ["bio"])
+        assert eph and not panels, act
+    assert d["session"] and "profile_show" not in d
+    d["profile_show"] = ["bio"]
+    text = fits(app.build_profile_components(U, "Star", viewer_id=V))
+    assert "987,654,321" not in text and "Celestial" not in text and "hunt at dawn" in text
+
+
+def test_a_strangers_click_opens_their_own_profile():
+    tr._reset()
+    new(U)
+    new(V)
+    sent = []
+
+    async def follow(interaction, comps, *, ephemeral=False):
+        sent.append((comps, ephemeral))
+    with tr.Harness() as h:
+        app.send_v2_followup = follow
+        run(tr._click(V, f"profile:records:{U}"))
+    assert not h.panels and sent[0][1] is True and f"profile:main:{V}" in ids(sent[0][0])
+
+
+def test_session_starts_and_stops_with_one_button():
+    tr._reset()
+    d = new()
+    app._session_last.clear()
+    panels, _ = click(U, f"profile:session:{U}")
+    assert "Start session" in buttons(panels[-1])
+    with tr.Harness():
+        run(tr._double_click(U, f"profile:sess_start:{U}"))
+    first = d["session"]["started_ts"]
+    app.session_track_hunt(U, [{"animal": "Red Fox"}], 1_234_567)
+    app.session_track_money(U, "coinflip bet", -500)
+    stop = next(i for i in ids(app.build_session_components(U)) if "sess_stop" in i)
+    click(U, f"profile:sess_start:{U}")                                                 # an old Start button doesn't wipe a running one
+    assert d["session"]["started_ts"] == first and d["session"]["hunts"] == 1
+    with tr.Harness() as h:
+        run(tr._double_click(U, stop))
+    text = fits(h.panels[-1])
+    assert d["session"] is None and "finished" in text and "1,234,567" in text and "-◈ 500" in text   # the second click keeps the totals
+    click(U, f"profile:sess_start:{U}")
+    d["session"]["started_ts"] += 100
+    click(U, stop)                                                                      # an old Stop button can't end a newer session
+    assert d["session"]
+
+
+def test_old_record_and_log_buttons_still_answer():
+    tr._reset()
+    maxed(U)
+    new(V)
+    for cid in (f"record:next:{U}", f"record_cmd:prev:{U}:{U}", f"log_cmd:next:{U}", f"log:prev:{U}"):
+        panels, _ = click(U, cid)
+        fits(panels[-1])
+    panels, _ = click(V, f"record_cmd:next:{V}:{U}")                                    # looking at someone else's record
+    assert "hunt3's Records" in fits(panels[-1])
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())
