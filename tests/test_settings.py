@@ -279,7 +279,7 @@ def test_craft_screen_is_one_focused_section_per_tab():
         assert [o["value"] for o in sel["options"] if o.get("default")] == [tab]
     # the tab's own content, and nothing from the other tabs
     assert "craft:queue:50" in seen["crystals"] and "In the forge (2/" in seen["crystals"]
-    assert "Common** — 12 shards" in seen["crystals"]
+    assert "Common** · 12 shards" in seen["crystals"]
     assert seen["crates"].count("crate:buy:") == len(app.CRATE_TIERS) and "craft:queue" not in seen["crates"]
     assert "you have 3)" in seen["crates"] and "Your crystals:" not in seen["crates"]           # one line per crate, nothing twice
     crates = [c for c in _components(app.build_craft_components("50", tab="crates")) if c.get("type") == 9]

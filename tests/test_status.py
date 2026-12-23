@@ -1,6 +1,6 @@
 """
 Connection-status notifier: online / reconnected / connection lost / website down / shutdown,
-plus /inspect status and the website publishers' `connected` flag.
+plus the /inspect connection screen and the website publishers' `connected` flag.
 
 Runs without pytest:  python tests/test_status.py
 """
@@ -184,7 +184,7 @@ def test_website_notices_are_off_by_default_and_never_send():
     try:
         assert run(app.status_watch_once(now)) == [] and not SENT
         assert run(app.status_watch_once(now + 3600)) == [] and not SENT
-        assert "Website leaderboard" in app.status_report()                           # /inspect status still shows it
+        assert "Website leaderboard" in app.status_report()                           # /inspect → Connection still shows it
     finally:
         app.STATUS_NOTIFY_WEBSITE = True
     assert os.getenv("STATUS_NOTIFY_WEBSITE") is None and app.STATUS_NOTIFY_WEBSITE in (True, False)
@@ -263,16 +263,16 @@ def test_without_a_status_channel_it_dms_the_owner():
 
 def test_inspect_status_command_is_admin_only_and_shows_the_report():
     _reset(lb=_pub(True))
-    cmd = next(c for c in app.inspect_group.commands if c.name == "status")
-    assert cmd.checks
-    out = []
+    admin, out = app.BOT_ADMIN_ID[0], []
 
-    async def follow(interaction, comps, *, ephemeral=False):
+    async def show(interaction, comps):
         out.append(json.dumps(comps, ensure_ascii=False))
     app._conn_log("something happened")
-    with tr.Harness():
-        app.send_v2_followup = follow
-        run(cmd.callback(tr.FakeInteraction("1", "x")))
+    with tr.Harness() as h:
+        app.smart_update_v2 = show
+        run(tr._click("1", "insp:status:1"))
+        assert not out and "Admins only" in h.ephemerals[-1]
+        run(tr._click(admin, f"insp:status:{admin}"))
     assert "Connection status" in out[0] and "Website leaderboard: connected" in out[0] and "something happened" in out[0]
     assert "<#4242>" in out[0]
 

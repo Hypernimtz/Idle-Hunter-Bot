@@ -1176,6 +1176,13 @@ def level_cash_note(level: int, ups: int) -> str:
     """' · +◈ N' for a level-up line: the bonus apply_level_ups just paid."""
     return f" · +◈ {level_up_cash(level - ups, level):,}" if ups else ""
 
+def level_up_line(user_id: str, level: int, ups: int) -> str:
+    """'Level up ×2! Now level **1,234** · +◈ N', and the region it opened. '' when no level was gained."""
+    if not ups:
+        return ""
+    return (f"{USER_EMOJIS['level_up']} Level up{f' ×{ups:,}' if ups > 1 else ''}! Now level **{level:,}**"
+            f"{level_cash_note(level, ups)}{region_unlock_note(user_id, level, ups)}")
+
 def region_unlock_note(user_id: str, level: int, ups: int) -> str:
     """'🔓 New region open…' under a level-up line, when that level-up opened a region ('' otherwise)."""
     new = [b for b, req in BIOME_LEVELS if level - (ups or 0) < req <= level]
@@ -1357,7 +1364,13 @@ def build_events_components(user_id: str) -> list:
     then the running event or 'nothing big right now'."""
     lead = _theme_block(user_id)
     comps = _build_event_panel(user_id, reserve=_panel_text_len(lead))
+    # Friday, Saturday: the theme's own button opens the same screen as "Daily Theme" below. Discord refuses a message with
+    # the same button id twice, so the second one goes.
+    taken = {b["custom_id"] for n in lead for b in (n.get("accessory"), *n.get("components", [])) if b and b.get("custom_id")}
     if _panel_text_len(comps) + _panel_text_len(lead) <= 4000:
+        for row in comps[0]["components"]:
+            if row.get("type") == 1 and len(row["components"]) > 1:
+                row["components"] = [b for b in row["components"] if b.get("custom_id") not in taken]
         comps[0]["components"] = lead + [{"type": 14, "divider": True, "spacing": 2}] + comps[0]["components"]
     return comps
 
@@ -1461,11 +1474,11 @@ def _build_fox_panel(user_id: str) -> list:
     left = _event_attempts_left(user_id, FOX_ATTEMPTS_DAY)
     content = (
         f"# `🦊` {ev['name']}\n{EVENTS['thieving_fox']['blurb']}\n\n"
-        f"**The fox's lead:** {_progress_bar(FOX_LEAD_START + st.get('recovered',0) - st['lead'], FOX_LEAD_START + st.get('recovered',0))}\n"
-        f"-# {st['lead']} lengths ahead" + ("" if st.get('perfect', True) else " · trail broken (no *Outfoxed* this run)") + "\n"
+        f"**Your chase:** {_progress_bar(FOX_LEAD_START + st.get('recovered',0) - st['lead'], FOX_LEAD_START + st.get('recovered',0))}\n"
+        f"-# The fox is {st['lead']} length{'s' if st['lead'] != 1 else ''} ahead" + ("" if st.get('perfect', True) else " · trail broken (no *Outfoxed* this run)") + "\n"
         f"-# {emoji('gift')} Parcel tokens: **{st.get('parcels',0)}** · recovered **{st.get('recovered',0)}**"
         + (f" (need {FOX_TITLE_AT} clean for *Outfoxed*)" if st.get('recovered',0) < FOX_TITLE_AT else "") + "\n"
-        f"-# {emoji('animal_fallback')} Tracking runs left today: **{left}/{FOX_ATTEMPTS_DAY}** · {_event_end_line(ev)[3:]}\n\n"
+        f"-# {emoji('animal_fallback')} Tracking runs left today: **{left}/{FOX_ATTEMPTS_DAY}** · {_event_end_line(ev)[2:].strip()}\n\n"
         f"**How to play**\n"
         f"-# Pick a route below — each one tries to close the fox's lead (safer routes close less, risky ones more but can lose ground). "
         f"Get the lead to **0** to recover a parcel (a **parcel token**, sometimes a crate).\n"
@@ -1514,9 +1527,9 @@ def _build_shipwreck_panel(user_id: str) -> list:
     left = _event_attempts_left(user_id, SHIP_DIVES_DAY)
     content = (
         f"# `🏴‍☠️` {ev['name']}\n{EVENTS['shipwreck']['blurb']}\n\n"
-        f"`⚓` **Unbanked salvage:** {st.get('unbanked',0)} (at risk on deep dives)\n"
-        f"{emoji('bank')} **Banked salvage:** {st.get('banked',0)} (safe, spend it in the shop)\n"
-        f"-# `🤿` Dives left today: **{left}/{SHIP_DIVES_DAY}** · {_event_end_line(ev)[3:]}\n"
+        f"`⚓` **Unbanked salvage:** {st.get('unbanked',0):,} (at risk on deep dives)\n"
+        f"{emoji('bank')} **Banked salvage:** {st.get('banked',0):,} (safe, spend it in the shop)\n"
+        f"-# `🤿` Dives left today: **{left}/{SHIP_DIVES_DAY}** · {_event_end_line(ev)[2:].strip()}\n"
         f"-# Nothing you own or bought is ever at risk — only unbanked salvage.\n\n"
         f"**How to play**\n"
         f"-# Choose a dive spot: each adds **unbanked salvage** (shallow = small and safe, deep = bigger but a beam can collapse "
@@ -1622,8 +1635,8 @@ def _build_duck_panel(user_id: str) -> list:
         f"# `🦆` {ev['name']}\n{EVENTS['duck']['blurb']}\n\n"
         f"`🍞` **Your breadcrumbs:** {st.get('bread',0)} · contributed **{st.get('contrib',0)}**"
         + (f" {emoji('check_mark')} (qualifies for the reward)" if st.get('contrib',0) >= DUCK_CONTRIB_MIN else f" (need {DUCK_CONTRIB_MIN} to earn the ending reward)") + "\n\n"
-        f"**The flock is {int(100*min(1, comm['progress']/max(1,comm['goal'])))}% fed**\n"
-        f"{_progress_bar(comm['progress'], comm['goal'])}\n-# {comm['progress']:,}/{comm['goal']:,} crumbs · {_event_end_line(ev)[3:]}\n\n"
+        "**How full the flock is**\n"
+        f"{_progress_bar(comm['progress'], comm['goal'])}\n-# {comm['progress']:,}/{comm['goal']:,} crumbs · {_event_end_line(ev)[2:].strip()}\n\n"
         f"**Vote:** {tally}" + end_line + "\n\n"
         f"**How to play**\n"
         f"-# **Hunt** to find Bread Crumbs (they drop on successful hunts, capped per day), then press **Feed the Ducks** "
@@ -2666,6 +2679,8 @@ def _ev3_scenes_body(uid: str, ev: dict, spec: dict, st: dict) -> tuple[str, lis
         txt = f"-# {run['last']}\n\n" + txt
     btns = [{"type": 2, "style": 1, "label": c[0][:80], "custom_id": f"ev3:scn:c{i}:{uid}"}
             for i, c in enumerate(scene["choices"])]
+    if any(len(b["label"]) > 20 for b in btns):               # three long answers side by side are cut off on a phone
+        return txt, [{"type": 1, "components": [b]} for b in btns]
     return txt, [{"type": 1, "components": btns}]
 
 
@@ -2730,7 +2745,7 @@ def _ev3_deduce_body(uid: str, ev: dict, spec: dict, st: dict) -> tuple[str, lis
     sheet = "\n".join(f"**{n}** — {puz['table'][i]['tool']} · {puz['table'][i]['place']} · {puz['table'][i]['item']}"
                       for i, n in enumerate(puz["names"]))
     clues = "\n".join(f"**Testimony {i + 1}.** {puz['clues'][i]}" for i in range(vis))
-    later = f"\n-# {3 - vis} more statement{'s come' if 3 - vis != 1 else ' comes'} on later days." if vis < 3 else ""
+    later = f"\n-# {3 - vis} more statement{'s arrive' if 3 - vis != 1 else ' arrives'} on later days." if vis < 3 else ""
     state = ""
     if st.get("accused_right"):
         state = f"\n{emoji('check_mark')} **Case closed — it was {puz['names'][puz['culprit']]}.**"
@@ -2848,8 +2863,8 @@ def _build_ev3_shop(uid: str, spec: dict, note: str = "") -> list:
     st = _ev3_st(uid)
     rows = [{"type": 10, "content": f"### {spec['emoji']} {spec['name']} — Shop\n"
                                     f"-# You have **{_ev3_balance(st)}** {_token_name(spec)}. Cosmetics only"
-                                    f"{' (plus one capped crate)' if spec.get('crates') else ''} — tokens can't be traded or converted.\n"
-                                    + (f"\n{note}" if note else "")},
+                                    f"{' (plus one capped crate)' if spec.get('crates') else ''} — tokens can't be traded or converted."
+                                    + (f"\n\n{note}" if note else "")},
             {"type": 14, "divider": True, "spacing": 1}]
     for i, it in enumerate(spec.get("shop", [])):
         bought = i in st["bought"]
@@ -2909,7 +2924,7 @@ def build_chronicle(uid: str, key: str = "") -> list:
         n = len([c for c in chron.get(k, []) if c >= 0]) if k in ED.EVENT_SPECS else 0
         total = len(ED.EVENT_SPECS[k]["story"]) if k in ED.EVENT_SPECS else 0
         opts.append({"label": lbl[:100], "value": k, "default": k == key,
-                     "description": (f"{n}/{total} chapters unlocked" if total else "")[:100]})
+                     **({"description": f"{n}/{total} chapters unlocked"} if total else {})})
     rows = [{"type": 10, "content": (body + ks_line)[:3900]}, {"type": 14, "divider": True, "spacing": 1},
             _ev3_select(f"ev3:chron:sel:{uid}", "Turn to a chapter…", opts),
             {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Events", "custom_id": f"ev3:open:{uid}"}]}]
@@ -3304,7 +3319,7 @@ def _sat_engage(uid: str, action: str = "attack") -> str:
     lines = [f"{_fa_icon(action)} **It's down, and you make it count!**" if down
              else f"{_fa_icon(action)} **Good read!** {FIGHT_ACTIONS[action]['label']} was the answer." if right
              else f"{FIGHT_TELLS[move]['icon']} That was the wrong answer. "
-                  f"**{FIGHT_ACTIONS[FIGHT_TELLS[move]['best']]['label']}** beats {FIGHT_TELLS[move]['name'].lower()}."]
+                  f"**{FIGHT_ACTIONS[FIGHT_TELLS[move]['best']]['label']}** is the answer to **{FIGHT_TELLS[move]['name']}**."]
     if not down:
         _fight_learn(uid, {"tell": {"m": move}}, action)
     sat["moves"] = (sat.get("moves", []) + [move])[-3:]
@@ -3460,7 +3475,7 @@ def build_theme_panel(uid: str, note: str = "") -> list:
     elif k == "wanted":
         fs = _fri_state()
         fri = td.setdefault("fri", {"n": 1, "done": False})
-        lines.append(f"\n### Today's fugitive")
+        lines.append("\n### Today's fugitive")
         if fri["done"]:
             lines.append("\n".join(fs["clues"][:fri["n"]]))
             lines.append(f"-# You've made your call. The record: " +
@@ -3476,10 +3491,9 @@ def build_theme_panel(uid: str, note: str = "") -> list:
         ss = _sat_state()
         R = ED.RAMPAGE
         sat = td.setdefault("sat", {"eng": 0, "last": 0.0})
-        bar, pct = ui_progress(ss["boss_max"] - ss["boss_hp"], ss["boss_max"])
         top = sorted(ss["damage"].items(), key=lambda kv: kv[1], reverse=True)[:5]
         lines.append(f"\n### {BIOME_EMOJIS.get(ss['biome'], '')} Rampage in the {BIOME_NAMES.get(ss['biome'])}")
-        lines.append(f"**{R['boss']}**\n{bar} {pct} · **{ss['boss_hp']:,}/{ss['boss_max']:,}** HP")
+        lines.append(f"**{R['boss']}**\n{_hp_bar(ss['boss_hp'], ss['boss_max'])}\n**{ss['boss_hp']:,}/{ss['boss_max']:,}** HP")
         if ss["defeated"]:
             lines.append(f"{emoji('trophy')} **Defeated.** The reward needs {R['min_engagements_reward']} fights.")
         elif ss["minions"] > 0:
@@ -5921,7 +5935,7 @@ async def _tribe_perm(interaction, user_id: str, tribe_name: str,
     return True
 
 # `detail` says WHAT it was for (the tool bought, who a gift went to…); the command/button that
-# caused the change is recorded automatically. Both show up in /inspect log.
+# caused the change is recorded automatically. Both show up in /inspect → History.
 # Money that moves between players, comes from gambling or is an admin / refund adjustment is not "earned" —
 # the Top Earner board counts gameplay income only (selling, quests, dailies, crates, kills, achievements...).
 _NOT_EARNED_PREFIXES = ("gift", "market", "admin", "fight", "giveaway", "lottery", "blackjack", "slots", "rps",
@@ -7332,10 +7346,12 @@ def inv_summary_lines(user_id: str, max_items: int = INV_DISPLAY_MAX) -> str:
 # is silently dropped by Discord (leaving a blank slot / broken layout), so we
 # strip those before sending and just keep the text label.
 _usable_emoji_ids: set[str] = set()
+_ICON_IN_CODE_RE = re.compile(r"(?<!`)`((?:<a?:\w+:\d+>|[^\x00-\u203b`]\ufe0f?(?:\u200d[^\x00-\u203b`]\ufe0f?)*){1,2})`(?!`)")
 
 def _clean_node(node):
     """Recursively drop `emoji` dicts that are empty or reference an emoji the
-    bot cannot use. Mutates in place; returns the node for convenience."""
+    bot cannot use, and unwrap icons written in backticks. Mutates in place;
+    returns the node for convenience."""
     if isinstance(node, list):
         for c in node:
             _clean_node(c)
@@ -7349,6 +7365,9 @@ def _clean_node(node):
                 node.pop("emoji", None)
         elif "emoji" in node and not isinstance(e, dict):
             node.pop("emoji", None)
+        for key in ("content", "label"):              # an icon in backticks looks like a code box: show the bare icon
+            if isinstance(node.get(key), str) and "`" in node[key]:
+                node[key] = _ICON_IN_CODE_RE.sub(r"\1", node[key])
         for v in node.values():
             _clean_node(v)
     return node
@@ -7575,6 +7594,7 @@ async def maybe_send_hunt_tip(interaction: discord.Interaction, result: dict) ->
     if not tip:
         await maybe_send_feature_note(interaction, str(interaction.user.id), result)
         return
+    tip = re.sub(r"(?<![\w`/])/([a-z]+)", r"`/\1`", tip)              # shown as a command you can tap
     await send_ephemeral_v2(interaction, f"{emoji('tip')} **Tip:** {tip}", 0x3498DB)
 
 
@@ -7663,53 +7683,61 @@ def _verify_cmd_ref() -> str:
     return f"</verify:{cmd_id}>" if cmd_id and cmd_id != "0" else "`/verify`"
 
 def build_verify_v2(user_id: str) -> list:
-    verify = data[user_id]["verify"]
-    code   = verify["code"]
+    v = data[user_id]["verify"]
+    if not v.get("needed"):                                  # an old card's button, or already done
+        return _verified_components(user_id)
+    locked = v.get("lock_until", 0) > time.time()
+    if locked:
+        body = f"{emoji('cooldown')} Too many wrong codes. Try again <t:{int(v['lock_until'])}:R>."
+    else:
+        body = (f"Press **Enter code** and type this:\n# `{v['code']}`\n"
+                f"-# It keeps autoclickers out. {_verify_cmd_ref()} works too.")
+    btn = ({"type": 2, "style": 2, "label": "Refresh", "custom_id": f"verify:refresh:{user_id}"} if locked else
+           {"type": 2, "style": 3, "label": "Enter code", "custom_id": f"verify:enter:{user_id}"})
+    return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
+        {"type": 10, "content": f"### {emoji('lock')} Verification: are you still there?\n{body}"},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [btn]},
+    ]}]
 
-    return [{
-        "type": 17,
-        "accent_color": 0xE67E22,
-        "spoiler": False,
-        "components": [
-            {
-                "type": 10,
-                "content":
-                    f"## {emoji('lock')} Verification Required\n"
-                    f"Hey, <@{user_id}>! Just checking if all is well!\n\n"
-                    f"Run {_verify_cmd_ref()} "
-                    f"with code to continue playing:\n\n"
-                    f"# Code: `{code}`\n\n"
-                    "-# This helps prevent automation."
-            },
-            {
-                "type": 14,
-                "divider": True,
-                "spacing": 1
-            },
-            {
-                "type": 1,
-                "components": [
-                    {
-                        "type": 2,
-                        "style": 1,
-                        "label": "Refresh",
-                        "custom_id": f"verify:refresh:{user_id}"
-                    }
-                ]
-            }
-        ]
-    }]
+
+def _verified_components(user_id: str, line: str = "Happy hunting!") -> list:
+    return [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [
+        {"type": 10, "content": f"### {emoji('check_mark')} Verified!\n{line}"},
+        {"type": 1, "components": [
+            {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
+            {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"}]},
+    ]}]
+
 
 def verify_needed_components(user_id: str) -> list:
-    code    = data[user_id]["verify"]["code"]
-    content = (
-        f"### {emoji('lock')} Verification Required\n"
-        f"Run {_verify_cmd_ref()} with the code below to continue.\n"
-        f"We're preventing autoclickers.\n"
-        f"Your code: `{code}`"
-    )
-    return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False,
-             "components": [{"type": 10, "content": content}]}]
+    return build_verify_v2(user_id)
+
+
+async def _try_verify(user_id: str, code: str) -> tuple[str, str]:
+    """One try at the code, for /verify and the card's button. Returns (what happened, the line to show):
+    'none' = nothing to verify, 'locked' = waiting out a lockout, 'ok', 'wrong', 'lockout' = that was one wrong try too many."""
+    async with user_transaction(user_id):
+        v = data[user_id]["verify"]
+        now = time.time()
+        if not v["needed"]:
+            return "none", f"{emoji('check_mark')} You don't need to verify right now!"
+        if v.get("lock_until", 0) > now:
+            return "locked", f"{emoji('cooldown')} Too many wrong codes — try again <t:{int(v['lock_until'])}:R>."
+        if code.strip().upper() == v["code"].upper():
+            v["needed"] = False
+            v["time"]   = 250
+            v["code"]   = generate_verify_code()
+            v["fails"], v["lock_until"] = 0, 0
+            return "ok", "Happy hunting!"
+        v["fails"] = v.get("fails", 0) + 1
+        if v["fails"] >= VERIFY_MAX_FAILS:
+            v["lock_until"] = now + VERIFY_LOCK_SECONDS
+            v["fails"] = 0
+            v["code"] = generate_verify_code()               # a fresh code after a lockout
+            return "lockout", (f"### {emoji('cross_mark')} Wrong Code\nToo many tries — locked for {VERIFY_LOCK_SECONDS // 60} minutes. "
+                               f"You'll get a new code afterwards.")
+        return "wrong", f"### {emoji('cross_mark')} Wrong Code\nTry again."
 
 # ─────────────────────────────────────────────
 # Everything
@@ -8069,7 +8097,7 @@ def roll_hunt_materials(user_id: str, catches: list, tool_name: str, biome: str,
                     # crate name, then one bullet per thing it gave (shown by build_hunt_components)
                     lines = [f"{CRATE_TIERS[roll['crate']]['emoji']} {roll['crate']}", f"* {_fmt_reward(reward)}"]
                     if extras.get("gemstone"):
-                        lines.append(f"* {GEMSTONE_ICONS.get(extras['gemstone'], emoji('gem'))}")
+                        lines.append(f"* {GEMSTONE_ICONS.get(extras['gemstone'], emoji('gem'))} {_rarity_label(extras['gemstone'])} Gemstone")
                     auto_opened.append("\n".join(lines))
                 else:
                     ci = data[user_id].setdefault("crate_inv", {})
@@ -8940,9 +8968,11 @@ def build_tracking_components(user_id: str, line: str = "") -> list:
     if FEATURE_TRACK_CLUES and tr.get("doubt"):
         clue += "\n-# " + TRACK_DOUBT_LINES[(sum(map(ord, tr["id"])) + tr["step"]) % len(TRACK_DOUBT_LINES)]
     region = ""
-    if FEATURE_BIOME_RULES and biome_rule(tr.get("biome", "")):
+    first = not tr.get("step")                        # the standing facts once, then only what just happened
+    if first and FEATURE_BIOME_RULES and biome_rule(tr.get("biome", "")):
         r = biome_rule(tr["biome"])
         region = f"-# {BIOME_EMOJIS.get(tr['biome'], '')} **{r['name']}** — {r['blurb']}\n"
+    left_ = max(0, tr["need"] + _track_extra_steps(tr) - tr["step"])
     body = (
         f"### {ico} On the Trail — {scene['title']}\n"
         f"-# Tracking something big through {BIOME_NAMES.get(tr['biome'], tr['biome'])}. "
@@ -8951,12 +8981,12 @@ def build_tracking_components(user_id: str, line: str = "") -> list:
         + (f"-# {line}\n" if line else "")
         + region
         + _track_meter_lines(tr, rule)
-        + (f"-# {_gear_summary(user_id)}\n" if FEATURE_GEAR_ROLES else "")
+        + (f"-# {_gear_summary(user_id)}\n" if first and FEATURE_GEAR_ROLES else "")
         + f"Trail: {_track_bar(tr['progress'], tr['goal'])}  ·  "
           f"Missteps: {'●' * tr['mistakes']}{'○' * max(0, mistake_cap - tr['mistakes'])}\n"
-          f"-# Get the trail to **{_track_min_progress(tr)}+/{tr['goal']}** to find it "
-          f"({max(0, tr['need'] + _track_extra_steps(tr) - tr['step'])} step(s) before it goes cold). "
-          f"The right move depends on what is in front of you — read the ground."
+          f"-# Reach **{_track_min_progress(tr)}** of {tr['goal']} to find it · "
+          f"**{left_}** step{'s' if left_ != 1 else ''} before the trail goes cold"
+          + ("\n-# Read the ground: it tells you which move is right." if first else "")
         + gorgon_hint
     )
 
@@ -9906,7 +9936,8 @@ def _ex_bump(user_id: str, st: dict, kind: str, prop: dict | None) -> tuple:
             return line, True
     if prop["trig"] == "bump" and prop["eff"] == "push_back":          # a bump never moves you, so it is just a shove
         return f"The {prop['name']} waves and shoves you back — no harm done.", False
-    text = f"The {prop['name']} blocks the way."
+    many = prop["name"].endswith("s") and not prop["name"].endswith("ss")
+    text = f"The {prop['name']} block{'' if many else 's'} the way."
     return text + (" " + _EX_BUMP_FLAVOR[prop["id"]] if prop["id"] in _EX_BUMP_FLAVOR else ""), False
 
 
@@ -10105,7 +10136,7 @@ def _ex_pickup(user_id: str, st: dict, x: int, y: int, kind: str) -> str:
         for _ in range(want):
             if _ex_spawn_near(st):
                 n += 1
-        return (f"🦌 **A gathering!** {n} animal{'s' if n != 1 else ''} just moved in close — don't spook them."
+        return (f"🦌 **A gathering!** {n} animal{'s' if n != 1 else ''} just moved in close — don't spook {'them' if n != 1 else 'it'}."
                 if n else "🦌 A gathering of animals was here — but they have already moved on.")
     if kind == "trail":
         n = _ex_reveal(st, EXPLORE_PROPS["discovery__shared__golden_pawprint_trail"]["par"]["radius_tiles"])
@@ -10339,8 +10370,7 @@ def explore_fire(user_id: str) -> dict:
     if res and res.get("region_decor"):
         lines.append(f"🏆 **Region complete!** You earned the {res['region_decor']} decoration for your profile.")
     if res and res.get("level_ups"):
-        lines.append(f"{USER_EMOJIS['level_up']} **Level up!** Now level **{res['level']}**."
-                     + region_unlock_note(user_id, res["level"], res["level_ups"]))
+        lines.append(level_up_line(user_id, res["level"], res["level_ups"]))
     if res:
         lines += material_lines(res.get("shard_drops"), res.get("crate_drops"), res.get("auto_opened"))
         _flee = res.get("animal_encounter")
@@ -11021,11 +11051,26 @@ def _ex_render(snap: dict) -> bytes:
         d.rectangle([W - 6, 0, W, H], fill=amber)
     # 7 — clue arrows: a badge toward each clue, with a rough distance
     hcx, hcy = (hx + .5) * T, (hy + .5) * T
+    R = W / 2
+    busy = [((hx + .1) * T, (hy + .1) * T, (hx + .9) * T, (hy + .9) * T)]
+    busy += [((a["tx"] + .1) * T, (a["ty"] + .1) * T, (a["tx"] + .9) * T, (a["ty"] + .9) * T) for a in snap["animals"]]
+    pills: list = []
+
+    def _hit(x, y, box) -> float:                      # how much of a badge at (x, y) lies on this box
+        return (max(0, min(x + 42, box[2]) - max(x - 42, box[0])) * max(0, min(y + 24, box[3]) - max(y - 24, box[1])))
+
     for c in snap["clues"]:
         ang = _math.atan2(c["dy"], c["dx"])
-        R = W / 2
-        bx = max(44, min(W - 44, hcx + _math.cos(ang) * R))
-        by = max(26, min(H - 26, hcy + _math.sin(ang) * R))
+        # as close to the true direction as it can be without lying on another badge (first) or on an animal
+        best = None
+        for turn in (0, .14, -.14, .28, -.28, .42, -.42, .56, -.56, .7, -.7):
+            x = max(44, min(W - 44, hcx + _math.cos(ang + turn) * R))
+            y = max(26, min(H - 26, hcy + _math.sin(ang + turn) * R))
+            cost = 20 * sum(_hit(x, y, p) for p in pills) + sum(_hit(x, y, b) for b in busy) + 900 * abs(turn)
+            if best is None or cost < best[0]:
+                best = (cost, x, y)
+        bx, by = best[1:]
+        pills.append((bx - 38, by - 20, bx + 38, by + 20))
         d.rounded_rectangle([bx - 38, by - 20, bx + 38, by + 20], radius=18, fill=(16, 16, 22, 215),
                             outline=(255, 214, 0, 255) if c.get("gold") else (255, 255, 255, 235), width=3 if c.get("gold") else 2)
         ux, uy = _math.cos(ang), _math.sin(ang)
@@ -11662,7 +11707,7 @@ def build_share_public_components(sid: str) -> list:
                 "Build a tribe. Run your own.")
         color = 0x1ABC9C
     else:
-        body = f"**{name}** is out hunting in {biome_nm}."
+        body = f"**{name}** is out hunting{f' in {biome_nm}' if biome_nm else ''}."
         color = 0x2ECC71
 
     return [{"type": 17, "accent_color": color, "spoiler": False, "components": [
@@ -11848,21 +11893,20 @@ def build_refer_components(user_id: str, code: str,
                            stats: dict | None = None, note: str = "") -> list:
     st = stats or {"invited": 0, "qualified": 0}
     ladder = "\n".join(
-        f"-# {emoji('check_mark') if st['qualified'] >= n else '▫️'} **{n}** qualified — "
+        f"-# {emoji('check_mark') if st['qualified'] >= n else '▫️'} **{n}** friend{'s' if n != 1 else ''}: "
         + " · ".join(filter(None, [
             (f'title "{m["title"]}"' if m.get("title") else ""),
-            (f'{m["badge"]} badge' if m.get("badge") else ""),
+            (f'{SPECIAL_BADGES.get(m["badge"], {}).get("label", m["badge"].replace("_", " ").title())} badge' if m.get("badge") else ""),
             (f'{m["gems"]} gems' if m.get("gems") else ""),
         ]))
         for n, m in sorted(REFERRAL_MILESTONES.items())
     )
     body = (
-        f"## {emoji('handshake')} Invite a Hunter\n"
-        f"Your referral code:\n# `{code or '—'}`\n\n"
-        "A friend enters it with `/refer code:<code>` in their first few levels. "
-        f"When they reach **Level {REFERRAL_QUALIFY_LEVEL}**, **{REFERRAL_QUALIFY_HUNTS} hunts** "
-        f"and have played **{REFERRAL_QUALIFY_DAYS} different days**, you **both** get gems and a cosmetic.\n\n"
-        f"-# Invited: **{st['invited']}** · Qualified: **{st['qualified']}**\n\n"
+        f"## {emoji('handshake')} Invite a friend\n"
+        f"Your code:\n# `{code or '—'}`\n"
+        f"They type it in `/refer` before level {REFERRAL_CODE_MAX_LEVEL + 1}. You **both** get gems and a title once they reach "
+        f"**level {REFERRAL_QUALIFY_LEVEL}** with **{REFERRAL_QUALIFY_HUNTS} hunts** on **{REFERRAL_QUALIFY_DAYS} different days**.\n\n"
+        f"Invited: **{st['invited']}** · Done: **{st['qualified']}**\n"
         + ladder
     )
     if note:
@@ -11871,12 +11915,23 @@ def build_refer_components(user_id: str, code: str,
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 5, "label": "Invite Idle Hunter", "emoji": emoji_partial("link"),
+            *([{"type": 2, "style": 3, "label": "Enter a friend's code", "custom_id": f"refer:code:{user_id}"}] if st.get("can_enter") else []),
+            {"type": 2, "style": 5, "label": "Add the bot", "emoji": emoji_partial("link"),
              "url": invite_url()},
             {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"),
              "custom_id": f"nav:menu:{user_id}"},
         ]},
     ]}]
+
+async def _refer_panel(user_id: str) -> list:
+    code = await _referral_get_code(user_id)
+    try:
+        st = dict(await backend.referral_stats(user_id))
+        st["can_enter"] = (data[user_id].get("level", 1) <= REFERRAL_CODE_MAX_LEVEL
+                           and not await backend.referral_of(str(user_id)))
+    except Exception:
+        st = {"invited": 0, "qualified": 0}
+    return build_refer_components(user_id, code, st)
 
 # ═══════════════════════════════════════════════════════════════
 # ANIMAL COMBAT — short fights against dangerous ordinary wildlife (V2.1)
@@ -12168,7 +12223,7 @@ def build_animal_fight_components(user_id: str, intro: bool = False,
     # shop/inventory/menu chrome, just the two combatants and the log.
     has_art = bool(_emoji_cdn_url(ico, size=256))
     head = (
-        f"## {emoji('warning')} WILD {name.upper()}\n"
+        f"## {emoji('warning')} {'' if name.startswith('Wild ') else 'WILD '}{name.upper()}\n"
         f"{extra_line}"
         f"### {'ITS HP' if has_art else ico + ' ' + name.upper()}\n{mhp}/{mmax}\n{_hp_bar(mhp, mmax)}"
     )
@@ -12218,11 +12273,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
     ico = animal_emoji(name)
     kind = outcome["kind"]
     if kind == "win":
-        lvl = ""
-        if outcome.get("level_ups") == 1:
-            lvl = f"\n-# {USER_EMOJIS['level_up']} Level up! Now level **{outcome['level']}**{level_cash_note(outcome['level'], 1)}{region_unlock_note(user_id, outcome['level'], 1)}"
-        elif outcome.get("level_ups", 0) > 1:
-            lvl = f"\n-# {USER_EMOJIS['level_up']} Level up ×{outcome['level_ups']}! Now level **{outcome['level']}**{level_cash_note(outcome['level'], outcome['level_ups'])}{region_unlock_note(user_id, outcome['level'], outcome['level_ups'])}"
+        lvl = f"\n-# {level_up_line(user_id, outcome['level'], outcome['level_ups'])}" if outcome.get("level_ups") else ""
         drop_line = ""
         if outcome.get("dropped_items"):
             names = ", ".join(f"{ITEMS.get(n, {}).get('emoji', '')} {n}" for n in outcome["dropped_items"])
@@ -12244,15 +12295,15 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
         rescue = (f"\n-# {emoji('shield')} **Rookie Protection** kicked in — your first knockout is always a soft landing."
                   if outcome.get("rookie_save") else "")
         body = (
-            f"### `💀` Knocked Out\n"
+            f"### 💀 Knocked Out\n"
             f"The **{name}** got the better of you. A ranger finds you and drags you back to camp.\n"
             + "".join(f"-# {ln}\n" for ln in outcome.get("last", [])) +
-            f"-# {emoji('hp') or '❤️'} Recovered to **{outcome['hp']}/{PLAYER_BASE_HP}** HP.{rescue}\n"
+            f"-# {emoji('hp') or '❤️'} Recovered to **{outcome['hp']}/{player_hp(user_id)[1]}** HP.{rescue}\n"
             f"-# Nothing lost — no cash, no items, no XP. Dangerous animals keep their distance for a few minutes while you recover."
         )
         color = 0xE74C3C
     else:  # escape
-        body = (f"### `💨` {name} — you got away.\n"
+        body = (f"### 💨 {name} — you got away.\n"
                 + (f"It catches you with a parting strike — **-{outcome['hurt']} HP**.\n" if outcome.get("hurt") else "")
                 + "-# No catch this time — but you live to hunt again.")
         color = 0xE67E22
@@ -12264,7 +12315,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
         {"type": 1, "components": [
             {"type": 2, "style": 3, "label": "Back to the map" if outcome.get("explore") and explore_enabled(user_id) else "Hunt",
              "custom_id": f"hunt:again:{user_id}"},
-            {"type": 2, "style": 1, "label": "Sell All", "custom_id": f"hunt:sell_all:{user_id}"},
+            {"type": 2, "style": 1, "label": "Sell All", "custom_id": f"hunt:sell_all:{user_id}", "disabled": not data[user_id].get("inv")},
             {"type": 2, "style": 2, "label": "◀ Back",   "custom_id": f"hunt:back:{user_id}"},
         ]},
     ]}]
@@ -12598,7 +12649,7 @@ def build_hunters_path_components(user_id: str) -> list:
             mark = emoji('lock')
         r_line = _reward_bits(step.get("reward") or {})
         lines.append(f"-# {mark} {emoji(step['emoji'])} {step['label']} — *{r_line}*" +
-                     (f"\n-#   {(obj or step)['hint']}" if i == cur else ""))
+                     (f"\n-# {(obj or step)['hint']}" if i == cur else ""))
 
     ch = beginner_challenge_status(user_id)
     if ch in ("", "busy", "hurt"):
@@ -12788,7 +12839,7 @@ def _myth_fight_ensure(user_id: str) -> dict | None:
 
 def _hp_bar(cur: int, mx: int) -> str:
     pct = 100.0 if mx <= 0 else max(0, min(100, max(0, cur) / mx * 100))
-    return _pct_bar(pct)
+    return _pct_bar(max(5, pct) if cur > 0 else 0) or emoji("blank_icon")     # alive: always a sliver; never an empty line
 
 def _myth_fight_win(user_id: str, name: str, c: dict, biome: str, b: dict) -> dict:
     data[user_id]["_boss"] = None
@@ -13090,7 +13141,7 @@ def _progress_bar(current: int, maximum: int, width: int = 16) -> str:
     if maximum <= 0:
         return f"{_pct_bar(100)} 100%"
     pct = min(current / maximum, 1.0) * 100
-    return f"{_pct_bar(pct)} {pct:.1f}%"
+    return f"{_pct_bar(pct)} {pct:.1f}%".lstrip()
 
 def _fmt(n: int) -> str:
     return f"{n:,}"
@@ -13138,7 +13189,7 @@ def ui_section(body: str, accessory: dict = None) -> dict:
 def ui_progress(current: int, target: int, width: int = 10) -> tuple[str, str]:
     """(bar, pct_label) — the custom-emoji bar (never raw unicode blocks,
     they render inconsistently across fonts) plus a percentage with no
-    decimal noise: '<1%', a whole number, or '100%'."""
+    decimal noise: '0%', '<1%', a whole number, or '100%'."""
     if target <= 0:
         return _pill_bar(width, width), "100%"
     pct = min(100.0, current / target * 100)
@@ -13146,7 +13197,7 @@ def ui_progress(current: int, target: int, width: int = 10) -> tuple[str, str]:
     bar = _pill_bar(filled, width)
     if pct >= 100:
         label = "100%"
-    elif pct < 1:
+    elif 0 < pct < 1:
         label = "<1%"
     else:
         label = f"{int(pct)}%"
@@ -13949,7 +14000,7 @@ def build_inventory_components(user_id: str, display_name: str, viewer_id: str =
         header = ui_header(emoji('inventory'), "INVENTORY",
                             f"{total_items:,} animal{'s' if total_items != 1 else ''} · worth {ui_money(sell_value)}")
         if not inv:
-            content = "-# Inventory is empty. Go hunt something."
+            content = "Your bag is empty. Everything you catch lands here."
         else:
             by_rarity: dict[str, list] = {}
             for a, c in Counter(inv).items():
@@ -14004,7 +14055,8 @@ def build_inventory_components(user_id: str, display_name: str, viewer_id: str =
             {"type": 10, "content": header},
             {"type": 1, "components": [
                 {"type": 2, "style": 1, "label": f"Sell All · {ui_money(sell_value)}",
-                 "custom_id": f"hunt:sell_all:{user_id}"},
+                 "custom_id": f"hunt:sell_all:{user_id}", "disabled": not inv} if inv else
+                {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
                 *([_open_crates_btn(user_id)] if crates_owned(user_id) else []),
             ]},
             {"type": 10, "content": content},
@@ -14051,7 +14103,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
 
     ammo_name = result.get("ammo")
     if ammo_name:
-        ammo_line = f"{ammo_emoji(ammo_name)} {ammo_name} ×{result.get('remaining_ammo', 0)}"
+        ammo_line = f"{ammo_emoji(ammo_name)} {ammo_name} ×{result.get('remaining_ammo', 0):,}"
     else:
         ammo_line = "no ammo" if tool_needs_ammo(tool_name) else ""
     hp, mx = player_hp(user_id)
@@ -14083,7 +14135,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
             tag += f"\n{emoji('sparkles')} **Perfect Catch!**"
         catch_parts.append(
             f"{a_em} **{animal}**\n"
-            f"-# {rarity_icon} {rarity.title()} · {ui_money(c['sell_value'])} · +{c['xp_earned']} XP"
+            f"-# {rarity_icon} {rarity.title()} · {ui_money(c['sell_value'])} · +{c['xp_earned']:,} XP"
             f"{tag}"
         )
         if _rarity_shareable(rarity, perfect=bool(c.get("is_rare"))):
@@ -14093,14 +14145,11 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
     _discovered    = sum(1 for a in _biome_animals if a in d.get("record", {}))
     xp_bar, xp_pct = ui_progress(result["xp"], result["xp_needed"])
     progress_block = (
-        f"{ph(emoji('book'))} {result['biome_name']}  {_discovered}/{len(_biome_animals)} species\n"
+        f"{ph(emoji('book'))} {result['biome_name']} · {_discovered}/{len(_biome_animals)} species\n"
         f"XP {xp_bar} {xp_pct}"
     )
     if result.get("level_ups"):
-        ups = result["level_ups"]
-        progress_block += (f"\n-# {USER_EMOJIS['level_up']} "
-                            f"Level up{'×' + str(ups) if ups > 1 else ''}! Now level **{result['level']}**"
-                            f"{level_cash_note(result['level'], ups)}{region_unlock_note(user_id, result['level'], ups)}")
+        progress_block += f"\n-# {level_up_line(user_id, result['level'], result['level_ups'])}"
 
     extra_bits = []
     drop_bits  = []   # shard / crate drops — their own block, apart from the animal catches
@@ -14123,12 +14172,12 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         extra_bits.append("-# " + _ln.replace("\n-# ", " ").replace("\n", " "))
     _ae = result.get("animal_encounter")
     if _ae and _ae.get("kind") == "fled":
-        extra_bits.append(f"-# `💨` A **{_ae['animal']}** caught your scent and bolted before you got close.")
+        extra_bits.append(f"-# 💨 A **{_ae['animal']}** caught your scent and bolted before you got close.")
     if _ae and _ae.get("kind") == "fight":
         return build_animal_fight_components(user_id, intro=True, extra_catches=result["catches"])
     extra_block = ("\n" + "\n".join(extra_bits)) if extra_bits else ""
 
-    footer_bits = [f"{ph(emoji('inventory'))} {inv_count} animal{'s' if inv_count != 1 else ''} · worth {ui_money(sell_val)}",
+    footer_bits = [f"{ph(emoji('inventory'))} {inv_count:,} animal{'s' if inv_count != 1 else ''} · worth {ui_money(sell_val)}",
                    f"Balance {ui_money(d['money'])}"]
     _sess_line = session_hunt_line(user_id)
     if _sess_line:
@@ -14300,31 +14349,27 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
     kind = outcome.get("kind")
 
     if kind == "kill":
-        lvl = ""
-        if outcome.get("level_ups", 0) == 1:
-            lvl = f"\n-# {USER_EMOJIS['level_up']} Level up! Now level **{outcome['level']}**{level_cash_note(outcome['level'], 1)}{region_unlock_note(user_id, outcome['level'], 1)}"
-        elif outcome.get("level_ups", 0) > 1:
-            lvl = f"\n-# {USER_EMOJIS['level_up']} Level up ×{outcome['level_ups']}! Now level **{outcome['level']}**{level_cash_note(outcome['level'], outcome['level_ups'])}{region_unlock_note(user_id, outcome['level'], outcome['level_ups'])}"
+        lvl = f"\n-# {level_up_line(user_id, outcome['level'], outcome['level_ups'])}" if outcome.get("level_ups") else ""
         shard_line = (f"\n-# {SHARD_ICONS['mythic']} Mythic Shard recovered — fuse it in `/craft`."
                       if outcome.get("myth_shard") else "")
         hp_left = outcome.get("php", 0)
         finish  = ("Not a scratch on you." if hp_left >= FIGHT_PLAYER_HP
                    else f"You walk away with **{hp_left} HP** to spare." if hp_left > 25
-                   else "You're bleeding, but you're standing. It isn't.")
+                   else "You're bleeding but still standing. It isn't.")
         if outcome.get("healed"):
             finish += f"\n-# {emoji('hp') or '❤️'} You catch your breath and patch up: **+{outcome['healed']} HP**."
         first_line = ""
         if outcome.get("is_first_kill"):
             title_bit = f" · {emoji('label')} Title unlocked: **\"{outcome['first_title']}\"**" if outcome.get("first_title") else ""
-            first_line = f"\n-# {emoji('party_popper')} **Your first Mythical kill ever.** This one's paying out big{title_bit}."
+            first_line = f"-# {emoji('party_popper')} **Your first Mythical kill ever.** This one's paying out big{title_bit}.\n"
         drop = outcome.get("drop", "")
         eff  = TROPHY_EFFECTS.get(drop, {})
         if outcome.get("is_new_discovery") and eff:
             trophy_block = (
                 f"\n\n### {emoji('trophy')} TROPHY UNLOCKED\n"
                 f"**{drop}**\n"
-                f"-# Use it for {trophy_duration_hours(drop)}h: {eff['desc']}\n"
-                f"-# Use it from the Trophy Cabinet or `/use`, or sell it on `/market`.{shard_line}"
+                f"-# Lasts {trophy_duration_hours(drop)}h when you use it: {eff['desc']}\n"
+                f"-# Use it in the Trophy Cabinet or with `/use`, or sell it on `/market`.{shard_line}"
             )
         elif drop:
             trophy_block = (f"\n-# {emoji('trophy')} +1 **{drop}** (×{outcome.get('trophy_count', 1)} owned) "
@@ -14374,7 +14419,7 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
             {"type": 2, "style": 3, "label": "Hunt",     "custom_id": f"hunt:again:{user_id}"},
-            {"type": 2, "style": 1, "label": "Sell All", "custom_id": f"hunt:sell_all:{user_id}"},
+            {"type": 2, "style": 1, "label": "Sell All", "custom_id": f"hunt:sell_all:{user_id}", "disabled": not data[user_id].get("inv")},
             {"type": 2, "style": 2, "label": "◀ Back",   "custom_id": f"hunt:back:{user_id}"},
         ]},
     ]
@@ -14386,11 +14431,11 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
 
 def build_hunt_sold_components(user_id: str, sold: dict) -> list:
     if sold["count"] == 0:
-        body = "### Inventory Sold\nYour inventory is empty.\n-# Nothing to sell."
+        body = "### Nothing to sell\nYour bag is empty. Go catch something first."
     else:
         body = (
             f"### Inventory Sold\n"
-            f"Sold **{sold['count']}** animals.\n"
+            f"Sold **{sold['count']:,}** animal{'s' if sold['count'] != 1 else ''}.\n"
             f"-# Earned **◈ {sold['total']:,}** · Balance: **◈ {data[user_id]['money']:,}**"
         )
     btn_row = {"type": 1, "components": [
@@ -15327,7 +15372,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                 if active_event_key() == ADMIN_404_KEY else
                 "\n-# `🦆` The ducks have taken the shop. They're letting you browse. For now."
                 if active_event_key() == "duck" else "")
-    shop_header = ui_header(emoji('shop'), "SHOP", f"{ui_money(d['money'])} · {emoji('gem')} {d['gems']}") + _ev_note
+    shop_header = ui_header(emoji('shop'), "SHOP", f"{ui_money(d['money'])} · {emoji('gem')} {d['gems']:,}") + _ev_note
 
     tab_options = [
         {"label": "Boosts",   "emoji": emoji_partial('potion_bottle'), "value": "boosts",   "default": tab == "boosts"},
@@ -15484,7 +15529,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
             boosts_s  = f"+{a['boost_luck']}% Luck · +{ammo_sell_boost(user_id, name)}% Sell · +{a['boost_xp']}% XP"
             content   = (
                 f"### {a['emoji']} {name}\n"
-                f"Owned: **{owned_qty}** · {ps}\n"
+                f"Owned: **{owned_qty:,}** · {ps}\n"
                 f"-# {boosts_s}"
             )
             item_sections.append({
@@ -15521,7 +15566,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
             owned_qty = d.get("healing_inv", {}).get(name, 0)
             _pr = ev_price(healing_item_price(name, level))
             content = (f"### {it['emoji']} {name}\n"
-                      f"Owned: **{owned_qty}** · ◈ {_shop_price_str(_pr)}\n"
+                      f"Owned: **{owned_qty:,}** · ◈ {_shop_price_str(_pr)}\n"
                       f"-# Restores **{it['heal']} HP**. Use it mid-fight or from your inventory.")
             item_sections.append({
                 "type": 9,
@@ -15716,24 +15761,33 @@ TUTORIAL_GUIDE: list[tuple[str, str]] = [
 def build_tutorial_guide_components(user_id: str, idx: int = 0) -> list:
     idx = max(0, min(idx, len(TUTORIAL_GUIDE) - 1))
     title, body = TUTORIAL_GUIDE[idx]
-    content = f"{body}\n\n-# Step {idx + 1}/{len(TUTORIAL_GUIDE)} · {title}"
+    label, icon, cid = _TUTORIAL_GO.get(title, ("Menu", "home", "nav:menu"))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 10, "content": body},
         {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "◀ Prev",
-             "custom_id": f"tutorial_guide:nav:{idx - 1}:{user_id}", "disabled": idx == 0},
-            {"type": 2, "style": 2, "label": "Next ▶",
-             "custom_id": f"tutorial_guide:nav:{idx + 1}:{user_id}",
-             "disabled": idx == len(TUTORIAL_GUIDE) - 1},
+            {"type": 2, "style": 3, "label": label, "emoji": emoji_partial(icon), "custom_id": f"{cid}:{user_id}"},
+            {"type": 2, "style": 2, "label": "Quick Tour", "emoji": emoji_partial("book"), "custom_id": f"onb:tour:0:{user_id}"},
         ]},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [{"type": 3, "custom_id": f"tutorial_guide:pick:{user_id}", "placeholder": "Pick a topic",
+            "min_values": 1, "max_values": 1,
+            "options": [{"label": t, "value": str(i), "default": i == idx} for i, (t, _) in enumerate(TUTORIAL_GUIDE)]}]},
         {"type": 1, "components": [
-            {"type": 2, "style": 1, "label": "Quick Tour", "emoji": emoji_partial("book"),
-             "custom_id": f"onb:tour:0:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Settings",
-             "custom_id": f"settings:nav:main:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": f"tutorial_guide:nav:{idx - 1}:{user_id}", "disabled": idx == 0},
+            {"type": 2, "style": 2, "label": "Next ▶", "custom_id": f"tutorial_guide:nav:{idx + 1}:{user_id}",
+             "disabled": idx == len(TUTORIAL_GUIDE) - 1},
+            {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"},
         ]},
     ]}]
+
+# The green button under each topic: the screen it talks about.
+_TUTORIAL_GO = {
+    "Hunt": ("Hunt", "bow", "hunt:again"),            "Sell": ("Open my bag", "inventory", "nav:inv"),
+    "Biome": ("Open World", "earth", "nav:world"),    "Tools": ("Open Shop", "shop", "nav:shop_tools"),
+    "Ammo": ("Open Shop", "shop", "nav:shop"),        "Equip": ("Open Equip", "equipment", "nav:equip"),
+    "Daily": ("Open Daily", "daily", "nav:daily"),    "Hunting Camp": ("Open Camp", "idle_camp", "nav:idle"),
+    "Tribe": ("Open Tribe", "tribe", "nav:tribe"),    "Prestige": ("Open Prestige", "prestige", "nav:prestige"),
+}
 
 def init_notif(user_id: str):
     n = data[user_id].setdefault("notif", {"daily_dm": False, "leaderboard_dm": False})
@@ -15878,49 +15932,40 @@ async def _cleardm_run(interaction, user_id: str) -> None:
 # RULES
 # ─────────────────────────────────────────────
 
-RULES_LINES_PER_PAGE = 15
+RULES_PER_PAGE = 5
+
+def build_rules_short_components(user_id: str) -> list:
+    """/rules opens here: the ones that matter day to day. Every rule in full is one button away."""
+    body = (f"### {emoji('quests')} The rules, in short\n"
+            "- Play by hand. No bots, scripts or autoclickers.\n"
+            "- One account per person. No sharing.\n"
+            "- Found a bug? Report it, don't use it.\n"
+            "- Be kind. No harassment, spam or scams.\n"
+            "- Never buy or sell anything for real money.\n\n"
+            "-# Breaking the rules can get you banned. The full rules are the ones that count.")
+    return [{"type": 17, "accent_color": 0xE74C3C, "spoiler": False, "components": [
+        {"type": 10, "content": body},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [
+            {"type": 2, "style": 1, "label": f"Read all {len(RULES)} rules", "emoji": emoji_partial("book"),
+             "custom_id": f"rules:all:{user_id}"},
+            {"type": 2, "style": 2, "label": "Report", "emoji": emoji_partial("siren"), "custom_id": f"report:open:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]},
+    ]}]
 
 def build_rules_components(user_id: str, page: int = 0) -> list:
-    # Each rule = 3 lines (number+title, description, spacing)
-    lines_per_rule = 3
-    rules_per_page = max(1, RULES_LINES_PER_PAGE // lines_per_rule)
-    total_pages = max(1, (len(RULES) + rules_per_page - 1) // rules_per_page)
+    total_pages = max(1, (len(RULES) + RULES_PER_PAGE - 1) // RULES_PER_PAGE)
     page = max(0, min(page, total_pages - 1))
-
-    start = page * rules_per_page
-    end   = start + rules_per_page
-    page_rules = RULES[start:end]
-
-    sections = []
-    for num, title, desc in page_rules:
-        sections.append({
-            "type": 9,
-            "components": [{"type": 10, "content": (
-                f"**{num}. {title}**"
-                f"{desc}\n"
-            )}],
-            "accessory": {
-                "type": 2, "style": 2, "label": f"#{num}",
-                "custom_id": f"rules:noop:{num}:{user_id}",  # ← num makes it unique
-                "disabled": True,
-            }
-        })
-
-    nav_row = {"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀ Prev",
-         "custom_id": f"rules:prev:{user_id}", "disabled": page == 0},
-        {"type": 2, "style": 2, "label": f"{page + 1}/{total_pages}",
-         "custom_id": f"rules:noop2:{user_id}", "disabled": True},
-        {"type": 2, "style": 2, "label": "Next ▶",
-         "custom_id": f"rules:next:{user_id}", "disabled": page >= total_pages - 1},
-    ]}
-
+    page_rules = RULES[page * RULES_PER_PAGE:(page + 1) * RULES_PER_PAGE]
     return [{"type": 17, "accent_color": 0xE74C3C, "spoiler": False, "components": [
-        {"type": 10, "content": f"### {emoji('quests')} Idle Hunter Rules\n-# Page {page + 1}/{total_pages} · {len(RULES)} rules total"},
+        {"type": 10, "content": f"### {emoji('quests')} Idle Hunter Rules\n-# Page {page + 1}/{total_pages} · {len(RULES)} rules"},
         {"type": 14, "divider": True, "spacing": 1},
-        *sections,
+        {"type": 10, "content": "\n\n".join(f"**{num}. {title}**\n{desc}" for num, title, desc in page_rules)},
         {"type": 14, "divider": True, "spacing": 1},
-        nav_row,
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": f"rules:prev:{user_id}", "disabled": page == 0},
+            {"type": 2, "style": 2, "label": "Next ▶", "custom_id": f"rules:next:{user_id}", "disabled": page >= total_pages - 1},
+            {"type": 2, "style": 2, "label": "Short version", "custom_id": f"rules:short:{user_id}"}]},
     ]}]
 
 # ─────────────────────────────────────────────
@@ -15981,7 +16026,7 @@ def build_update_admin_components(admin_id: str, page: int = 0, note: str = "") 
         f"## {emoji('announcement')} Update Control\n"
         f"**Add Update** opens a form — type the title and the full message there. "
         f"New updates post to the announcements channel automatically.\n"
-        f"-# {total} update(s) in the log · newest first"
+        f"-# {total} update{'s' if total != 1 else ''} in the log · newest first"
     )
     if note:
         header += f"\n\n{note}"
@@ -16027,6 +16072,7 @@ def build_update_admin_components(admin_id: str, page: int = 0, note: str = "") 
          "custom_id": f"updadm:add:{admin_id}"},
         {"type": 2, "style": 2, "label": "Refresh", "emoji": emoji_partial("refresh"),
          "custom_id": f"updadm:refresh:{admin_id}"},
+        {"type": 2, "style": 2, "label": "◀ Admin", "custom_id": f"admin:home:{admin_id}"},
     ]})
     if total_pages > 1:
         blocks.append({"type": 1, "components": [
@@ -16040,14 +16086,17 @@ def build_update_admin_components(admin_id: str, page: int = 0, note: str = "") 
 
     return [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": blocks}]
 
-def _apply_update_add(admin_id: str, title: str, message: str, key: str = "") -> dict:
-    """Append a new update, persist, and fire the channel broadcast. Returns the entry."""
+def _apply_update_add(admin_id: str, title: str, message: str, key: str = "", oldest: bool = False) -> dict:
+    """Append a new update (or put it at the very start with `oldest`), persist, and fire the channel broadcast.
+    Returns the entry."""
     global UPDATE, LATEST_UPDATE
     entry = {"title": title.strip(), "message": message.strip(),
              "moderator": str(admin_id), "date": int(time.time()), "id": len(UPDATE) + 1}
     if key:
         entry["key"] = key
-    UPDATE.append(entry)
+    UPDATE.insert(0 if oldest else len(UPDATE), entry)
+    for i, up in enumerate(UPDATE, 1):
+        up["id"] = i
     LATEST_UPDATE = UPDATE[-1]
     save_config()
     asyncio.ensure_future(_broadcast_update(entry))
@@ -16919,7 +16968,7 @@ def _craft_item_recipe_sections(user_id: str) -> list:
         lines.append(
             f"{it['emoji']} **{name}**\n"
             f"{mat_icon} **{cost}** {_rarity_label(rec['rarity'])} {mat_word}{'s' if cost != 1 else ''}"
-            f"  ·  you have **{have}**  ·  owned **{owned}/{ITEM_STACK_CAP}**\n"
+            f" (you have {have:,}) · owned **{owned}/{ITEM_STACK_CAP}**\n"
             f"-# {it['description']}"
         )
         if have >= cost and owned < ITEM_STACK_CAP:
@@ -16955,22 +17004,23 @@ def build_crate_open_menu_components(user_id: str) -> list:
 
     if not owned:
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content": f"### {emoji('crate_sample')} Open Crates\n\n-# You don't own any crates yet.\n-# Animals sometimes drop one when you hunt."},
+            {"type": 10, "content": f"### {emoji('crate_sample')} Open Crates\nYou don't own any crates yet.\n-# Animals sometimes drop one when you hunt."},
             {"type": 14, "divider": True, "spacing": 1},
             {"type": 1, "components": [
+                {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
                 {"type": 2, "style": 2, "label": "◀ Craft",
                  "custom_id": f"craft:open:{user_id}"},
             ]},
         ]}]
 
     options = [
-        {"label": f"{n} (×{v})", "value": n, "emoji": emoji_partial(CRATE_TIERS[n]['emoji']),
+        {"label": f"{n} (×{v:,})", "value": n, "emoji": emoji_partial(CRATE_TIERS[n]['emoji']),
          "description": CRATE_TIERS[n]["description"]}
         for n, v in owned.items()
     ]
 
     inv_lines = "\n".join(
-        f"-# {CRATE_TIERS[n]['emoji']} **{n}** ×{v}" for n, v in owned.items()
+        f"-# {CRATE_TIERS[n]['emoji']} **{n}** ×{v:,}" for n, v in owned.items()
     )
 
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
@@ -17003,14 +17053,14 @@ def build_crate_result_components(user_id: str, crate_name: str, reward: dict,
     content = (
         f"### {crate['emoji']} {crate_name} Opened!\n\n"
         f"You received:\n{reward_str}{bonus}\n\n"
-        f"-# {crate_name} remaining: **{remaining}**"
+        f"-# {crate_name}s left: **{remaining:,}**"
     )
 
     btns = [{"type": 2, "style": 2, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
             {"type": 2, "style": 2, "label": "◀ Craft",
               "custom_id": f"craft:open:{user_id}"}]
     if remaining > 0:
-        btns.insert(0, {"type": 2, "style": 3, "label": f"Open Another {crate_name}",
+        btns.insert(0, {"type": 2, "style": 3, "label": "Open Another",
                          "custom_id": f"crate:open_again:{crate_name}:{user_id}"})
 
     return [{"type": 17, "accent_color": crate["color"], "spoiler": False, "components": [
@@ -17037,9 +17087,9 @@ def _craft_materials_lines(user_id: str, *, ready_hint: bool = False) -> str:
         sc, cc = shard_count(user_id, r), crystal_count(user_id, r)
         if not (sc or cc):
             continue
-        tick = f"  {emoji('check_mark')}" if ready_hint and sc >= CRYSTAL_SHARD_COST else ""
-        lines.append(f"{SHARD_ICONS[r]} **{_rarity_label(r)}** — {sc} shard{'s' if sc != 1 else ''}"
-                     f" · {CRYSTAL_ICONS[r]} {cc} crystal{'s' if cc != 1 else ''}{tick}")
+        tick = f" {emoji('check_mark')}" if ready_hint and sc >= CRYSTAL_SHARD_COST else ""
+        lines.append(f"{SHARD_ICONS[r]} **{_rarity_label(r)}** · {sc:,} shard{'s' if sc != 1 else ''}"
+                     f" · {CRYSTAL_ICONS[r]} {cc:,} crystal{'s' if cc != 1 else ''}{tick}")
     return "\n".join(lines)
 
 def build_craft_components(user_id: str, notice: str = "", tab: str = None) -> list:
@@ -17055,10 +17105,10 @@ def build_craft_components(user_id: str, notice: str = "", tab: str = None) -> l
 
     total_shards   = sum(shard_count(user_id, r) for r in RARITY_KEYS)
     total_crystals = sum(crystal_count(user_id, r) for r in RARITY_KEYS)
-    summary = (f"{emoji('crystal_rare')} **{total_shards}** shards · "
-               f"{emoji('crystal_rare')} **{total_crystals}** crystals · "
+    summary = (f"**{total_shards:,}** shard{'s' if total_shards != 1 else ''} · "
+               f"**{total_crystals:,}** crystal{'s' if total_crystals != 1 else ''} · "
                f"⏳ forge **{len(q)}/{slots}**")
-    head = f"### {emoji('crystal_rare')} Craft\n-# Shards → crystals → crates.   {summary}"
+    head = f"### {emoji('crystal_rare')} Craft\n-# Shards → crystals → crates · {summary}"
     if notice:
         head += f"\n\n{notice}"
 
@@ -17096,7 +17146,7 @@ def build_craft_components(user_id: str, notice: str = "", tab: str = None) -> l
             opts = [{
                 "label": f"{_rarity_label(r)} Crystal",
                 "value": r,
-                "description": f"Uses {CRYSTAL_SHARD_COST} of your {shard_count(user_id, r)} {_rarity_label(r)} shards",
+                "description": f"Uses {CRYSTAL_SHARD_COST} of your {shard_count(user_id, r):,} {_rarity_label(r)} shards",
                 "emoji": emoji_partial(CRYSTAL_ICONS[r]) or None,
             } for r in craftable]
             for o in opts:
@@ -17975,7 +18025,7 @@ def build_help_components(user_id: str, page: int = 0) -> list:
         f"### {emoji('book')} Commands\n"
         f"-# Page {page + 1}/{total_pages} · {len(rows)} commands total\n\n"
         + "\n".join(page_rows)
-        + "\n\n-# Use /verify if blocked from commands."
+        + "\n\n-# Commands blocked? Use `/verify`."
     )
     nav_row = {"type": 1, "components": [
         {"type": 2, "style": 2, "label": "◀ Prev",
@@ -19449,7 +19499,7 @@ async def check_achievements_and_badges(interaction: discord.Interaction, user_i
             reward_strs = []
             for rtype, amount in rewards:
                 # Route through the ledgered helpers so achievement payouts show
-                # up in /bot economy (they used to bypass it entirely).
+                # up in /inspect → Economy (they used to bypass it entirely).
                 if rtype == "money":
                     add_money(user_id, amount, "achievement")
                 elif rtype == "gems":
@@ -19514,6 +19564,12 @@ async def check_achievements_and_badges(interaction: discord.Interaction, user_i
                     f"**{label}** `[{abbr}🏆]`", 0xE8E8E8))
 
 
+    # Several at once (a big sale, an old account): one message with a line each, not a wall of them
+    if len(notifs) > 1:
+        rows = [f"{t.split(' ', 1)[0]} " + b.replace("\n-# ", " · ").replace("\nReward: ", ": ") for t, b, _ in notifs]
+        extra = len(rows) - 12
+        notifs = [(f"{emoji('party_popper')} {len(rows)} new unlocks!",
+                   "\n".join(rows[:12]) + (f"\n-# +{extra} more, all paid out. See `/progression`." if extra > 0 else ""), 0xF1C40F)]
     # Send notifications
     for title, body, color in notifs:
         try:
@@ -19548,12 +19604,7 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
     elif panel in ("guide", "fieldguide"):
         await smart_update_v2(interaction, build_collection_components(user_id))
     elif panel in ("refer", "referral"):
-        _code = await _referral_get_code(user_id)
-        try:
-            _st = await backend.referral_stats(user_id)
-        except Exception:
-            _st = {"invited": 0, "qualified": 0}
-        await smart_update_v2(interaction, build_refer_components(user_id, _code, _st))
+        await smart_update_v2(interaction, await _refer_panel(user_id))
     elif panel in ("expedition", "exped"):
         await smart_update_v2(interaction, build_expedition_components(user_id))
     elif panel == "color":
@@ -19993,7 +20044,7 @@ def _apply_reward_simple(user_id: str, reward: dict, source: str = "reward", lev
     shape open_crate() and roll_scratch_pad_prize() both produce) to a user.
     Shared so crate opening and the Scratch Pad don't duplicate this branch
     list. ``source`` is the economy-ledger label (kept distinct per caller so
-    /bot economy's per-source breakdown doesn't blur crates into scratch
+    /inspect → Economy's per-source breakdown doesn't blur crates into scratch
     pads or vice versa)."""
     if reward["type"] == "money":
         add_money(user_id, reward["amount"], source)
@@ -20117,10 +20168,10 @@ async def _open_crates_bulk_and_show(interaction, user_id: str, crate_name: str,
     remaining = data[user_id].get("crate_inv", {}).get(crate_name, 0)
     note = f"\n-# You asked for {qty} but only had {len(opened)}." if len(opened) < qty else ""
     content = (f"### {crate['emoji']} Opened {len(opened)}× {crate_name}!\n\n" + "\n".join(shown) + stone + note +
-               f"\n\n-# {crate_name} remaining: **{remaining}**")
+               f"\n\n-# {crate_name}s left: **{remaining:,}**")
     btns = [{"type": 2, "style": 2, "label": "◀ Craft", "custom_id": f"craft:open:{user_id}"}]
     if remaining > 0:
-        btns.insert(0, {"type": 2, "style": 3, "label": f"Open Another {crate_name}", "custom_id": f"crate:open_again:{crate_name}:{user_id}"})
+        btns.insert(0, {"type": 2, "style": 3, "label": "Open Another", "custom_id": f"crate:open_again:{crate_name}:{user_id}"})
     await smart_update_v2(interaction, [{"type": 17, "accent_color": crate["color"], "spoiler": False, "components": [
         {"type": 10, "content": content[:3800]}, {"type": 14, "divider": True, "spacing": 1}, {"type": 1, "components": btns}]}])
     await _hunters_path_notify(interaction, user_id, hp_result)
@@ -20466,6 +20517,8 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
         return True
     if a == "ban" and b == "appeal":
         return True
+    if (a, b) in (("verify", "enter"), ("report", "bug"), ("report", "player"), ("refer", "code"), ("insp", "form"), ("gwa", "form")):
+        return True
     if a == "lottery" and b == "buy":
         return True
     if a == "tribe_create":
@@ -20624,7 +20677,7 @@ _CROSS_USER_PANELS = {
     "tfind":          lambda uid, it: build_tribe_find_components(uid),
     "mail":           lambda uid, it: build_mail_components(uid),
     "lb":             lambda uid, it: build_leaderboard_v2_components(uid, it.guild),
-    "rules":          lambda uid, it: build_rules_components(uid, 0),
+    "rules":          lambda uid, it: build_rules_short_components(uid),
     "help":           lambda uid, it: build_help_start_components(uid),
     "update":         lambda uid, it: build_update_components(uid),
     "tutorial_guide": lambda uid, it: build_tutorial_guide_components(uid, 0),
@@ -20695,10 +20748,13 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
     # ── /inspect panels (admins) ──────────────
     if parts[0] == "insp":
-        await _insp_component(interaction, parts)
+        await _insp_component(interaction, parts, values)
         return
 
     # ── GIVEAWAY / DROP / GUESS / RACE ────────
+    if parts[0] == "gwa":
+        await _gw_admin_component(interaction, parts, values)
+        return
     if parts[0] == "gw":
         await _gw_component(interaction, parts)
         return
@@ -20893,7 +20949,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 admin_audit(admin_id, "v2_conditions", ",".join(ch))
                 await smart_update_v2(interaction, build_admin_panel(
                     admin_id, "info",
-                    f"`🌦️` World topped up — {len(_world_conditions)} region(s) enhanced."))
+                    f"`🌦️` World topped up — {len(_world_conditions)} region{'s' if len(_world_conditions) != 1 else ''} enhanced."))
                 return
             await smart_update_v2(interaction, build_admin_panel(admin_id, "maint", f"{emoji('cross_mark')} Unknown action."))
             return
@@ -20919,6 +20975,11 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             _rules_page[owner_id] = max(0, _rules_page.get(owner_id, 0) - 1)
         elif parts[1] == "next":
             _rules_page[owner_id] = _rules_page.get(owner_id, 0) + 1
+        elif parts[1] == "all":
+            _rules_page[owner_id] = 0
+        elif parts[1] == "short":
+            await smart_update_v2(interaction, build_rules_short_components(owner_id))
+            return
         elif parts[1] == "noop" or parts[1] == "noop2":
             return
 
@@ -21458,6 +21519,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             idx = int(parts[2])
             await smart_update_v2(interaction, build_tutorial_guide_components(owner_id, idx))
             return
+        if parts[1] == "pick" and values:
+            await smart_update_v2(interaction, build_tutorial_guide_components(owner_id, int(values[0])))
+            return
 
     # ── ONBOARDING (guided first hunt) ───
     if parts[0] == "onb":
@@ -21500,9 +21564,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 await smart_update_v2(interaction, build_hunt_components(owner_id, result, onboarding=True))
                 return
             if result.get("verify"):
-                await send_ephemeral_v2(interaction,
-                    f"{emoji('lock')} **Verification Required**\nRun {_verify_cmd_ref()} with code `{data[owner_id]['verify']['code']}`",
-                    0xE67E22)
+                await send_v2_followup(interaction, verify_needed_components(owner_id), ephemeral=True)
                 return
             if result.get("remaining") or result.get("cooldown_ts"):
                 await send_ephemeral_v2(interaction,
@@ -21690,9 +21752,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                                      biome=result.get("biome", ""), result=result)
                 await _guild_goal_contribute(interaction, actor, len(result.get("catches", [])))
             if result.get("verify"):
-                await send_ephemeral_v2(interaction,
-                    f"{emoji('lock')} **Verification Required**\nRun {_verify_cmd_ref()} with code `{data[actor]['verify']['code']}`",
-                    0xE67E22)
+                await send_v2_followup(interaction, verify_needed_components(actor), ephemeral=True)
                 return
             if result.get("tool_locked"):
                 await send_ephemeral_v2(interaction,
@@ -21926,9 +21986,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                                          biome=result.get("biome", ""), result=result)
                     await _guild_goal_contribute(interaction, owner_id, len(result.get("catches", [])))
                 if result.get("verify"):
-                    await send_ephemeral_v2(interaction,
-                        f"{emoji('lock')} **Verification Required**\nRun {_verify_cmd_ref()} with code `{data[owner_id]['verify']['code']}`",
-                        0xE67E22)
+                    await send_v2_followup(interaction, verify_needed_components(owner_id), ephemeral=True)
                     return
                 if result.get("tool_locked"):
                     await send_ephemeral_v2(interaction,
@@ -24020,13 +24078,40 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         await _navigate(interaction, self_id, panel, interaction.user.display_name)
         return
 
-    # ── VERIFY REFRESH ────────────────────────────
+    # ── REPORT / REFER: the forms ─────────────────
+    if parts[0] in ("report", "refer") and len(parts) == 3:
+        owner_id = parts[-1]
+        if str(interaction.user.id) != owner_id:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+            return
+        if parts[0] == "refer":
+            await interaction.response.send_modal(ReferCodeModal(owner_id))
+            return
+        admin = is_admin(interaction)
+        if parts[1] == "open":
+            await send_v2_followup(interaction, build_report_components(owner_id, admin), ephemeral=True)
+            return
+        no, target = _report_blocked(owner_id, admin), None
+        if parts[1] == "player" and values:
+            who = ((raw.get("resolved") or {}).get("users") or {}).get(values[0]) or {}
+            target = (values[0], who.get("global_name") or who.get("username") or data.get(values[0], {}).get("username") or values[0])
+            if values[0] == owner_id:
+                no = f"{emoji('cross_mark')} You can't report yourself."
+        if no:
+            await send_ephemeral_v2(interaction, no, 0xE74C3C)
+            return
+        await interaction.response.send_modal(ReportModal(owner_id, target, admin))
+        return
+
+    # ── VERIFY CARD ───────────────────────────────
     if parts[0] == "verify":
         owner_id = parts[-1]
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
-        if parts[1] == "refresh":
+        if parts[1] == "enter" and data[owner_id]["verify"].get("needed") and data[owner_id]["verify"].get("lock_until", 0) <= time.time():
+            await interaction.response.send_modal(VerifyModal(owner_id))
+        else:                                                # refresh, or a card that is no longer up to date
             await smart_update_v2(interaction, build_verify_v2(owner_id))
         return
 
@@ -24292,7 +24377,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                         "components": [{"type": 10, "content":
                             f"### {emoji('check_mark')} Your report has been resolved!\n"
                             f"The team has marked your report as resolved. Thank you for helping improve the game!\n"
-                            f"-# {seen_count} other player(s) confirmed this issue."
+                            f"-# {seen_count} other player{'s' if seen_count != 1 else ''} confirmed this issue."
                         }]}],
                     "allowed_mentions": {"parse": []},
                 })
@@ -24870,57 +24955,233 @@ _VERDICT_LABELS = {"agree": f"{emoji('check_mark')} Agreed", "neutral": "`➖` N
 _VERDICT_COLORS = {"agree": 0x2ECC71,   "neutral": 0x95A5A6,    "disagree": 0xE74C3C}
 
 def _suggestion_msg_components(entry: dict, submitter_id: str, msg_id: str) -> list:
-    """Build the suggestion channel message. Once `entry['answered']` is set the
-    body is struck through and the vote buttons are disabled (but keep their
+    """The suggestion in the staff channel, with its vote buttons. Once `entry['answered']` is set the
+    body is struck through and the buttons are disabled (but keep their
     counts) so nobody — admins included — can vote again."""
     votes    = entry.get("votes", {}) or {}
-    a        = len(votes.get("agree", ())    or ())
-    n        = len(votes.get("neutral", ())  or ())
-    d        = len(votes.get("disagree", ()) or ())
+    a, n, d  = (len(votes.get(k, ()) or ()) for k in ("agree", "neutral", "disagree"))
     answered = bool(entry.get("answered"))
     title    = entry.get("title", "") or "Suggestion"
     text     = entry.get("text", "") or ""
     who      = entry.get("username") or entry.get("display_name") or "Unknown"
-    num      = entry.get("number", "?")
     poster   = entry.get("user_id", submitter_id)
+    by       = f"-# From <@{poster}> ({who}, `{poster}`)" + (f" · {entry['about']}" if entry.get("about") else "")
 
     if answered:
         struck  = "\n".join(f"~~{ln}~~" if ln.strip() else ln for ln in text.split("\n"))
         verdict = _VERDICT_LABELS.get(entry.get("verdict", ""), "Answered")
-        header  = (
-            f"## ~~Suggestion #{num}: {title}~~\n"
-            f"-# Submitted by: <@{poster}> ({who})\n"
-            f"{struck}\n\n"
-            f"-------------------------------------------\n"
-            f"{emoji('lock')} **Answered** — {verdict} · a reply was sent to the suggester\n"
-            f"-# Final tally — {emoji('check_mark')} {a} · `➖` {n} · {emoji('cross_mark')} {d}"
-        )
+        header  = f"### ~~{title}~~\n{by}\n{struck}\n\n{emoji('lock')} **Answered:** {verdict} · the player got your reply"
         accent = _VERDICT_COLORS.get(entry.get("verdict", ""), 0x95A5A6)
     else:
-        header = (
-            f"## Suggestion #{num}: {title}\n"
-            f"-# Submitted by: <@{poster}> ({who})\n"
-            f"{text}\n\n"
-            f"{emoji('check_mark')} {a} | `➖` {n} | {emoji('cross_mark')} {d}"
-        )
+        header = f"### {emoji('tip')} {title}\n{by}\n{text}"
         accent = 0x3498DB
 
-    def _btn(style: int, label: str, act: str) -> dict:
-        b = {"type": 2, "style": style, "label": label,
+    def _btn(style: int, icon: dict, label: str, act: str) -> dict:
+        b = {"type": 2, "style": style, "label": label, "emoji": icon,
              "custom_id": f"suggestion:{act}:{submitter_id}:{msg_id}"}
         if answered:
             b["disabled"] = True
         return b
 
     return [{"type": 17, "accent_color": accent, "spoiler": False, "components": [
-        {"type": 10, "content": header},
+        {"type": 10, "content": header[:3900]},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            _btn(3, f"{emoji('check_mark')} Agree · {a}",    "agree"),
-            _btn(2, f"`➖` Neutral · {n}",  "neutral"),
-            _btn(4, f"{emoji('cross_mark')} Disagree · {d}", "disagree"),
+            _btn(3, emoji_partial("check_mark"), f"Agree ({a})",    "agree"),
+            _btn(2, {"name": "➖"},              f"Neutral ({n})",  "neutral"),
+            _btn(4, emoji_partial("cross_mark"), f"Disagree ({d})", "disagree"),
         ]},
     ]}]
+
+SUGGEST_MIN_LEVEL, SUGGEST_COOLDOWN, REPORT_COOLDOWN, FEEDBACK_MIN_CHARS = 5, 3600, 1800, 20
+
+
+def _wait_text(seconds: float) -> str:
+    return f"{int(seconds) // 60}m {int(seconds) % 60}s"
+
+
+def _suggest_blocked(user_id: str, admin: bool) -> str:
+    """Why this player can't send a suggestion right now ('' = they can)."""
+    if data[user_id]["level"] < SUGGEST_MIN_LEVEL:
+        return f"{emoji('cross_mark')} You must be at least **Level {SUGGEST_MIN_LEVEL}** to send suggestions."
+    left = SUGGEST_COOLDOWN - (time.time() - data[user_id].get("last_suggest", 0))
+    return "" if admin or left <= 0 else f"{emoji('cross_mark')} You can suggest again in **{_wait_text(left)}**."
+
+
+def _report_blocked(user_id: str, admin: bool) -> str:
+    left = REPORT_COOLDOWN - (time.time() - data[user_id].get("last_report", 0))
+    return "" if admin or left <= 0 else f"{emoji('cross_mark')} You can submit another report in **{_wait_text(left)}**."
+
+
+def build_report_components(user_id: str, admin: bool = False) -> list:
+    """/report: a bug (one button) or a player (pick them)."""
+    no = _report_blocked(user_id, admin)
+    head = f"### {emoji('siren')} Report\n"
+    if no:
+        return [{"type": 17, "accent_color": 0xE74C3C, "spoiler": False, "components": [
+            {"type": 10, "content": head + no},
+            {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]}]}]
+    return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
+        {"type": 10, "content": head + "Something broken, or someone breaking the rules? A short form opens.\n"
+                                       "-# It goes to the team. False reports can get you banned."},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [{"type": 2, "style": 3, "label": "Report a bug", "emoji": {"name": "🐛"},
+                                    "custom_id": f"report:bug:{user_id}"}]},
+        {"type": 1, "components": [{"type": 5, "custom_id": f"report:player:{user_id}", "min_values": 1, "max_values": 1,
+                                    "placeholder": "Report a player: pick them here"}]},
+    ]}]
+
+
+async def _post_suggestion(user_id: str, display_name: str, title: str, text: str) -> None:
+    """Post one suggestion to the staff channel (raises if Discord refuses it)."""
+    import uuid as _uuid
+    msg_id = _uuid.uuid4().hex[:12]
+    d = data[user_id]
+    entry = {
+        "user_id": user_id, "display_name": display_name, "title": title, "text": text,
+        "about": f"Level {d['level']:,} · Prestige {d.get('prestige', 0)} · Caught {d.get('total_caught', 0):,}",
+        "votes": {"agree": set(), "neutral": set(), "disagree": set()},
+    }
+    sent = await bot.http.request(
+        Route("POST", "/channels/{channel_id}/messages", channel_id=SUGGESTION_CHANNEL_ID),
+        json={"flags": V2_FLAGS, "components": _clean_components(_suggestion_msg_components(entry, user_id, msg_id)),
+              "allowed_mentions": {"parse": []}})
+    entry["channel_msg_id"] = sent.get("id")
+    _suggestion_store[msg_id] = entry
+
+
+async def _post_report(user_id: str, user_name: str, title: str, text: str, target: tuple[str, str] | None) -> None:
+    """Post one report to the staff channel (raises if Discord refuses it). `target` = (id, name) of a reported player."""
+    import uuid as _uuid
+    msg_id = _uuid.uuid4().hex[:12]
+    d = data[user_id]
+    if target:
+        content = (f"### {emoji('siren')} Player report: {title}\n"
+                   f"-# Submitted by: <@{user_id}> ({user_name})\n"
+                   f"**Reported player:** {target[1]} (`{target[0]}`)\n\n{text}")
+        color = 0xE74C3C
+    else:
+        content = (f"### 🐛 Bug report: {title}\n"
+                   f"-# Submitted by: <@{user_id}> ({user_name})\n"
+                   f"**Level:** {d['level']:,} · **Prestige:** {d.get('prestige', 0)}\n\n{text}")
+        color = 0xE67E22
+    sent = await bot.http.request(
+        Route("POST", "/channels/{channel_id}/messages", channel_id=REPORTS_CHANNEL_ID),
+        json={"flags": V2_FLAGS,
+              "components": _clean_components([{"type": 17, "accent_color": color, "spoiler": False, "components": [
+                  {"type": 10, "content": content},
+                  {"type": 14, "divider": True, "spacing": 1},
+                  {"type": 1, "components": [
+                      {"type": 2, "style": 1, "label": "I've also seen this (0)", "emoji": emoji_partial("eyes"),
+                       "custom_id": f"report_btn:also_seen:{user_id}:{msg_id}"},
+                      {"type": 2, "style": 3, "label": "Resolved", "emoji": emoji_partial('check_mark'),
+                       "custom_id": f"report_btn:resolved:{user_id}:{msg_id}"},
+                  ]}]}]),
+              "allowed_mentions": {"parse": []}})
+    _report_store[msg_id] = {"user_id": user_id, "text": text, "content": content, "color": color,
+                             "channel_msg_id": sent.get("id"), "seen": set()}
+
+
+async def _send_feedback(interaction: discord.Interaction, user_id: str, key: str, blocked, title: str, text: str, post, thanks: str) -> None:
+    """The shared end of the /suggest and /report forms: check again, take the cooldown, post, thank. The cooldown is
+    given back when the post didn't go out."""
+    if not await _modal_gate(interaction, user_id):
+        return
+    admin = is_admin(interaction)
+    no = ""
+    if not admin and len(text) < FEEDBACK_MIN_CHARS:
+        no = f"{emoji('cross_mark')} Please write at least **{FEEDBACK_MIN_CHARS} characters**."
+    elif not admin and len(title) < 3:
+        no = f"{emoji('cross_mark')} The title needs at least **3 characters**."
+    else:
+        async with user_transaction(user_id):
+            no = blocked(user_id, admin)
+            if not no:
+                before, data[user_id][key] = data[user_id].get(key, 0), time.time()
+    if no:
+        await send_ephemeral_v2(interaction, no, 0xE74C3C)
+        return
+    try:
+        await post()
+    except Exception as e:
+        print(f"{key} channel send error:", e)
+        async with user_transaction(user_id):
+            data[user_id][key] = before
+        await send_ephemeral_v2(interaction, f"{emoji('warning')} That didn't go through. Please try again in a minute.", 0xE67E22)
+        return
+    await send_ephemeral_v2(interaction, thanks, 0x2ECC71)
+
+
+class SuggestModal(_V2Modal, title="Send us an idea"):
+    title_in = discord.ui.TextInput(label="Short title", max_length=80, min_length=3)
+    text_in = discord.ui.TextInput(label="Your idea", style=discord.TextStyle.paragraph, max_length=1500, min_length=FEEDBACK_MIN_CHARS,
+                                   placeholder="What should change, and why? In English, please.")
+
+    def __init__(self, user_id: str, admin: bool = False):
+        super().__init__()
+        self.user_id = str(user_id)
+        if admin:
+            self.title_in.min_length = self.text_in.min_length = None
+
+    async def on_submit(self, interaction: discord.Interaction):
+        t, x = self.title_in.value.strip(), self.text_in.value.strip()
+        await _send_feedback(interaction, self.user_id, "last_suggest", _suggest_blocked, t, x,
+                             functools.partial(_post_suggestion, self.user_id, interaction.user.display_name, t, x),
+                             f"### {emoji('tip')} Suggestion sent!\nThe team will read it. You get a DM when they answer.")
+
+
+class ReportModal(_V2Modal, title="Report"):
+    title_in = discord.ui.TextInput(label="Short title", max_length=80, min_length=3)
+    text_in = discord.ui.TextInput(label="What happened?", style=discord.TextStyle.paragraph, max_length=1500, min_length=FEEDBACK_MIN_CHARS)
+
+    def __init__(self, user_id: str, target: tuple[str, str] | None = None, admin: bool = False):
+        super().__init__(title=(f"Report {target[1]}" if target else "Report a bug")[:45])
+        self.user_id, self.target = str(user_id), target
+        self.text_in.placeholder = ("What did they do, where and when? In English, please." if target else
+                                    "What did you press, and what went wrong? In English, please.")
+        if admin:
+            self.title_in.min_length = self.text_in.min_length = None
+
+    async def on_submit(self, interaction: discord.Interaction):
+        t, x = self.title_in.value.strip(), self.text_in.value.strip()
+        await _send_feedback(interaction, self.user_id, "last_report", _report_blocked, t, x,
+                             functools.partial(_post_report, self.user_id, interaction.user.name, t, x, self.target),
+                             f"### {emoji('check_mark')} Report sent\nThank you! The team will look at it.")
+
+
+class VerifyModal(_V2Modal, title="Type the code"):
+    def __init__(self, user_id: str):
+        super().__init__()
+        self.user_id = str(user_id)
+        self.code_in = discord.ui.TextInput(label=f"Your code: {data[self.user_id]['verify']['code']}", max_length=10)
+        self.add_item(self.code_in)
+
+    async def on_submit(self, interaction: discord.Interaction):          # no _modal_gate: being verify-locked is why we are here
+        got, line = await _try_verify(self.user_id, self.code_in.value)
+        if got in ("ok", "none"):
+            await smart_update_v2(interaction, _verified_components(self.user_id))
+        else:
+            await send_ephemeral_v2(interaction, line, 0xE67E22 if got == "locked" else 0xE74C3C)
+
+
+class ReferCodeModal(_V2Modal, title="Enter a friend's code"):
+    code_in = discord.ui.TextInput(label="Their code", placeholder="HUNT-AB12C", max_length=20)
+
+    def __init__(self, user_id: str):
+        super().__init__()
+        self.user_id = str(user_id)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.user_id):
+            return
+        await _refer_enter(interaction, self.user_id, self.code_in.value)
+
+
+async def _refer_enter(interaction: discord.Interaction, user_id: str, code: str) -> None:
+    ok, msg = await _referral_bind(user_id, code)
+    await send_ephemeral_v2(interaction, (f"### {emoji('check_mark')} Referral set\n" if ok else f"### {emoji('cross_mark')} ") + msg,
+                            0x2ECC71 if ok else 0xE74C3C)
+
 
 class SuggestionReplyModal(_V2Modal, title="Reply to Suggester"):
     reply_input = discord.ui.TextInput(
@@ -24971,7 +25232,7 @@ class SuggestionReplyModal(_V2Modal, title="Reply to Suggester"):
                         f"{title_line}"
                         f"{reply_text}\n\n"
                         f"-# From the dev team.\n"
-                        f"-# Tally — {emoji('check_mark')} {agree_n} · `➖` {neutral_n} · {emoji('cross_mark')} {disagree_n}"
+                        f"-# Tally — {emoji('check_mark')} {agree_n} · ➖ {neutral_n} · {emoji('cross_mark')} {disagree_n}"
                     }]}],
                 "allowed_mentions": {"parse": []},
             })
@@ -25109,7 +25370,7 @@ def build_command_card(path: str, node, color: int) -> list:
     return [{"type": 17, "accent_color": color, "spoiler": False, "components": [{"type": 10, "content": body[:3900]}]}]
 
 
-@bot.tree.command(name="showcmd", description="(Bot admin) Show a command in help form, for everyone in this chat")
+@bot.tree.command(name="showcmd", description="Staff: show one command's help card to this chat")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.describe(command="Command to show, e.g. hunt or tribe create")
@@ -27553,46 +27814,24 @@ async def gift_cmd(interaction: discord.Interaction, user: discord.User, amount:
     await send_v2_followup(interaction, build_gift_confirm_components(sender_id, to, what, parse_amount(amount), message)
                            if amount.strip() else build_gift_new_components(sender_id, to))
 
-@bot.tree.command(name="verify", description="Verify you're not an autoclicker!")
+@bot.tree.command(name="verify", description="Type the code that shows you're not a bot")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(code="Your 4-character verification code")
-async def verify_cmd(interaction: discord.Interaction, code: str):
+@app_commands.describe(code="The 4-character code (leave empty to see it)")
+async def verify_cmd(interaction: discord.Interaction, code: str = None):
     await interaction.response.defer(ephemeral=True)
     user_id = str(interaction.user.id)
     init_user(user_id)
-    v = data[user_id]["verify"]
-    if not v["needed"]:
-        await send_ephemeral_v2(interaction, f"{emoji('check_mark')} You don't need to verify right now!", 0x2ECC71)
+    if code is None and data[user_id]["verify"]["needed"]:
+        await send_v2_followup(interaction, build_verify_v2(user_id), ephemeral=True)
         return
-    now = time.time()
-    if v.get("lock_until", 0) > now:
-        await send_ephemeral_v2(interaction,
-            f"{emoji('cooldown')} Too many wrong codes — try again <t:{int(v['lock_until'])}:R>.", 0xE67E22)
-        return
-    if code.strip().upper() == v["code"].upper():
-        async with user_transaction(user_id):
-            v["needed"] = False
-            v["time"]   = 250
-            v["code"]   = generate_verify_code()
-            v["fails"], v["lock_until"] = 0, 0
-        await send_ephemeral_v2(interaction, f"### {emoji('check_mark')} Verified!\nHappy hunting!", 0x2ECC71)
+    got, line = await _try_verify(user_id, code or "")
+    if got == "ok":
+        await send_v2_followup(interaction, _verified_components(user_id, line), ephemeral=True)
     else:
-        async with user_transaction(user_id):
-            v["fails"] = v.get("fails", 0) + 1
-            locked = v["fails"] >= VERIFY_MAX_FAILS
-            if locked:
-                v["lock_until"] = now + VERIFY_LOCK_SECONDS
-                v["fails"] = 0
-                v["code"] = generate_verify_code()          # a fresh code after a lockout
-        if locked:
-            await send_ephemeral_v2(interaction,
-                f"### {emoji('cross_mark')} Wrong Code\nToo many tries — locked for {VERIFY_LOCK_SECONDS // 60} minutes. "
-                f"You'll get a new code afterwards.", 0xE74C3C)
-        else:
-            await send_ephemeral_v2(interaction, f"### {emoji('cross_mark')} Wrong Code\nTry again.", 0xE74C3C)
+        await send_ephemeral_v2(interaction, line, {"none": 0x2ECC71, "locked": 0xE67E22}.get(got, 0xE74C3C))
 
-@bot.tree.command(name="invite", description="Invite Idle Hunter to your server!")
+@bot.tree.command(name="invite", description="Add Idle Hunter to your server or account")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def invite_cmd(interaction: discord.Interaction):
@@ -27616,14 +27855,10 @@ async def invite_cmd(interaction: discord.Interaction):
     comps = [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content":
             f"## {emoji('link')} Invite Idle Hunter\n"
-            f"{emoji('bow')} Hunt, craft, gamble and rule the leaderboards — bring **Idle Hunter** to your server!\n\n"
-            f"{emoji('sparkles')} **Add to Server** — put the bot in a server you manage (giveaways, server leaderboards).\n"
-            f"{emoji('profile')} **Add to Account** — use every `/command` anywhere, in any server or DM, "
-            f"without adding it to a server.\n"
-            f"{emoji('tribe')} **Join the support server** for updates, events and help.\n"
-            f"{emoji('handshake')} **Refer a friend** with </refer:{COMMAND_ID.get('refer','0')}> — "
-            f"when they get going you **both** earn {emoji('gem')} gems and a title.\n"
-            f"-# Invited by {interaction.user.display_name}"},
+            f"{emoji('sparkles')} **Add to Server**: for a server you manage.\n"
+            f"{emoji('profile')} **Add to Account**: play in any server or DM.\n"
+            f"{emoji('tribe')} **Support Server**: news, events and help.\n"
+            f"-# Bringing a friend? </refer:{COMMAND_ID.get('refer','0')}> earns you **both** {emoji('gem')} gems and a title."},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
             {"type": 2, "style": 5, "label": "Add to Server", "emoji": emoji_partial("link"), "url": url1},
@@ -27638,7 +27873,7 @@ async def invite_cmd(interaction: discord.Interaction):
         "allowed_mentions": {"parse": []},
     })
 
-@bot.tree.command(name="refer", description="Invite a friend — you both earn when they start playing")
+@bot.tree.command(name="refer", description="Invite a friend: you both earn rewards")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.describe(code="A friend's referral code (leave empty to see your own)")
@@ -27649,16 +27884,9 @@ async def refer_cmd(interaction: discord.Interaction, code: str = None):
         await send_ephemeral_v2(interaction, "-# Referrals aren't active right now.", 0xE67E22)
         return
     if code:
-        ok, msg = await _referral_bind(user_id, code)
-        await send_ephemeral_v2(interaction, (f"### {emoji('check_mark')} Referral set\n" if ok else f"### {emoji('cross_mark')} ") + msg,
-                                0x2ECC71 if ok else 0xE74C3C)
+        await _refer_enter(interaction, user_id, code)
         return
-    my_code = await _referral_get_code(user_id)
-    try:
-        stats = await backend.referral_stats(user_id)
-    except Exception:
-        stats = {"invited": 0, "qualified": 0}
-    await send_v2_followup(interaction, build_refer_components(user_id, my_code, stats))
+    await send_v2_followup(interaction, await _refer_panel(user_id))
 
 @bot.tree.command(name="id", description="Get a user's Discord ID")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -28557,7 +28785,7 @@ async def _use_item_autocomplete(interaction: discord.Interaction, current: str)
             for n, c in (d.get("items") or {}).items() if c > 0 and cur in n.lower()]
     return out[:25]
 
-@bot.tree.command(name="rules", description="View the Idle Hunter rules")
+@bot.tree.command(name="rules", description="Read the rules: the short version first")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def rules_cmd(interaction: discord.Interaction):
@@ -28570,7 +28798,7 @@ async def rules_cmd(interaction: discord.Interaction):
                   token=interaction.token)
     await bot.http.request(route, json={
         "flags": V2_FLAGS,
-        "components": _clean_components(build_rules_components(user_id, 0)),
+        "components": _clean_components(build_rules_short_components(user_id)),
         "allowed_mentions": {"parse": []},
     })
 
@@ -28594,174 +28822,27 @@ async def gamble_cmd(interaction: discord.Interaction, game: str = ""):
     await send_v2_followup(interaction, gamble_game_panel(user_id, game) or build_gamble_menu(user_id))
     await check_everything(interaction, user_id)
 
-@bot.tree.command(name="suggest", description="Make a suggestion for Idle Hunter")
+@bot.tree.command(name="suggest", description="Send us an idea for the game")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(
-    title="Short title for your suggestion",
-    suggestion="Your full suggestion",
-)
-async def suggest_cmd(interaction: discord.Interaction, title: str, suggestion: str):
+async def suggest_cmd(interaction: discord.Interaction):
     user_id = str(interaction.user.id)
     init_user(user_id)
-    await interaction.response.defer(ephemeral=True)
-    if data[user_id]["level"] < 5:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You must be at least **Level 5** to send suggestions.", 0xE74C3C)
+    no = _suggest_blocked(user_id, is_admin(interaction))
+    if no:
+        await send_ephemeral_v2(interaction, no, 0xE74C3C)
         return
-    now          = time.time()
-    last_suggest = data[user_id].get("last_suggest", 0)
-    cooldown     = 3600
-    if not is_admin(interaction):
-        if now - last_suggest < cooldown:
-            remaining = int(cooldown - (now - last_suggest))
-            mins, secs = remaining // 60, remaining % 60
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} You can suggest again in **{mins}m {secs}s**.", 0xE74C3C)
-            return
-        if len(suggestion.strip()) < 20:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Suggestion must be at least **20 characters**.", 0xE74C3C)
-            return
-        if len(title.strip()) < 3:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Title must be at least **3 characters**.", 0xE74C3C)
-            return
-    async with user_transaction(user_id):
-        data[user_id]["last_suggest"] = now
-    try:
-        import uuid as _uuid
-        msg_id = _uuid.uuid4().hex[:12]
-        route = Route("POST", "/channels/{channel_id}/messages",
-                      channel_id=SUGGESTION_CHANNEL_ID)
-        sent = await bot.http.request(route, json={
-            "flags": V2_FLAGS,
-            "components": [{"type": 17, "accent_color": 0x3498DB, "spoiler": False,
-                "components": [
-                    {"type": 10, "content":
-                        f"### {emoji('tip')} New Suggestion\n"
-                        f"**From:** {interaction.user.display_name} (`{user_id}`)\n"
-                        f"**Level:** {data[user_id]['level']} · "
-                        f"**Prestige:** {data[user_id].get('prestige', 0)} · "
-                        f"**Caught:** {data[user_id].get('total_caught', 0):,}\n"
-                        f"### {title.strip()}\n"
-                        f"{suggestion.strip()}"
-                    },
-                    {"type": 14, "divider": True, "spacing": 1},
-                    {"type": 1, "components": [
-                        {"type": 2, "style": 3, "label": "Agree (0)", "emoji": emoji_partial('check_mark'),
-                         "custom_id": f"suggestion:agree:{user_id}:{msg_id}"},
-                        {"type": 2, "style": 2, "label": "➖ Neutral (0)",
-                         "custom_id": f"suggestion:neutral:{user_id}:{msg_id}"},
-                        {"type": 2, "style": 4, "label": "Disagree (0)", "emoji": emoji_partial('cross_mark'),
-                         "custom_id": f"suggestion:disagree:{user_id}:{msg_id}"},
-                    ]},
-                ]}],
-            "allowed_mentions": {"parse": []},
-        })
-        _suggestion_store[msg_id] = {
-            "user_id": user_id, "display_name": interaction.user.display_name,
-            "title": title.strip(), "text": suggestion.strip(),
-            "channel_msg_id": sent.get("id"),
-            "votes": {"agree": set(), "neutral": set(), "disagree": set()},
-        }
-    except Exception:
-        pass
-    await send_ephemeral_v2(interaction,
-        f"### {emoji('tip')} Suggestion Sent!\nYour suggestion has been forwarded to the developers. Thank you!", 0x2ECC71)
+    await interaction.response.send_modal(SuggestModal(user_id, is_admin(interaction)))
 
-@bot.tree.command(name="report", description="Report a user or a bug")
+@bot.tree.command(name="report", description="Report a bug or a player")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(
-    type="What are you reporting?",
-    title="Short title for your report",
-    target_user="User to report (leave empty for bug reports)",
-    description="Describe the issue in detail",
-)
-@app_commands.choices(type=[
-    app_commands.Choice(name="User", value="user"),
-    app_commands.Choice(name="Bug",  value="bug"),
-])
-async def report_cmd(interaction: discord.Interaction, type: str,
-                     title: str, description: str, target_user: discord.User = None):
+async def report_cmd(interaction: discord.Interaction):
     user_id = str(interaction.user.id)
     init_user(user_id)
-    await interaction.response.defer(ephemeral=True)
-    if type == "user" and target_user is None:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Please specify a user to report.", 0xE74C3C)
-        return
-    if type == "user" and str(target_user.id) == user_id:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You can't report yourself.", 0xE74C3C)
-        return
-    now         = time.time()
-    last_report = data[user_id].get("last_report", 0)
-    cooldown    = 1800
-    if is_admin(interaction) == False:
-        if now - last_report < cooldown:
-            remaining = int(cooldown - (now - last_report))
-            mins, secs = remaining // 60, remaining % 60
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} You can submit another report in **{mins}m {secs}s**.", 0xE74C3C)
-            return
-        if len(description.strip()) < 20:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Description must be at least **20 characters**.", 0xE74C3C)
-            return
-    async with user_transaction(user_id):
-        data[user_id]["last_report"] = now
-    channel = bot.get_channel(REPORTS_CHANNEL_ID)
-    if channel:
-        try:
-            import uuid as _uuid
-            msg_id = _uuid.uuid4().hex[:12]
-            if type == "user":
-                content = (
-                    f"### {emoji('siren')} User Report: {title.strip()}\n"
-                    f"-# Submitted by: <@{user_id}> ({interaction.user.name})\n"
-                    f"**Reported user:** {target_user.display_name} (`{target_user.id}`)\n\n"
-                    f"{description.strip()}"
-                )
-                color = 0xE74C3C
-            else:
-                content = (
-                    f"### `🐛` Bug Report: {title.strip()}\n"
-                    f"-# Submitted by: <@{user_id}> ({interaction.user.name})\n"
-                    f"**Level:** {data[user_id]['level']} · "
-                    f"**Prestige:** {data[user_id].get('prestige', 0)}\n\n"
-                    f"{description.strip()}"
-                )
-                color = 0xE67E22
-            route = Route("POST", "/channels/{channel_id}/messages",
-                          channel_id=REPORTS_CHANNEL_ID)
-            sent = await bot.http.request(route, json={
-                "flags": V2_FLAGS,
-                "components": [{"type": 17, "accent_color": color, "spoiler": False,
-                    "components": [
-                        {"type": 10, "content": content},
-                        {"type": 14, "divider": True, "spacing": 1},
-                        {"type": 1, "components": [
-                            {"type": 2, "style": 1, "label": "I've also seen this (0)", "emoji": emoji_partial("eyes"),
-                             "custom_id": f"report_btn:also_seen:{user_id}:{msg_id}"},
-                            {"type": 2, "style": 3, "label": "Resolved", "emoji": emoji_partial('check_mark'),
-                             "custom_id": f"report_btn:resolved:{user_id}:{msg_id}"},
-                        ]},
-                    ]}],
-                "allowed_mentions": {"parse": []},
-            })
-            _report_store[msg_id] = {
-                "user_id": user_id, "text": description.strip(),
-                "content": content, "color": color,
-                "channel_msg_id": sent.get("id"),
-                "seen": set(),
-            }
-        except Exception as e:
-            print("Report channel send error:", e)
-    await send_ephemeral_v2(interaction,
-        f"### {emoji('check_mark')} Report Submitted\n"
-        "Your report has been sent to the moderation team. Thank you!\n"
-        "-# Abuse of this system may result in a ban.", 0x2ECC71)
+    await send_v2_followup(interaction, build_report_components(user_id, is_admin(interaction)), ephemeral=True)
 
-@bot.tree.command(name="tutorial", description="View the hunter's guide")
+@bot.tree.command(name="tutorial", description="Learn the game, one topic at a time")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def tutorial_cmd(interaction: discord.Interaction):
@@ -28852,7 +28933,7 @@ async def _announce(body_md: str, *, channel_id: int = ANNOUNCE_CHANNEL_ID,
     components = []
     if ping:
         components.append({"type": 10, "content": f"<@&{role_id}>"})
-    components += _announce_card_components(body_md, color, buttons, thumb_url)
+    components += _clean_components(_announce_card_components(body_md, color, buttons, thumb_url))
     try:
         route = Route("POST", "/channels/{channel_id}/messages", channel_id=channel_id)
         return await bot.http.request(route, json={
@@ -28874,7 +28955,7 @@ async def _announce_edit(channel_id: int, message_id: int, body_md: str, color: 
                       channel_id=channel_id, message_id=message_id)
         await bot.http.request(route, json={
             "flags": V2_FLAGS,
-            "components": _announce_card_components(body_md, color, buttons, thumb_url),
+            "components": _clean_components(_announce_card_components(body_md, color, buttons, thumb_url)),
         })
         return True
     except Exception as e:
@@ -28961,6 +29042,7 @@ class UpdateAddModal(_V2Modal, title="📢 Add Update"):
         label="Message (markdown & line breaks kept)",
         style=discord.TextStyle.paragraph, max_length=3900, required=True,
         placeholder="Write the full changelog here. **bold**, -# small text, • bullets all work.")
+    where_in = discord.ui.TextInput(label="Place (empty = newest, first = oldest)", required=False, max_length=10)
 
     def __init__(self, admin_id: str):
         super().__init__()
@@ -28970,7 +29052,8 @@ class UpdateAddModal(_V2Modal, title="📢 Add Update"):
         if self.admin_id not in BOT_ADMIN_ID:
             await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Admins only.", 0xE74C3C)
             return
-        entry = _apply_update_add(self.admin_id, self.title_in.value, self.body_in.value)
+        entry = _apply_update_add(self.admin_id, self.title_in.value, self.body_in.value,
+                                  oldest=(self.where_in.value or "").strip().lower() == "first")
         admin_audit(self.admin_id, "update_add", entry["title"][:80])
         await smart_update_v2(interaction, build_update_admin_components(
             self.admin_id, 0, f"{emoji('check_mark')} Posted **{entry['title']}** — announced to the channel."))
@@ -29003,24 +29086,7 @@ class UpdateEditModal(_V2Modal, title="📢 Edit Update"):
             self.admin_id, page, f"{emoji('check_mark')} Saved changes to update **#{self.idx + 1}** (not re-announced)."))
 
 
-# Players read the log with /updates; the staff half is the /update group (control, add, change). Two names, so a public
-# command and a staff group can exist side by side, also when the staff-server sync fails and the group goes global.
-update_group = app_commands.Group(
-    name="update",
-    description="Staff: manage the developer update log",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
-)
-_update_admin_grp = update_group
-
-@_update_admin_grp.command(name="control", description="Admin: add / edit / delete updates via a form")
-@app_commands.check(is_admin)
-async def update_control_cmd(interaction: discord.Interaction):
-    admin_id = str(interaction.user.id)
-    init_user(admin_id)
-    await interaction.response.defer(ephemeral=True)
-    await send_v2_followup(interaction, build_update_admin_components(admin_id, 0), ephemeral=True)
-
+# Players read the log with /updates; staff add, edit and delete entries in /bot > Update log.
 @bot.tree.command(name="updates", description="See what is new in Idle Hunter")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
@@ -29032,237 +29098,6 @@ async def update_view_cmd(interaction: discord.Interaction):
     await send_v2_followup(interaction, build_update_components(user_id, "all", 0))
     await check_everything(interaction, user_id)
 
-@_update_admin_grp.command(name="add", description="Append a new update to the end of the queue")
-@app_commands.check(is_admin)
-@app_commands.describe(title="The title to display", message="The update message to display")
-async def update_add_cmd(interaction: discord.Interaction, title: str, message: str):
-    await interaction.response.defer(ephemeral=True)
-    _apply_update_add(str(interaction.user.id), title, message)
-
-    mod_name = get_username(LATEST_UPDATE["moderator"])
-    await send_ephemeral_v2(
-        interaction,
-        f"### {emoji('list')} Update Added (ID: {len(UPDATE)})\n"
-        f"### **{LATEST_UPDATE['title']}**\n"
-        f"{LATEST_UPDATE['message']}\n\n"
-        f"-# Responsible Moderator: `{mod_name}`\n"
-        f"-# Date: <t:{LATEST_UPDATE['date']}:D>\n\n"
-        f"-# Updates are shown from oldest to newest (ID 1 is oldest)",
-        0x2ECC71,
-    )
-
-@_update_admin_grp.command(name="change", description="Edit the update queue (delete / change / reorder)")
-@app_commands.check(is_admin)
-@app_commands.describe(
-    id="The update ID you want to change", 
-    action="Queue operation", 
-    title="The title to display (for add/change)", 
-    message="The update message (for add/change)"
-)
-@app_commands.choices(action=[
-    app_commands.Choice(name="Delete", value="del"),
-    app_commands.Choice(name="Change", value="chg"),
-    app_commands.Choice(name="Add to Front", value="add_front"),
-    app_commands.Choice(name="Pop First", value="pop_first"),
-    app_commands.Choice(name="Pop Last", value="pop_last"),
-    app_commands.Choice(name="View Queue", value="view"),
-])
-async def update_change_cmd(
-    interaction: discord.Interaction,
-    id: int,
-    action: str,
-    title: str = None,
-    message: str = None
-):
-    global UPDATE, LATEST_UPDATE
-    
-    await interaction.response.defer(ephemeral=True)
-    
-    # View queue (no modifications)
-    if action == "view":
-        if not UPDATE:
-            await send_ephemeral_v2(interaction, f"{emoji('list')} Update queue is empty.", 0xF1C40F)
-            return
-        
-        queue_display = []
-        for i, update in enumerate(UPDATE, 1):
-            queue_display.append(
-                f"**ID {i}:** {update['title']}\n"
-                f"-# {update['message'][:50]}...\n"
-                f"-# By <{get_username(update['moderator'])}>\n"
-                f"-# <t:{update['date']}:D>"
-            )
-        
-        await send_ephemeral_v2(
-            interaction,
-            f"### {emoji('list')} Update Queue ({len(UPDATE)} updates)\n\n" + "\n\n".join(queue_display[-5:]),  # Show last 5
-            0x3498DB
-        )
-        return
-    
-    # Add to front (push to beginning of queue)
-    if action == "add_front":
-        if not title or not message:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Both title and message required for adding.", 0xE74C3C)
-            return
-        
-        UPDATE.insert(0, {
-            "title": title,
-            "message": message,
-            "moderator": str(interaction.user.id),
-            "date": int(time.time())
-        })
-        
-        # Recalculate IDs
-        for i, update in enumerate(UPDATE, 1):
-            update["id"] = i
-
-        LATEST_UPDATE = UPDATE[-1]  # Latest is still the last one
-        save_config()
-        bot.loop.create_task(_broadcast_update(UPDATE[0]))
-
-        await send_ephemeral_v2(
-            interaction,
-            f"### {emoji('list')} Update Added to Front\n"
-            f"### {title}\n"
-            f"{message}\n"
-            f"-# By: `{get_username(str(interaction.user.id))}`\n"
-            f"-# Date: <t:{int(time.time())}:D>, ID: {id}"
-            f"-# Queue size: {len(UPDATE)} updates\n"
-            f"-# Oldest ID: 1 · Newest ID: {len(UPDATE)}",
-            0x2ECC71
-        )
-        return
-    
-    # Pop first (remove oldest update)
-    if action == "pop_first":
-        if not UPDATE:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Queue is empty!", 0xE74C3C)
-            return
-        
-        removed = UPDATE.pop(0)
-        
-        # Recalculate IDs
-        for i, update in enumerate(UPDATE, 1):
-            update["id"] = i
-        
-        if UPDATE:
-            LATEST_UPDATE = UPDATE[-1]
-        else:
-            LATEST_UPDATE = {"title": "", "message": ""}
-        
-        save_config()
-        
-        await send_ephemeral_v2(
-            interaction,
-            f"### {emoji('list')} Oldest Update Removed\n"
-            f"**Removed:**\n"
-            f"### {removed['title']}\n{removed['message']}\n"
-            f"-# By: `{get_username(removed['moderator'])}`\n"
-            f"-# Date: <t:{removed['date']}:D>, ID: {removed['id']}\n\n"
-            f"-# Queue size now: {len(UPDATE)} updates",
-            0xE67E22
-        )
-        return
-    
-    # Pop last (remove newest update)
-    if action == "pop_last":
-        if not UPDATE:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Queue is empty!", 0xE74C3C)
-            return
-        
-        removed = UPDATE.pop()
-        
-        if UPDATE:
-            LATEST_UPDATE = UPDATE[-1]
-        else:
-            LATEST_UPDATE = {"title": "", "message": ""}
-        
-        save_config()
-        
-        await send_ephemeral_v2(
-            interaction,
-            f"### {emoji('list')} Newest Update Removed\n"
-            f"**Removed:**\n"
-            f"### {removed['title']}\n{removed['message']}\n"
-            f"-# By: `{get_username(removed['moderator'])}`\n"
-            f"-# Date: <t:{removed['date']}:D>, ID: {removed['id']}\n\n"
-            f"-# Queue size now: {len(UPDATE)} updates",
-            0xE67E22
-        )
-        return
-    
-    # Validate ID for delete/change operations
-    if id <= 0 or id > len(UPDATE):
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} ID must be between 1 and {len(UPDATE)}", 0xE74C3C)
-        return
-    
-    PREV_UPDATE = UPDATE[id - 1]
-    
-    # Delete by ID
-    if action == "del":
-        del UPDATE[id - 1]
-        
-        # Recalculate IDs
-        for i, update in enumerate(UPDATE, 1):
-            update["id"] = i
-        
-        if UPDATE:
-            LATEST_UPDATE = UPDATE[-1]
-        else:
-            LATEST_UPDATE = {"title": "", "message": ""}
-        
-        save_config()
-        
-        await send_ephemeral_v2(
-            interaction,
-            f"### {emoji('list')} Update Deleted (ID {id})\n"
-            f"**Deleted:**\n" 
-            f"### {PREV_UPDATE['title']}\n{PREV_UPDATE['message']}\n"
-            f"-# By: `{get_username(PREV_UPDATE['moderator'])}`\n"
-            f"-# Date: <t:{PREV_UPDATE['date']}:D>, ID: {PREV_UPDATE['id']}\n\n"
-            f"-# Queue size now: {len(UPDATE)} updates",
-            0xE74C3C if len(UPDATE) == 0 else 0x2ECC71
-        )
-    
-    # Change by ID
-    elif action == "chg":
-        if title is None or message is None:
-            await send_ephemeral_v2(
-                interaction,
-                f"{emoji('cross_mark')} Both title and message required for changing an update.",
-                0xE74C3C
-            )
-            return
-        
-        UPDATE[id - 1] = {
-            "title": title,
-            "message": message,
-            "moderator": str(interaction.user.id),
-            "date": int(time.time()),
-            "id": id,
-            "version": PREV_UPDATE.get("version", ""),
-        }
-        
-        LATEST_UPDATE = UPDATE[-1]
-        save_config()
-        
-        await send_ephemeral_v2(
-            interaction,
-            f"### {emoji('list')} Update Changed (ID {id})\n"
-            f"**Before:**\n" 
-            f"### {PREV_UPDATE['title']}\n{PREV_UPDATE['message']}\n"
-            f"-# By: `{get_username(PREV_UPDATE['moderator'])}`\n"
-            f"-# Date: <t:{PREV_UPDATE['date']}:D>, ID: {PREV_UPDATE['id']}\n"
-            f"**After:**\n" 
-            f"### {title}\n"
-            f"{message}\n"
-            f"-# By: `{get_username(str(interaction.user.id))}`\n"
-            f"-# Date: <t:{int(time.time())}:D>, ID: {id}",
-            0x2ECC71
-        )
-
-_add_staff_command(update_group)
 
 
 # ─────────────────────────────────────────────
@@ -29327,7 +29162,7 @@ def _gw_parse_prize(ptype: str, amount_s: str, name: str | None) -> tuple[dict |
     if ptype == "custom":
         txt = (name or "").strip()
         if not txt:
-            return None, "A custom prize needs its text in the **name** option (e.g. `Discord Nitro`)."
+            return None, "A custom prize needs its text (e.g. `Discord Nitro`). Press **Details**."
         return {"type": "custom", "amount": 1, "name": txt[:100]}, ""
     amt = parse_amount(amount_s or "1")
     if amt is None or amt <= 0:
@@ -29344,13 +29179,13 @@ def _gw_parse_prize(ptype: str, amount_s: str, name: str | None) -> tuple[dict |
         crate = _gw_match_name(CRATE_TIERS, name or "") or (
             _gw_match_name(CRATE_TIERS, f"{name} Crate") if name else None)
         if not crate:
-            return None, "Give a crate in the **name** option, e.g. `Epic Crate`."
+            return None, "That crate doesn't exist. Try `Epic Crate`."
         if amt > 50:
             return None, "At most 50 crates per winner."
         return {"type": "crate", "amount": amt, "name": crate}, ""
     item = _gw_match_name(ITEMS, name or "")
     if not item:
-        return None, "Give an item in the **name** option (try the autocomplete)."
+        return None, "No item with that name. Press **Details** and type (part of) its name."
     if amt > ITEM_STACK_CAP:
         return None, f"At most {ITEM_STACK_CAP} of an item per winner."
     return {"type": "item", "amount": amt, "name": item}, ""
@@ -29485,7 +29320,7 @@ def _gw_card(g: dict) -> list:
 async def _gw_post(channel_id: int, components: list, mentions: list[str] | None = None,
                    reply_to: int | None = None) -> dict | None:
     try:
-        payload = {"flags": V2_FLAGS, "components": components,
+        payload = {"flags": V2_FLAGS, "components": _clean_components(components),
                    "allowed_mentions": {"users": [str(m) for m in mentions]} if mentions else {"parse": []}}
         if reply_to:
             payload["message_reference"] = {"message_id": str(reply_to), "fail_if_not_exists": False}
@@ -29501,7 +29336,7 @@ async def _gw_edit_card(g: dict) -> bool:
     try:
         route = Route("PATCH", "/channels/{channel_id}/messages/{message_id}",
                       channel_id=g["channel_id"], message_id=g["message_id"])
-        await bot.http.request(route, json={"flags": V2_FLAGS, "components": _gw_card(g),
+        await bot.http.request(route, json={"flags": V2_FLAGS, "components": _clean_components(_gw_card(g)),
                                             "allowed_mentions": {"parse": []}})
         return True
     except Exception as e:
@@ -29715,17 +29550,18 @@ async def gw_reroll(gid: str, count: int = 1) -> tuple[bool, str]:
     return True, "Rerolled: " + ", ".join(f"<@{u}>" for u in paid_now)
 
 async def gw_create(interaction: discord.Interaction, kind: str, *, prize: dict, secs: int,
-                    winners: int, min_level: int = 1, rng: tuple[int, int] | None = None) -> None:
+                    winners: int, min_level: int = 1, rng: tuple[int, int] | None = None) -> str:
+    """Post and save it. Returns its ID ('' = it didn't start, and the host was told why)."""
     host = str(interaction.user.id)
     guild_id, channel_id = interaction.guild_id, interaction.channel_id
     if not guild_id or not channel_id:
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Run this inside a server channel.", 0xE74C3C)
-        return
+        return ""
     active = sum(1 for x in _giveaways.values() if x["status"] == "active" and x["guild_id"] == guild_id)
     if active >= GW_MAX_ACTIVE_PER_GUILD:
         await send_ephemeral_v2(interaction,
             f"{emoji('cross_mark')} This server already has **{active}** running — end or cancel one first.", 0xE74C3C)
-        return
+        return ""
     gid = secrets.token_hex(3)
     while gid in _giveaways:
         gid = secrets.token_hex(3)
@@ -29741,7 +29577,7 @@ async def gw_create(interaction: discord.Interaction, kind: str, *, prize: dict,
         await send_ephemeral_v2(interaction,
             f"{emoji('cross_mark')} I couldn't post in this channel — I need **View Channel** and "
             f"**Send Messages** here (and to be added to the server, not just your account).", 0xE74C3C)
-        return
+        return ""
     g["message_id"] = int(msg["id"])
     _giveaways[gid] = g
     await backend.giveaway_save(g)
@@ -29749,7 +29585,8 @@ async def gw_create(interaction: discord.Interaction, kind: str, *, prize: dict,
     await send_ephemeral_v2(interaction,
         f"{emoji('check_mark')} {GW_KINDS[kind][0]} Started — ID `{gid}`. "
         f"[Jump to it]({_gw_link(g)})\n-# Ends <t:{int(g['ends_ts'])}:R>. "
-        f"`/giveaway end`, `cancel` and `reroll` take that ID.", 0x2ECC71)
+        f"End, cancel or reroll it from `/giveaway list`.", 0x2ECC71)
+    return gid
 
 # ── ticker ────────────────────────────────────
 
@@ -29851,151 +29688,248 @@ async def _gw_component(interaction: discord.Interaction, parts: list[str]) -> N
 
 giveaway_group = app_commands.Group(
     name="giveaway",
-    description="Giveaways, loot drops, number guesses and hunt races",
+    description="See the giveaways here, or start one (admins)",
     allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=False, private_channel=False),
     allowed_installs=app_commands.AppInstallationType(guild=True, user=False),
 )
 
-_GW_PRIZE_CHOICES = [app_commands.Choice(name=n, value=v) for n, v in
-                     (("Money (◈)", "money"), ("Gems", "gems"), ("Crate", "crate"),
-                      ("Item", "item"), ("Custom text (you deliver it)", "custom"))]
-_GW_PRIZE_DESC = dict(
-    prize_type="What the winners get",
-    amount="How much / how many per winner (50k, 1m…) — not used for Custom",
-    name="Crate or item name, or the prize text for Custom",
-)
+_gw_draft: dict[str, dict] = {}          # admin -> the giveaway they are putting together
+_GW_KIND_HELP = {"giveaway": ("Giveaway", "People enter, random winners at the end"),
+                 "drop":     ("Loot drop", "The first people to click win"),
+                 "guess":    ("Number guess", "Closest to a secret number wins"),
+                 "race":     ("Hunt race", "Most animals caught before time is up wins")}
+_GW_TOP_WINNERS = {"giveaway": 10, "drop": 10, "guess": 3, "race": 3}
 
-async def _gw_name_autocomplete(interaction: discord.Interaction, current: str):
-    cur = (current or "").lower()
-    pt = getattr(interaction.namespace, "prize_type", "")
-    pool = list(CRATE_TIERS) if pt == "crate" else list(ITEMS) if pt == "item" else []
-    return [app_commands.Choice(name=n, value=n) for n in pool if cur in n.lower()][:25]
 
-async def _gw_id_autocomplete(interaction: discord.Interaction, current: str):
-    out = []
-    for gid, g in sorted(_giveaways.items(), key=lambda kv: -kv[1]["created_ts"]):
-        if g["guild_id"] != interaction.guild_id:
-            continue
-        label = f"{gid} · {GW_KINDS[g['kind']][1].title()} · {g['status']}"
-        if current.lower() in label.lower():
-            out.append(app_commands.Choice(name=label[:100], value=gid))
-    return out[:25]
+def _gw_draft_of(admin_id: str) -> dict:
+    return _gw_draft.setdefault(admin_id, {"kind": "giveaway", "ptype": "money", "name": "", "amount": "1", "duration": "1d",
+                                           "winners": 1, "min_level": 1, "low": 1, "high": 100, "set": False})
 
-async def _gw_start_common(interaction: discord.Interaction, kind: str, prize_type: str, amount: str,
-                           name: str | None, duration: str, winners: int, min_level: int = 1,
-                           rng: tuple[int, int] | None = None):
-    init_user(str(interaction.user.id))
-    await interaction.response.defer(ephemeral=True)
-    prize, why = _gw_parse_prize(prize_type, amount, name)
-    secs = _gw_parse_duration(duration)
+
+def _gw_draft_check(dr: dict) -> tuple[dict | None, int, str]:
+    """(prize, seconds, '') when the draft can start, else (None, 0, what is still wrong)."""
+    prize, why = _gw_parse_prize(dr["ptype"], dr["amount"], dr["name"])
     if not prize:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
-        return
+        return None, 0, why
+    secs = _gw_parse_duration(dr["duration"])
     if secs is None or not GW_MIN_SECS <= secs <= GW_MAX_SECS:
-        await send_ephemeral_v2(interaction,
-            f"{emoji('cross_mark')} Duration must be between 1 minute and 14 days, like `30m`, `2h`, `1d` or `1h30m`.",
-            0xE74C3C)
-        return
-    await gw_create(interaction, kind, prize=prize, secs=secs, winners=winners, min_level=min_level, rng=rng)
+        return None, 0, "The time must be between 1 minute and 14 days, like `30m`, `2h`, `1d` or `1h30m`."
+    if not 1 <= dr["winners"] <= _GW_TOP_WINNERS[dr["kind"]]:
+        return None, 0, f"A {_GW_KIND_HELP[dr['kind']][0].lower()} can have 1 to {_GW_TOP_WINNERS[dr['kind']]} winners."
+    if dr["kind"] == "guess" and not 9 <= dr["high"] - dr["low"] <= 1_000_000:
+        return None, 0, "The numbers must span at least 10 and at most 1,000,000."
+    return prize, secs, ""
 
-@giveaway_group.command(name="start", description="Admin: start a giveaway — people enter, N random winners at the end")
-@app_commands.check(is_admin)
-@app_commands.describe(duration="How long to run — 30m, 2h, 1d, 1h30m", winners="How many winners (each gets the prize)",
-                       min_level="Level needed to enter", **_GW_PRIZE_DESC)
-@app_commands.choices(prize_type=_GW_PRIZE_CHOICES)
-@app_commands.autocomplete(name=_gw_name_autocomplete)
-async def giveaway_start_cmd(interaction: discord.Interaction, prize_type: str, duration: str,
-                             amount: str = "1", name: str = None,
-                             winners: app_commands.Range[int, 1, 10] = 1,
-                             min_level: app_commands.Range[int, 1, 10000] = 1):
-    await _gw_start_common(interaction, "giveaway", prize_type, amount, name, duration, winners, min_level)
 
-@giveaway_group.command(name="drop", description="Admin: drop a prize — the first people to click it win instantly")
-@app_commands.check(is_admin)
-@app_commands.describe(winners="How many people can grab it (each gets the prize)",
-                       expires="Gone if nobody grabs it by then — default 10m", **_GW_PRIZE_DESC)
-@app_commands.choices(prize_type=_GW_PRIZE_CHOICES)
-@app_commands.autocomplete(name=_gw_name_autocomplete)
-async def giveaway_drop_cmd(interaction: discord.Interaction, prize_type: str, amount: str = "1", name: str = None,
-                            winners: app_commands.Range[int, 1, 10] = 1, expires: str = "10m"):
-    await _gw_start_common(interaction, "drop", prize_type, amount, name, expires, winners)
+def build_giveaway_form(admin_id: str, note: str = "") -> list:
+    """/giveaway start: two menus, one form, one green button."""
+    dr = _gw_draft_of(admin_id)
+    prize, secs, why = _gw_draft_check(dr)
+    kind = dr["kind"]
+    picked = dr["name"] if dr["ptype"] == "crate" else dr["ptype"]
+    if dr["set"] and prize:
+        facts = [f"**{_gw_prize_text(prize)}** each · **{dr['winners']}** winner{'s' if dr['winners'] != 1 else ''} · open for **{dr['duration']}**"]
+        if kind == "guess":
+            facts.append(f"-# Numbers {dr['low']:,} to {dr['high']:,}")
+        elif kind != "drop" and dr["min_level"] > 1:
+            facts.append(f"-# Level {dr['min_level']:,}+ only")
+        facts.append("-# It is posted in this channel. Nothing is taken from you.")
+    elif dr["set"]:
+        facts = [f"{emoji('warning')} {why}"]
+    else:
+        facts = ["1. Pick what it is and the prize.\n2. Press **Details** for the amount and the time.\n3. Press **Start**."]
+    prizes = [("Money (◈)", "money"), ("Gems", "gems"), *[(c, c) for c in CRATE_TIERS], ("An item (type its name)", "item"),
+              ("Something else (you deliver it)", "custom")]
+    return [{"type": 17, "accent_color": 0xF1C40F, "spoiler": False, "components": [
+        {"type": 10, "content": f"### {GW_KINDS[kind][0]} New {_GW_KIND_HELP[kind][0].lower()}\n" + "\n".join(facts) + (f"\n\n{note}" if note else "")},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [{"type": 3, "custom_id": f"gwa:kind:{admin_id}", "min_values": 1, "max_values": 1, "placeholder": "What is it?",
+            "options": [{"label": n, "value": k, "description": t, "emoji": {"name": GW_KINDS[k][0]}, "default": k == kind}
+                        for k, (n, t) in _GW_KIND_HELP.items()]}]},
+        {"type": 1, "components": [{"type": 3, "custom_id": f"gwa:prize:{admin_id}", "min_values": 1, "max_values": 1, "placeholder": "The prize",
+            "options": [{"label": n, "value": v, "default": v == picked} for n, v in prizes]}]},
+        {"type": 1, "components": [
+            {"type": 2, "style": 3, "label": "Start", "custom_id": f"gwa:start:{admin_id}", "disabled": not (dr["set"] and prize)},
+            {"type": 2, "style": 2 if dr["set"] and prize else 1, "label": "Details", "custom_id": f"gwa:form:{admin_id}"},
+            {"type": 2, "style": 2, "label": "◀ Running", "custom_id": f"gwa:list:{admin_id}"}]},
+    ]}]
 
-@giveaway_group.command(name="guess", description="Admin: number guess — the closest guess to my secret number wins")
-@app_commands.check(is_admin)
-@app_commands.describe(duration="How long guesses are open — 30m, 2h…", low="Lowest possible number",
-                       high="Highest possible number", winners="Closest N guesses win (each gets the prize)",
-                       **_GW_PRIZE_DESC)
-@app_commands.choices(prize_type=_GW_PRIZE_CHOICES)
-@app_commands.autocomplete(name=_gw_name_autocomplete)
-async def giveaway_guess_cmd(interaction: discord.Interaction, prize_type: str, duration: str,
-                             amount: str = "1", name: str = None, low: int = 1, high: int = 100,
-                             winners: app_commands.Range[int, 1, 3] = 1):
-    if high - low < 9 or high - low > 1_000_000:
-        await interaction.response.send_message("The range must span at least 10 numbers and at most 1,000,000.",
-                                                ephemeral=True)
-        return
-    await _gw_start_common(interaction, "guess", prize_type, amount, name, duration, winners, rng=(low, high))
 
-@giveaway_group.command(name="race", description="Admin: hunt race — whoever catches the most animals before time's up wins")
-@app_commands.check(is_admin)
-@app_commands.describe(duration="How long the race runs — 1h, 1d…", winners="Top N finishers win (each gets the prize)",
-                       min_level="Level needed to join", **_GW_PRIZE_DESC)
-@app_commands.choices(prize_type=_GW_PRIZE_CHOICES)
-@app_commands.autocomplete(name=_gw_name_autocomplete)
-async def giveaway_race_cmd(interaction: discord.Interaction, prize_type: str, duration: str,
-                            amount: str = "1", name: str = None,
-                            winners: app_commands.Range[int, 1, 3] = 1,
-                            min_level: app_commands.Range[int, 1, 10000] = 1):
-    await _gw_start_common(interaction, "race", prize_type, amount, name, duration, winners, min_level)
+class GiveawayModal(_V2Modal, title="Giveaway details"):
+    def __init__(self, admin_id: str):
+        super().__init__()
+        self.admin_id = str(admin_id)
+        dr = _gw_draft_of(self.admin_id)
+        self.fields: dict = {}
 
-@giveaway_group.command(name="end", description="Admin: end a giveaway now and pick the winners")
+        def add(key, label, value, holder="", required=True):
+            self.fields[key] = discord.ui.TextInput(label=label, default=str(value) or None, placeholder=holder, required=required, max_length=100)
+            self.add_item(self.fields[key])
+        if dr["ptype"] in ("item", "custom"):
+            add("name", "Which item?" if dr["ptype"] == "item" else "What is the prize?", dr["name"],
+                "Part of the name is enough" if dr["ptype"] == "item" else "e.g. Discord Nitro")
+        if dr["ptype"] != "custom":
+            add("amount", "How much does each winner get?", dr["amount"], "e.g. 50k, 1m or 3")
+        add("duration", "How long is it open?", dr["duration"], "30m, 2h, 1d or 1h30m")
+        add("winners", f"How many winners? (1 to {_GW_TOP_WINNERS[dr['kind']]})", dr["winners"])
+        if dr["kind"] == "guess":
+            add("range", "Lowest and highest number", f"{dr['low']} - {dr['high']}", "1 - 100")
+        elif dr["kind"] != "drop":
+            add("min_level", "Level needed to join", dr["min_level"])
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if str(interaction.user.id) != self.admin_id or not is_admin(interaction):
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Admins only.", 0xE74C3C)
+            return
+        dr = _gw_draft_of(self.admin_id)
+        v = {k: (f.value or "").strip() for k, f in self.fields.items()}
+        bad = [n for k, n in (("winners", "winners"), ("min_level", "level")) if k in v and not v[k].replace(",", "").isdigit()]
+        nums = _gw_range(v["range"]) if "range" in v else None
+        if "range" in v and nums is None:
+            bad.append("numbers")
+        for k in ("name", "amount", "duration"):
+            if k in v:
+                dr[k] = v[k]
+        if "winners" in v and "winners" not in bad:
+            dr["winners"] = int(v["winners"].replace(",", ""))
+        if "min_level" in v and "level" not in bad:
+            dr["min_level"] = max(1, min(10000, int(v["min_level"].replace(",", ""))))
+        if nums:
+            dr["low"], dr["high"] = nums
+        dr["set"] = True
+        await smart_update_v2(interaction, build_giveaway_form(
+            self.admin_id, f"{emoji('warning')} I couldn't read the {' and the '.join(bad)}, so that stayed as it was." if bad else ""))
+
+
+def _gw_range(text: str) -> tuple[int, int] | None:
+    """'1 - 100', '1-100', '-5 to 5' -> (low, high)."""
+    m = re.fullmatch(r"\s*(-?\d+)\s*(?:-|–|to|,|\s)\s*(-?\d+)\s*", text or "")
+    return (int(m[1]), int(m[2])) if m else None
+
+
+@giveaway_group.command(name="start", description="Admin: start a giveaway, drop, guess or race")
 @app_commands.check(is_admin)
-@app_commands.describe(id="The giveaway ID")
-@app_commands.autocomplete(id=_gw_id_autocomplete)
-async def giveaway_end_cmd(interaction: discord.Interaction, id: str):
+async def giveaway_start_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
-    g = _giveaways.get(id)
-    if not g or g["guild_id"] != interaction.guild_id or g["status"] != "active":
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} No running giveaway with that ID here.", 0xE74C3C)
-        return
-    admin_audit(interaction.user.id, "giveaway_end", id)
-    await gw_finish(id)
-    await send_ephemeral_v2(interaction, f"{emoji('check_mark')} Ended `{id}`.", 0x2ECC71)
+    init_user(str(interaction.user.id))
+    await send_v2_followup(interaction, build_giveaway_form(str(interaction.user.id)), ephemeral=True)
 
-@giveaway_group.command(name="cancel", description="Admin: cancel a giveaway — nobody is paid")
-@app_commands.check(is_admin)
-@app_commands.describe(id="The giveaway ID")
-@app_commands.autocomplete(id=_gw_id_autocomplete)
-async def giveaway_cancel_cmd(interaction: discord.Interaction, id: str):
-    await interaction.response.defer(ephemeral=True)
-    g = _giveaways.get(id)
-    if not g or g["guild_id"] != interaction.guild_id:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} No giveaway with that ID here.", 0xE74C3C)
-        return
-    admin_audit(interaction.user.id, "giveaway_cancel", id)
-    ok, msg = await gw_cancel(id)
-    await send_ephemeral_v2(interaction, (f"{emoji('check_mark')} " if ok else f"{emoji('cross_mark')} ") + msg,
-                            0x2ECC71 if ok else 0xE74C3C)
 
-@giveaway_group.command(name="reroll", description="Admin: pick extra winners for a finished giveaway or guess")
-@app_commands.check(is_admin)
-@app_commands.describe(id="The giveaway ID", count="How many new winners")
-@app_commands.autocomplete(id=_gw_id_autocomplete)
-async def giveaway_reroll_cmd(interaction: discord.Interaction, id: str, count: app_commands.Range[int, 1, 5] = 1):
-    await interaction.response.defer(ephemeral=True)
-    g = _giveaways.get(id)
-    if not g or g["guild_id"] != interaction.guild_id:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} No giveaway with that ID here.", 0xE74C3C)
-        return
-    admin_audit(interaction.user.id, "giveaway_reroll", f"{id} x{count}")
-    ok, msg = await gw_reroll(id, count)
-    await send_ephemeral_v2(interaction, (f"{emoji('check_mark')} " if ok else f"{emoji('cross_mark')} ") + msg,
-                            0x2ECC71 if ok else 0xE74C3C)
+def _gw_here(guild_id) -> list[dict]:
+    """This server's giveaways: running first (soonest end first), then the finished ones, newest first."""
+    mine = [g for g in _giveaways.values() if g["guild_id"] == guild_id]
+    return (sorted((g for g in mine if g["status"] == "active"), key=lambda g: g["ends_ts"])
+            + sorted((g for g in mine if g["status"] != "active"), key=lambda g: -g["created_ts"]))
 
-@giveaway_group.command(name="list", description="See what's running in this server right now")
+
+def _gw_running_lines(guild_id) -> str:
+    return "\n".join(f"{GW_KINDS[g['kind']][0]} **{GW_KINDS[g['kind']][1].title()}** — {_gw_prize_text(g['prize'])} · "
+                     f"ends <t:{int(g['ends_ts'])}:R> · [jump]({_gw_link(g)})" for g in _gw_here(guild_id) if g["status"] == "active")
+
+
+def build_giveaway_manage(admin_id: str, guild_id, gid: str = "", note: str = "", ask: str = "") -> list:
+    """/giveaway list for an admin: what is running, plus end / cancel / reroll for the one they pick."""
+    rows: list = []
+    here = _gw_here(guild_id)[:25]
+    if here:
+        rows.append({"type": 1, "components": [{"type": 3, "custom_id": f"gwa:pick:{admin_id}", "placeholder": "Pick one to end, cancel or reroll",
+            "min_values": 1, "max_values": 1, "options": [{"label": f"{_GW_KIND_HELP[g['kind']][0]} · {g['status']}", "value": g["id"],
+                "description": f"{_gw_draft_label(g['prize'])} · {g['id']}"[:100], "default": g["id"] == gid} for g in here]}]})
+    g = next((x for x in here if x["id"] == gid), None)
+    btns = []
+    if g and ask and g["status"] == "active":
+        note = "**End it now and pick the winners?**" if ask == "end" else "**Cancel it? Nobody gets a prize.**"
+        btns = [{"type": 2, "style": 3 if ask == "end" else 4, "label": "Yes, end it" if ask == "end" else "Yes, cancel it",
+                 "custom_id": f"gwa:do_{ask}:{gid}:{admin_id}"},
+                {"type": 2, "style": 2, "label": "No", "custom_id": f"gwa:show:{gid}:{admin_id}"}]
+    elif g and g["status"] == "active":
+        btns = [{"type": 2, "style": 1, "label": "End now", "custom_id": f"gwa:end:{gid}:{admin_id}"},
+                {"type": 2, "style": 4, "label": "Cancel", "custom_id": f"gwa:cancel:{gid}:{admin_id}"}]
+    elif g and g["status"] == "ended" and g["kind"] in ("giveaway", "guess"):
+        btns = [{"type": 2, "style": 1, "label": "Pick 1 extra winner", "custom_id": f"gwa:reroll:{gid}:{admin_id}"}]
+    if btns:
+        rows.append({"type": 1, "components": btns})
+    rows.append({"type": 1, "components": [{"type": 2, "style": 3, "label": "New giveaway", "custom_id": f"gwa:new:{admin_id}"}]})
+    body = "### 🎁 Running here\n" + (_gw_running_lines(guild_id) or "Nothing right now.")
+    if g:
+        body += (f"\n\n### {GW_KINDS[g['kind']][0]} {_GW_KIND_HELP[g['kind']][0]} `{gid}`\n{_gw_prize_text(g['prize'])} · **{g['winners_n']}** "
+                 f"winner{'s' if g['winners_n'] != 1 else ''} · **{len(g['entrants']):,}** joined · {g['status']} · [jump]({_gw_link(g)})"
+                 + ("\nWon by " + ", ".join(f"<@{u}>" for u in g["winners"]) if g["winners"] else ""))
+    return [{"type": 17, "accent_color": 0xF1C40F, "spoiler": False, "components": [
+        {"type": 10, "content": (body + (f"\n\n{note}" if note else ""))[:3900]}, {"type": 14, "divider": True, "spacing": 1}, *rows]}]
+
+
+def _gw_draft_label(p: dict) -> str:
+    """The prize as plain text, for a menu (no custom icons there)."""
+    return {"money": f"◈ {p.get('amount', 1):,}", "gems": f"{p.get('amount', 1):,} gems", "custom": p.get("name", "")}.get(
+        p["type"], f"{p.get('amount', 1):,}× {p.get('name', '')}")
+
+
+async def _gw_admin_component(interaction: discord.Interaction, parts: list[str], values: list) -> None:
+    """gwa:<what>[:<giveaway>]:<admin>, the staff side of /giveaway. Checked again on every press."""
+    a = str(interaction.user.id)
+    if a != parts[-1] or not is_admin(interaction):
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Admins only.", 0xE74C3C)
+        return
+    sub, gid = parts[1], (parts[2] if len(parts) > 3 else "")
+    dr = _gw_draft_of(a)
+    if sub == "form":
+        await interaction.response.send_modal(GiveawayModal(a))
+    elif sub == "kind" and values and values[0] in GW_KINDS:
+        dr["kind"] = values[0]
+        if not dr["set"]:
+            dr["duration"] = "10m" if dr["kind"] == "drop" else "1d"
+        await smart_update_v2(interaction, build_giveaway_form(a))
+    elif sub == "prize" and values:
+        old = dr["ptype"]
+        dr["ptype"], dr["name"] = ("crate", values[0]) if values[0] in CRATE_TIERS else (values[0], "")
+        if old != dr["ptype"]:                             # an amount for money means nothing for crates: ask again
+            dr["amount"], dr["set"] = "1", False
+        await smart_update_v2(interaction, build_giveaway_form(a))
+    elif sub == "new":
+        await smart_update_v2(interaction, build_giveaway_form(a))
+    elif sub == "start":
+        prize, secs, why = _gw_draft_check(dr)
+        if not (dr["set"] and prize):
+            await smart_update_v2(interaction, build_giveaway_form(a, f"{emoji('warning')} {why}" if why and dr["set"] else ""))
+            return
+        _gw_draft.pop(a, None)                             # taken before the first await: a second press finds an empty form
+        if not await gw_create(interaction, dr["kind"], prize=prize, secs=secs, winners=dr["winners"],
+                               min_level=1 if dr["kind"] in ("drop", "guess") else dr["min_level"],
+                               rng=(dr["low"], dr["high"]) if dr["kind"] == "guess" else None):
+            _gw_draft[a] = dr
+            return
+        await smart_update_v2(interaction, build_giveaway_manage(a, interaction.guild_id))
+    else:
+        g = _giveaways.get(values[0] if sub == "pick" and values else gid)
+        note, ask = "", ""
+        if g and g["guild_id"] != interaction.guild_id:
+            g = None
+        if g and sub in ("end", "cancel"):
+            ask = sub
+        elif g and sub == "do_end":
+            if g["status"] == "active":
+                admin_audit(a, "giveaway_end", g["id"])
+                await gw_finish(g["id"])
+                note = f"{emoji('check_mark')} Ended."
+        elif g and sub == "do_cancel":
+            admin_audit(a, "giveaway_cancel", g["id"])
+            ok, msg = await gw_cancel(g["id"])
+            note = f"{emoji('check_mark') if ok else emoji('cross_mark')} {msg}"
+        elif g and sub == "reroll":
+            admin_audit(a, "giveaway_reroll", f"{g['id']} x1")
+            ok, msg = await gw_reroll(g["id"], 1)
+            note = f"{emoji('check_mark') if ok else emoji('cross_mark')} {msg}"
+        await smart_update_v2(interaction, build_giveaway_manage(a, interaction.guild_id, g["id"] if g else "", note, ask))
+
+
+@giveaway_group.command(name="list", description="See the giveaways running in this server")
 async def giveaway_list_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id:
+        return
+    if is_admin(interaction):
+        await send_v2_followup(interaction, build_giveaway_manage(user_id, interaction.guild_id), ephemeral=True)
         return
     running = sorted((g for g in _giveaways.values()
                       if g["guild_id"] == interaction.guild_id and g["status"] == "active"),
@@ -30049,7 +29983,7 @@ def _insp_resolve(text: str) -> tuple[str | None, str]:
     if len(hits) == 1:
         return hits[0], ""
     if len(hits) > 1:
-        return None, f"**{len(hits)}** players match `{t}` — use `/inspect search` or paste the ID."
+        return None, f"**{len(hits)}** players match `{t}`."
     return None, f"No player found for `{t}`."
 
 async def _insp_user_autocomplete(interaction: discord.Interaction, current: str):
@@ -30066,10 +30000,6 @@ async def _insp_user_autocomplete(interaction: discord.Interaction, current: str
 def _insp_item_names() -> list[str]:
     names = {*AMMO, *ITEMS, *CRATE_TIERS, *HEALING_ITEMS, *TOOLS, *TROPHY_EFFECTS}
     return sorted(names)
-
-async def _insp_item_autocomplete(interaction: discord.Interaction, current: str):
-    cur = (current or "").lower()
-    return [app_commands.Choice(name=n, value=n) for n in _insp_item_names() if cur in n.lower()][:25]
 
 def _insp_line(r: dict) -> str:
     kind, delta = r["kind"], r["delta"]
@@ -30101,6 +30031,50 @@ def _insp_inv_block(d: dict) -> str:
         f"**Shards:** {top(d.get('shards'), 6)}"
     )
 
+def _insp_btn(label: str, act: str, admin_id: str, style: int = 2, icon: str = "") -> dict:
+    return {"type": 2, "style": style, "label": label, "custom_id": f"insp:{act}:{admin_id}",
+            **({"emoji": {"name": icon}} if icon else {})}
+
+
+def _insp_panel(body: str, rows: list, color: int = 0x3498DB) -> list:
+    return [{"type": 17, "accent_color": color, "spoiler": False, "components": [
+        {"type": 10, "content": body[:3900]}, {"type": 14, "divider": True, "spacing": 1}, *rows]}]
+
+
+def build_inspect_home(admin_id: str, note: str = "") -> list:
+    a = admin_id
+    return _insp_panel(f"### {emoji('search_alt')} Inspect\nLook up a player, or one of these." + (f"\n\n{note}" if note else ""), [
+        {"type": 1, "components": [_insp_btn("Find a player", "form:find:0", a, 3, "🔎"),
+                                   _insp_btn("Who got an item", "form:who:0", a, 2, "🎯")]},
+        {"type": 1, "components": [_insp_btn("Admin actions", "form:actions:0", a, 2, "🧾"),
+                                   _insp_btn("Economy", "eco:money", a, 2, "📊"),
+                                   _insp_btn("Connection", "status", a, 2, "📡")]}])
+
+
+_INSP_SORTS = {"level": ("Level", lambda x: -x[1].get("level", 1)), "money": ("Money", lambda x: -x[1].get("money", 0)),
+               "gems": ("Gems", lambda x: -x[1].get("gems", 0)), "name": ("Name", lambda x: str(x[1].get("username", "")).lower())}
+_insp_search_state: dict[str, tuple[str, str]] = {}      # admin -> (what they searched, sort)
+
+
+def build_inspect_search(admin_id: str) -> list:
+    query, sort = _insp_search_state.get(admin_id, ("", "level"))
+    q = query.strip().lower().replace("<@", "").replace("!", "").replace(">", "")
+    hits = [(u, d) for u, d in data.items() if q and (q in str(d.get("username", "")).lower() or u.startswith(q))]
+    if not hits:
+        return build_inspect_home(admin_id, f"{emoji('cross_mark')} No players match `{query[:60]}`.")
+    hits.sort(key=_INSP_SORTS[sort][1])
+    lines = [f"`{d.get('username', '?')}` (`{u}`) — Lv **{d.get('level', 1):,}** · ◈ {d.get('money', 0):,} · "
+             f"💎 {d.get('gems', 0):,}" + (" · `BANNED`" if is_banned(u) else "") + (" · `TESTER`" if d.get("is_tester") else "")
+             for u, d in hits[:20]]
+    more = f"\n-# …and {len(hits) - 20:,} more. Search for more of the name." if len(hits) > 20 else ""
+    return _insp_panel(f"### {emoji('search_alt')} {len(hits):,} match{'es' if len(hits) != 1 else ''} for `{query[:60]}`\n" + "\n".join(lines) + more, [
+        {"type": 1, "components": [{"type": 3, "custom_id": f"insp:pick:{admin_id}", "placeholder": "Open a player", "min_values": 1, "max_values": 1,
+            "options": [{"label": (d.get("username") or "?")[:100], "value": u, "description": f"Level {d.get('level', 1):,} · {u}"} for u, d in hits[:20]]}]},
+        {"type": 1, "components": [{"type": 3, "custom_id": f"insp:sort:{admin_id}", "placeholder": "Sort", "min_values": 1, "max_values": 1,
+            "options": [{"label": f"Sort by {n.lower()}", "value": k, "default": k == sort} for k, (n, _) in _INSP_SORTS.items()]}]},
+        {"type": 1, "components": [_insp_btn("Search again", "form:find:0", admin_id, 3, "🔎"), _insp_btn("◀ Inspect", "home", admin_id)]}])
+
+
 async def build_inspect_user_components(admin_id: str, uid: str) -> list:
     d = data[uid]
     tname = d.get("tribe")
@@ -30125,18 +30099,17 @@ async def build_inspect_user_components(admin_id: str, uid: str) -> list:
         + (" · `TESTER`" if d.get("is_tester") else "") + "\n\n"
         f"{_insp_inv_block(d)}\n\n"
         f"**Last 24h flow**\n-# {_flow('money', '◈')}\n-# {_flow('gems', '💎')}\n\n"
-        f"-# Item history only exists from when the ledger shipped. Use the buttons or `/inspect item`."
+        f"-# Item history only exists from when the ledger shipped."
     )
     return [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
         {"type": 10, "content": body[:3900]},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 1, "label": "Recent log", "emoji": {"name": "📜"},
-             "custom_id": f"insp:log:open:{uid}:{admin_id}"},
-            {"type": 2, "style": 2, "label": "Items only", "emoji": {"name": "📦"},
-             "custom_id": f"insp:log:items:{uid}:{admin_id}"},
-            {"type": 2, "style": 2, "label": "Money & gems", "emoji": {"name": "💰"},
-             "custom_id": f"insp:log:cash:{uid}:{admin_id}"},
+            _insp_btn("History", f"log:open:{uid}", admin_id, 3, "📜"),
+            _insp_btn("One item", f"item:{uid}", admin_id, 2, "📦"),
+            _insp_btn("Bio", f"bio:{uid}", admin_id, 2, "🏷️"),
+            _insp_btn("Export", f"form:export:{uid}", admin_id, 2, "📄"),
+            _insp_btn("◀ Inspect", "home", admin_id),
         ]},
     ]}]
 
@@ -30144,7 +30117,7 @@ async def build_inspect_log_components(admin_id: str) -> list:
     st = _insp_state.get(admin_id)
     if not st:
         return [{"type": 17, "accent_color": 0xE74C3C, "spoiler": False,
-                 "components": [{"type": 10, "content": "Nothing open — run `/inspect log` again."}]}]
+                 "components": [{"type": 10, "content": "Nothing open. Run `/inspect` again."}]}]
     uid, page = st["target"], st["page"]
     rows, total = await backend.ledger_query(
         uid, kinds=st["kinds"], search=st["search"], days=st["days"], limit=INSPECT_PAGE, offset=page * INSPECT_PAGE)
@@ -30161,18 +30134,38 @@ async def build_inspect_log_components(admin_id: str) -> list:
         body = body[:3700] + f"\n\n-# Money and gem details are kept for {backend.ECONOMY_LOG_DAYS} days (item changes for 45)."
     nav = {"type": 1, "components": [
         {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": f"insp:log:prev:{uid}:{admin_id}", "disabled": page == 0},
-        {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"insp:log:noop:{uid}:{admin_id}", "disabled": True},
         {"type": 2, "style": 2, "label": "Next ▶", "custom_id": f"insp:log:next:{uid}:{admin_id}", "disabled": page >= pages - 1},
-        {"type": 2, "style": 1, "label": "Profile", "emoji": emoji_partial('search_alt'), "custom_id": f"insp:user:{uid}:{admin_id}"},
+        _insp_btn("Search", f"form:log:{uid}", admin_id, 1, "🔎"),
+        _insp_btn("Export", f"form:export:{uid}", admin_id, 2, "📄"),
+        _insp_btn("◀ Player", f"user:{uid}", admin_id),
     ]}
+    now_ = "all" if not st["kinds"] else st["kinds"][0] if len(st["kinds"]) == 1 else "cash" if "money" in st["kinds"] else "items"
+    kinds = {"type": 1, "components": [{"type": 3, "custom_id": f"insp:kind:{uid}:{admin_id}", "placeholder": "Show", "min_values": 1, "max_values": 1,
+        "options": [{"label": n, "value": v, "default": v == now_} for n, v in _INSP_KINDS]}]}
     return [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
-        {"type": 10, "content": body[:3900]}, {"type": 14, "divider": True, "spacing": 1}, nav]}]
+        {"type": 10, "content": body[:3900]}, {"type": 14, "divider": True, "spacing": 1}, kinds, nav]}]
 
-async def build_inspect_item_components(uid: str, name: str, days: int | None) -> list:
+_INSP_BAGS = ("ammo_inv", "items", "crate_inv", "myth_items", "healing_inv", "shards", "crystals", "gemstones")
+
+
+def build_inspect_item_pick(admin_id: str, uid: str, note: str = "") -> list:
+    """Which item? What they hold as a list, anything else by name."""
+    d = data[uid]
+    held = sorted(((k, int(v)) for b in _INSP_BAGS for k, v in (d.get(b) or {}).items() if v and b not in ("shards", "crystals", "gemstones")),
+                  key=lambda kv: -kv[1])
+    held = list(dict([*reversed([(t, 1) for t in d.get("owned_tools") or []]), *held]).items())[:25]
+    rows = [{"type": 1, "components": [_insp_btn("Type a name", f"form:item:{uid}", admin_id, 1, "🔎"), _insp_btn("◀ Player", f"user:{uid}", admin_id)]}]
+    if held:
+        rows.insert(0, {"type": 1, "components": [{"type": 3, "custom_id": f"insp:itempick:{uid}:{admin_id}", "placeholder": "Something they hold",
+            "min_values": 1, "max_values": 1, "options": [{"label": f"{k} ×{v:,}"[:100], "value": k[:100]} for k, v in held]}]})
+    return _insp_panel(f"### 🎯 {get_username(uid)}: which item?\nSee how they got it and where it went." + (f"\n\n{note}" if note else ""), rows, 0x9B59B6)
+
+
+async def build_inspect_item_components(uid: str, name: str, days: int | None, admin_id: str = "") -> list:
     d = data[uid]
     prov = await backend.item_provenance(uid, name, days)
     have = 0
-    for key in ("ammo_inv", "items", "crate_inv", "myth_items", "healing_inv", "shards", "crystals", "gemstones"):
+    for key in _INSP_BAGS:
         have += int((d.get(key) or {}).get(name, 0))
     if name in (d.get("owned_tools") or []):
         have += 1
@@ -30191,143 +30184,39 @@ async def build_inspect_item_components(uid: str, name: str, days: int | None) -
             f"**Latest changes**\n{recent}\n\n"
             f"-# Not seeing the history you expect? Item tracking only starts when the ledger shipped, "
             f"and plain hunting spend is not logged.")
-    return [{"type": 17, "accent_color": 0x9B59B6, "spoiler": False, "components": [
-        {"type": 10, "content": body[:3900]}]}]
+    return _insp_panel(body, [{"type": 1, "components": [_insp_btn("Another item", f"item:{uid}", admin_id, 1, "📦"),
+                                                         _insp_btn("◀ Player", f"user:{uid}", admin_id)]}], 0x9B59B6)
 
 # ── commands ──────────────────────────────────
 
-inspect_group = app_commands.Group(
-    name="inspect",
-    description="Admin: look up players, their history and how they got things",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
-)
+_INSP_KINDS = [("Everything", "all"), ("Money and gems", "cash"), ("Items only", "items"),
+               *[(c.name, c.value) for c in _INSPECT_KIND_CHOICES if c.value != "all"]]
+_INSP_KIND_SETS = {"items": ["ammo", "crate", "item", "trophy", "shard", "crystal", "gemstone", "heal", "tool"], "cash": ["money", "gems"]}
 
-async def _insp_open(interaction: discord.Interaction, user: str):
-    """Defer privately and resolve the target; returns uid or None (already answered)."""
-    await interaction.response.defer(ephemeral=True)
-    uid, why = _insp_resolve(user)
-    if not uid:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
-        return None
-    return uid
 
-@inspect_group.command(name="user", description="Admin: a player's full overview — stats, inventory, 24h money flow")
-@app_commands.check(is_admin)
-@app_commands.describe(user="Player ID, @mention or name")
-@app_commands.autocomplete(user=_insp_user_autocomplete)
-async def inspect_user_cmd(interaction: discord.Interaction, user: str):
-    uid = await _insp_open(interaction, user)
-    if uid:
-        await send_v2_followup(interaction, await build_inspect_user_components(str(interaction.user.id), uid), ephemeral=True)
+def build_inspect_bio(admin_id: str, uid: str, removed: str = "") -> list:
+    bio = removed or data[uid].get("bio", "") or ""
+    body = (f"### {emoji('label')} {get_username(uid)}'s bio\n-# `{uid}`\n{'Removed. It said:' if removed else 'Current bio:'}\n"
+            + (f"```\n{bio.replace(chr(96), chr(39))}\n```" if bio else "*(empty)*"))
+    return _insp_panel(body, [{"type": 1, "components": [
+        *([_insp_btn("Remove bio", f"biodel:{uid}", admin_id, 4)] if bio and not removed else []), _insp_btn("◀ Player", f"user:{uid}", admin_id)]}])
 
-@inspect_group.command(name="log", description="Admin: a player's money / gem / item history, with search")
-@app_commands.check(is_admin)
-@app_commands.describe(user="Player ID, @mention or name", kind="Only this kind of change",
-                       search="Match a source (e.g. shop, giveaway) or item name", days="Only the last N days")
-@app_commands.choices(kind=_INSPECT_KIND_CHOICES)
-@app_commands.autocomplete(user=_insp_user_autocomplete)
-async def inspect_log_cmd(interaction: discord.Interaction, user: str, kind: str = "all", search: str = "",
-                          days: app_commands.Range[int, 1, 365] = None):
-    uid = await _insp_open(interaction, user)
-    if not uid:
-        return
-    admin_id = str(interaction.user.id)
-    _insp_state[admin_id] = {"target": uid, "kinds": None if kind == "all" else [kind],
-                             "search": search.strip(), "days": days, "page": 0}
-    await send_v2_followup(interaction, await build_inspect_log_components(admin_id), ephemeral=True)
 
-@inspect_group.command(name="bio", description="Admin: read a player's profile bio, or remove it")
-@app_commands.check(is_admin)
-@app_commands.describe(user="Player ID, @mention or name", clear="Remove their bio")
-@app_commands.autocomplete(user=_insp_user_autocomplete)
-async def inspect_bio_cmd(interaction: discord.Interaction, user: str, clear: bool = False):
-    uid = await _insp_open(interaction, user)
-    if not uid:
-        return
-    old = data[uid].get("bio", "") or ""
-    if clear and old:
-        async with user_transaction(uid):
-            data[uid]["bio"] = ""
-            mark_user_dirty(uid)
-        admin_audit(interaction.user.id, "clear_bio", f"{uid}: {old[:150]!r}")
-    shown = "Removed. It said:" if (clear and old) else "Current bio:"
-    await send_ephemeral_v2(interaction, f"### {emoji('label')} {get_username(uid)} — bio\n-# `{uid}`\n{shown}\n"
-                            + (f"```\n{old.replace(chr(96), chr(39))}\n```" if old else "*(empty)*"), 0x3498DB)
-
-@inspect_group.command(name="item", description="Admin: how a player got (and lost) one specific item or ammo")
-@app_commands.check(is_admin)
-@app_commands.describe(user="Player ID, @mention or name", name="Item, ammo, crate, trophy or tool name",
-                       days="Only the last N days")
-@app_commands.autocomplete(user=_insp_user_autocomplete, name=_insp_item_autocomplete)
-async def inspect_item_cmd(interaction: discord.Interaction, user: str, name: str,
-                           days: app_commands.Range[int, 1, 365] = None):
-    uid = await _insp_open(interaction, user)
-    if not uid:
-        return
-    match = _gw_match_name(_insp_item_names(), name) or name.strip()
-    await send_v2_followup(interaction, await build_inspect_item_components(uid, match, days), ephemeral=True)
-
-@inspect_group.command(name="who", description="Admin: who has been getting a lot of one item lately, and from where")
-@app_commands.check(is_admin)
-@app_commands.describe(name="Item, ammo, crate, trophy or tool name", days="Look back this many days")
-@app_commands.autocomplete(name=_insp_item_autocomplete)
-async def inspect_who_cmd(interaction: discord.Interaction, name: str, days: app_commands.Range[int, 1, 90] = 7):
-    await interaction.response.defer(ephemeral=True)
+async def build_inspect_who(admin_id: str, name: str, days: int) -> list:
     match = _gw_match_name(_insp_item_names(), name) or name.strip()
     rows = await backend.item_who(match, days)
     if not rows:
-        await send_ephemeral_v2(interaction, f"No recorded changes to **{match}** in the last {days} days.", 0xE67E22)
-        return
+        return build_inspect_home(admin_id, f"No recorded changes to **{match[:80]}** in the last {days} days.")
     lines = [f"{i}. `{get_username(r['user_id'])}` (`{r['user_id']}`) — **+{r['gained']:,}** / −{r['spent']:,} "
              f"· mostly `{r['top_source']}` ({r['top_amount']:,})" for i, r in enumerate(rows, 1)]
-    await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x9B59B6, "spoiler": False, "components": [
-        {"type": 10, "content": f"### 🎯 Who got **{match}** — last {days}d\n" + "\n".join(lines)[:3800]}]}], ephemeral=True)
+    people = [r["user_id"] for r in rows if r["user_id"] in data][:25]
+    return _insp_panel(f"### 🎯 Who got **{match}**, last {days}d\n" + "\n".join(lines)[:3800], [
+        *([{"type": 1, "components": [{"type": 3, "custom_id": f"insp:pick:{admin_id}", "placeholder": "Open a player", "min_values": 1, "max_values": 1,
+            "options": [{"label": get_username(u)[:100], "value": u, "description": u} for u in people]}]}] if people else []),
+        {"type": 1, "components": [_insp_btn("Another item", "form:who:0", admin_id, 1, "🎯"), _insp_btn("◀ Inspect", "home", admin_id)]}], 0x9B59B6)
 
-@inspect_group.command(name="search", description="Admin: find players by name or ID")
-@app_commands.check(is_admin)
-@app_commands.describe(query="Part of a name or an ID", sort="How to order the matches")
-@app_commands.choices(sort=[app_commands.Choice(name=n, value=v) for n, v in
-                            (("Level", "level"), ("Money", "money"), ("Gems", "gems"), ("Name", "name"))])
-async def inspect_search_cmd(interaction: discord.Interaction, query: str, sort: str = "level"):
-    await interaction.response.defer(ephemeral=True)
-    q = query.strip().lower()
-    hits = [(u, d) for u, d in data.items() if q and (q in str(d.get("username", "")).lower() or u.startswith(q))]
-    key = {"level": lambda x: -x[1].get("level", 1), "money": lambda x: -x[1].get("money", 0),
-           "gems": lambda x: -x[1].get("gems", 0), "name": lambda x: str(x[1].get("username", "")).lower()}[sort]
-    hits.sort(key=key)
-    if not hits:
-        await send_ephemeral_v2(interaction, f"No players match `{query}`.", 0xE67E22)
-        return
-    lines = [f"`{d.get('username', '?')}` (`{u}`) — Lv **{d.get('level', 1):,}** · ◈ {d.get('money', 0):,} · "
-             f"💎 {d.get('gems', 0):,}" + (" · `BANNED`" if is_banned(u) else "") + (" · `TESTER`" if d.get("is_tester") else "")
-             for u, d in hits[:20]]
-    more = f"\n-# …and {len(hits) - 20} more — narrow the search." if len(hits) > 20 else ""
-    await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
-        {"type": 10, "content": f"### {emoji('search_alt')} {len(hits)} match(es) for `{query}`\n" + "\n".join(lines) + more}]}], ephemeral=True)
 
-@inspect_group.command(name="export", description="Admin: download a player's full log as a text file")
-@app_commands.check(is_admin)
-@app_commands.describe(user="Player ID, @mention or name", days="Look back this many days (default 7)")
-@app_commands.autocomplete(user=_insp_user_autocomplete)
-async def inspect_export_cmd(interaction: discord.Interaction, user: str, days: app_commands.Range[int, 1, 90] = 7):
-    uid = await _insp_open(interaction, user)
-    if not uid:
-        return
-    rows, total = await backend.ledger_query(uid, days=days, limit=5000, offset=0)
-    head = f"Ledger for {get_username(uid)} ({uid}) — last {days} days — {total:,} entries" + \
-           (f" (showing newest {len(rows):,})" if total > len(rows) else "")
-    text = head + "\n" + "-" * len(head) + "\n" + "\n".join(_insp_export_line(r) for r in rows)
-    admin_audit(interaction.user.id, "inspect_export", f"{uid} {days}d")
-    await interaction.followup.send(content=f"📄 {head}", ephemeral=True,
-                                    file=discord.File(io.BytesIO(text.encode("utf-8")), filename=f"ledger_{uid}.txt"))
-
-@inspect_group.command(name="actions", description="Admin: recent admin actions (bans, grants, giveaways…)")
-@app_commands.check(is_admin)
-@app_commands.describe(search="Only lines containing this", count="How many (default 15)")
-async def inspect_actions_cmd(interaction: discord.Interaction, search: str = "",
-                              count: app_commands.Range[int, 1, 40] = 15):
-    await interaction.response.defer(ephemeral=True)
+def build_inspect_actions(admin_id: str, search: str = "", count: int = 15) -> list:
     try:
         with open(ADMIN_LOG_FILE, "r", encoding="utf-8") as f:
             raw = f.readlines()[-3000:]
@@ -30344,21 +30233,105 @@ async def inspect_actions_cmd(interaction: discord.Interaction, search: str = ""
             out.append(txt)
         if len(out) >= count:
             break
-    await send_ephemeral_v2(interaction, "### 🧾 Admin actions\n" + ("\n".join(out) or "-# Nothing matches."), 0x3498DB)
+    return _insp_panel("### 🧾 Admin actions\n" + (f"-# Containing `{search[:60]}`\n" if search else "") + ("\n".join(out) or "-# Nothing matches."), [
+        {"type": 1, "components": [_insp_btn("Search", "form:actions:0", admin_id, 1, "🔎"), _insp_btn("◀ Inspect", "home", admin_id)]}])
 
-@inspect_group.command(name="economy", description="Admin: how much money or gems the game is creating and removing")
-@app_commands.check(is_admin)
-@app_commands.describe(currency="Money or gems")
-@app_commands.choices(currency=[app_commands.Choice(name="Money (◈)", value="money"),
-                                app_commands.Choice(name="Gems", value="gems")])
-async def inspect_economy_cmd(interaction: discord.Interaction, currency: str = "money"):
-    await interaction.response.defer(ephemeral=True)
+
+async def build_inspect_economy(admin_id: str, currency: str = "money") -> list:
     icon = "◈" if currency == "money" else (emoji("gem") or "💎")
     text = _currency_balance_block(currency, icon, "Money" if currency == "money" else "Gems") + "\n" + \
         await _currency_flow_block(currency, icon)
-    await send_ephemeral_v2(interaction, f"### 📊 {currency.title()} economy\n{text}"[:3900], 0x3498DB)
+    return _insp_panel(f"### 📊 {currency.title()} economy\n{text}", [{"type": 1, "components": [
+        _insp_btn("Money", "eco:money", admin_id, 1 if currency == "money" else 2),
+        _insp_btn("Gems", "eco:gems", admin_id, 1 if currency == "gems" else 2), _insp_btn("◀ Inspect", "home", admin_id)]}])
 
-_add_staff_command(inspect_group)
+
+async def _insp_export(interaction: discord.Interaction, uid: str, days: int) -> None:
+    rows, total = await backend.ledger_query(uid, days=days, limit=5000, offset=0)
+    head = f"Ledger for {get_username(uid)} ({uid}) — last {days} days — {total:,} entries" + \
+           (f" (showing newest {len(rows):,})" if total > len(rows) else "")
+    text = head + "\n" + "-" * len(head) + "\n" + "\n".join(_insp_export_line(r) for r in rows)
+    admin_audit(interaction.user.id, "inspect_export", f"{uid} {days}d")
+    if not interaction.response.is_done():
+        await interaction.response.defer()
+    await interaction.followup.send(content=f"📄 {head}", ephemeral=True,
+                                    file=discord.File(io.BytesIO(text.encode("utf-8")), filename=f"ledger_{uid}.txt"))
+
+
+# mode -> (form title, [(label, placeholder, required, default)])
+_INSP_FORMS = {
+    "find":    ("Find a player",   [("Name, ID or @mention", "Part of the name is enough", True, "")]),
+    "log":     ("Search history",  [("Item or source (empty = everything)", "e.g. shop, giveaway, Lead Ball", False, ""),
+                                    ("Only the last N days (empty = all)", "1 to 365", False, "")]),
+    "item":    ("Which item?",     [("Item, ammo, crate, trophy or tool", "Part of the name is enough", True, ""),
+                                    ("Only the last N days (empty = all)", "1 to 365", False, "")]),
+    "who":     ("Who got an item", [("Item, ammo, crate, trophy or tool", "Part of the name is enough", True, ""),
+                                    ("Look back this many days", "1 to 90", False, "7")]),
+    "export":  ("Export history",  [("Look back this many days", "1 to 90", False, "7")]),
+    "actions": ("Admin actions",   [("Containing (empty = everything)", "e.g. ban, giveaway, a player ID", False, ""),
+                                    ("How many", "1 to 40", False, "15")]),
+}
+
+
+class InspectModal(_V2Modal, title="Inspect"):
+    def __init__(self, admin_id: str, mode: str, uid: str):
+        title, fields = _INSP_FORMS[mode]
+        super().__init__(title=title)
+        self.admin_id, self.mode, self.uid = str(admin_id), mode, uid
+        self.inputs = [discord.ui.TextInput(label=l, placeholder=p, required=r, default=v or None, max_length=100) for l, p, r, v in fields]
+        for i in self.inputs:
+            self.add_item(i)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        a = self.admin_id
+        if str(interaction.user.id) != a or a not in BOT_ADMIN_ID:
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Admins only.", 0xE74C3C)
+            return
+        v = [(i.value or "").strip() for i in self.inputs]
+
+        def num(text: str, default, top: int):
+            return max(1, min(top, int(text))) if text.isdigit() else default
+        if self.mode == "find":
+            await smart_update_v2(interaction, await _insp_find(a, v[0]))
+        elif self.mode == "who":
+            await smart_update_v2(interaction, await build_inspect_who(a, v[0], num(v[1], 7, 90)))
+        elif self.mode == "actions":
+            await smart_update_v2(interaction, build_inspect_actions(a, v[0], num(v[1], 15, 40)))
+        elif self.uid not in data:
+            await send_ephemeral_v2(interaction, "That player no longer exists.", 0xE74C3C)
+        elif self.mode == "export":
+            await _insp_export(interaction, self.uid, num(v[0], 7, 90))
+        elif self.mode == "item":
+            match = _gw_match_name(_insp_item_names(), v[0]) or v[0]
+            await smart_update_v2(interaction, await build_inspect_item_components(self.uid, match, num(v[1], None, 365), a))
+        else:
+            st = _insp_state.get(a)
+            kinds = st["kinds"] if st and st["target"] == self.uid else None
+            _insp_state[a] = {"target": self.uid, "kinds": kinds, "search": v[0], "days": num(v[1], None, 365), "page": 0}
+            await smart_update_v2(interaction, await build_inspect_log_components(a))
+
+
+async def _insp_find(admin_id: str, text: str) -> list:
+    """One clear match opens the player, several show a list to pick from."""
+    uid, _ = _insp_resolve(text)
+    if uid:
+        return await build_inspect_user_components(admin_id, uid)
+    _insp_search_state[admin_id] = (text, _insp_search_state.get(admin_id, ("", "level"))[1])
+    return build_inspect_search(admin_id)
+
+
+@app_commands.command(name="inspect", description="Staff: look up a player and how they got things")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+@app_commands.check(is_admin)
+@app_commands.describe(user="Player ID, @mention or name (leave empty for the menu)")
+@app_commands.autocomplete(user=_insp_user_autocomplete)
+async def inspect_cmd(interaction: discord.Interaction, user: str = None):
+    await interaction.response.defer(ephemeral=True)
+    a = str(interaction.user.id)
+    await send_v2_followup(interaction, await _insp_find(a, user) if user else build_inspect_home(a), ephemeral=True)
+
+_add_staff_command(inspect_cmd)
 
 # ─────────────────────────────────────────────
 # CONNECTION STATUS  ·  "is the bot up, and is everything it talks to connected?"
@@ -30367,7 +30340,7 @@ _add_staff_command(inspect_group)
 # bot comes online (and how long it was down), reconnects after a gateway drop, has been cut off
 # for more than STATUS_DISCONNECT_GRACE seconds (website notices only with STATUS_NOTIFY_WEBSITE=1). Ordinary
 # boots and shutdowns (every deploy) stay silent unless STATUS_NOTIFY_BOOT=1; a boot after a
-# 10+ minute outage still speaks up. STATUS_NOTIFY=0 turns every message off. /inspect status shows
+# 10+ minute outage still speaks up. STATUS_NOTIFY=0 turns every message off. /inspect → Connection shows
 # the same report on demand. A crash can't announce itself — the next boot reports the downtime.
 
 try:
@@ -30379,7 +30352,7 @@ STATUS_NOTIFY = (os.getenv("STATUS_NOTIFY", "1").strip().lower() not in ("0", "f
 # Problems always get through: a long outage before this boot, connection lost, website down.
 STATUS_NOTIFY_BOOT = (os.getenv("STATUS_NOTIFY_BOOT", "0").strip().lower() in ("1", "true", "yes", "on"))
 # The website-leaderboard "not connected" / "connected again" notices are OFF unless STATUS_NOTIFY_WEBSITE=1
-# (the site being down is not the bot's problem, and the warning was noise). /inspect status still shows it.
+# (the site being down is not the bot's problem, and the warning was noise). /inspect → Connection still shows it.
 STATUS_NOTIFY_WEBSITE = (os.getenv("STATUS_NOTIFY_WEBSITE", "0").strip().lower() in ("1", "true", "yes", "on"))
 STATUS_LONG_DOWNTIME = 600        # a boot after at least this long offline is worth a message
 STATUS_DISCONNECT_GRACE = 90      # seconds of dead gateway before we say so
@@ -30419,7 +30392,7 @@ def _website_line(pub, name: str) -> str:
     return f"⚠️ {name}: **not connected**"
 
 def status_report() -> str:
-    """The multi-line 'what is connected' block, shared by the notices and /inspect status."""
+    """The multi-line 'what is connected' block, shared by the notices and /inspect → Connection."""
     ms = _gateway_latency_ms()
     down = _conn["down_since"]
     gw = (f"✅ Discord: connected ({ms} ms)" if down == 0 and ms is not None
@@ -30585,43 +30558,66 @@ async def on_disconnect():
 async def on_resumed():
     await status_recovered()
 
-@inspect_group.command(name="status", description="Admin: is the bot connected? Discord, database, website, staff commands")
-@app_commands.check(is_admin)
-async def inspect_status_cmd(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True)
+def build_inspect_status(admin_id: str) -> list:
     ev = "\n".join(f"<t:{t}:R> {txt}" for t, txt in reversed(_conn["events"][-8:])) or "-# nothing yet"
     dest = f"<#{STATUS_CHANNEL_ID}>" if STATUS_CHANNEL_ID else "a DM to the owner"
-    await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
-        {"type": 10, "content": f"### 📡 Connection status\n{status_report()}"},
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 10, "content": f"**Recent events**\n{ev}\n\n-# Notices go to {dest}"
-                                f"{'' if STATUS_NOTIFY else ' — currently OFF (STATUS_NOTIFY=0)'}."}]}], ephemeral=True)
+    return _insp_panel(f"### 📡 Connection status\n{status_report()}\n\n**Recent events**\n{ev}\n\n-# Notices go to {dest}"
+                       f"{'' if STATUS_NOTIFY else ', currently OFF (STATUS_NOTIFY=0)'}.",
+                       [{"type": 1, "components": [_insp_btn("Refresh", "status", admin_id), _insp_btn("◀ Inspect", "home", admin_id)]}])
 
 
-async def _insp_component(interaction: discord.Interaction, parts: list[str]) -> None:
-    """insp:<log|user>:<action>:<target>:<admin>  — the panels' buttons (admins only)."""
+async def _insp_component(interaction: discord.Interaction, parts: list[str], values: list = ()) -> None:
+    """insp:<what>:...:<admin>: every button, menu and form of /inspect (admins only)."""
     admin_id = parts[-1]
     if str(interaction.user.id) != admin_id or admin_id not in BOT_ADMIN_ID:
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Admins only.", 0xE74C3C)
         return
-    if parts[1] == "user":
-        uid = parts[2]
-        if uid not in data:
-            await send_ephemeral_v2(interaction, "That player no longer exists.", 0xE74C3C)
-            return
-        await smart_update_v2(interaction, await build_inspect_user_components(admin_id, uid))
+    sub, picked = parts[1], (values[0] if values else "")
+    if sub == "form":
+        await interaction.response.send_modal(InspectModal(admin_id, parts[2], parts[3]))
         return
-    act, uid = parts[2], parts[3]
+    show = functools.partial(smart_update_v2, interaction)
+    if sub == "home":
+        return await show(build_inspect_home(admin_id))
+    if sub == "eco":
+        return await show(await build_inspect_economy(admin_id, "gems" if parts[2] == "gems" else "money"))
+    if sub == "status":
+        return await show(build_inspect_status(admin_id))
+    if sub == "sort":
+        _insp_search_state[admin_id] = (_insp_search_state.get(admin_id, ("", ""))[0], picked if picked in _INSP_SORTS else "level")
+        return await show(build_inspect_search(admin_id))
+    uid = picked if sub == "pick" else parts[3] if sub == "log" else parts[2]
+    if uid not in data:
+        await send_ephemeral_v2(interaction, "That player no longer exists.", 0xE74C3C)
+        return
+    if sub in ("user", "pick"):
+        return await show(await build_inspect_user_components(admin_id, uid))
+    if sub == "item":
+        return await show(build_inspect_item_pick(admin_id, uid))
+    if sub == "itempick":
+        return await show(await build_inspect_item_components(uid, picked, None, admin_id))
+    if sub == "bio":
+        return await show(build_inspect_bio(admin_id, uid))
+    if sub == "biodel":
+        async with user_transaction(uid):
+            old = data[uid].get("bio", "") or ""
+            data[uid]["bio"] = ""
+            mark_user_dirty(uid)
+        if old:
+            admin_audit(interaction.user.id, "clear_bio", f"{uid}: {old[:150]!r}")
+        return await show(build_inspect_bio(admin_id, uid, old))
+    act = picked if sub == "kind" else parts[2]
     st = _insp_state.get(admin_id)
-    if act in ("open", "items", "cash") or not st or st["target"] != uid:
-        kinds = {"items": ["ammo", "crate", "item", "trophy", "shard", "crystal", "gemstone", "heal", "tool"],
-                 "cash": ["money", "gems"]}.get(act)
-        st = _insp_state[admin_id] = {"target": uid, "kinds": kinds, "search": "", "days": None, "page": 0}
+    if sub == "kind" and st and st["target"] == uid:
+        st["kinds"], st["page"] = _INSP_KIND_SETS.get(act) or (None if act == "all" else [act]), 0
+    elif sub == "kind" or act in ("open", "items", "cash") or not st or st["target"] != uid:
+        kinds = _INSP_KIND_SETS.get(act) or ([act] if sub == "kind" and act != "all" else None)
+        _insp_state[admin_id] = {"target": uid, "kinds": kinds, "search": "", "days": None, "page": 0}
     elif act == "prev":
         st["page"] = max(0, st["page"] - 1)
     elif act == "next":
         st["page"] += 1
-    await smart_update_v2(interaction, await build_inspect_log_components(admin_id))
+    await show(await build_inspect_log_components(admin_id))
 
 
 
@@ -30688,99 +30684,76 @@ async def session_stop_cmd(interaction: discord.Interaction):
 bot.tree.add_command(session_group)
 
 
-bot_group = app_commands.Group(
-    name="bot",
-    description="Admin bot controls",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
-)
+# /bot opens the admin panel; everything that used to be its own subcommand is a button or a menu entry in there.
 
-@bot_group.command(name="seasonbanner", description="Set the season pass background image (a direct image link)")
-@app_commands.check(is_admin)
-@app_commands.describe(url="A direct link to the image (e.g. a Discord attachment link). Empty clears it.")
-async def season_banner_cmd(interaction: discord.Interaction, url: str = ""):
-    global SEASON_BANNER_URL, _season_banner_img, _season_banner_src
-    SEASON_BANNER_URL = url.strip()
-    _season_banner_img, _season_banner_src = None, ""
-    save_config()
-    await interaction.response.defer(ephemeral=True)
-    await season_fetch_banner()
-    ok = _season_banner_img is not None
-    await send_ephemeral_v2(interaction, (f"{emoji('check_mark')} Season background set ({_season_banner_img.width}×{_season_banner_img.height})."
-                                          if ok else f"{emoji('warning')} Saved, but I couldn't load that image — the pass will use the plain background."
-                                          if SEASON_BANNER_URL else f"{emoji('check_mark')} Season background cleared."),
-                            0x2ECC71 if ok or not SEASON_BANNER_URL else 0xE67E22)
+class AdminSeasonPictureModal(_V2Modal, title="Season picture"):
+    url_in = discord.ui.TextInput(label="Direct image link (empty = no picture)", required=False, max_length=1000,
+                                  placeholder="e.g. a Discord attachment link")
+
+    def __init__(self, admin_id: str):
+        super().__init__()
+        self.admin_id = str(admin_id)
+        self.url_in.default = SEASON_BANNER_URL[:1000] or None
+
+    async def on_submit(self, interaction: discord.Interaction):
+        global SEASON_BANNER_URL, _season_banner_img, _season_banner_src
+        if not is_admin(interaction):
+            return
+        SEASON_BANNER_URL = (self.url_in.value or "").strip()
+        _season_banner_img, _season_banner_src = None, ""
+        save_config()
+        admin_audit(self.admin_id, "season_picture", SEASON_BANNER_URL[:150] or "cleared")
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+        await season_fetch_banner()
+        img = _season_banner_img
+        await _refresh_admin(interaction, self.admin_id, "home", (
+            f"{emoji('check_mark')} Season picture set ({img.width}×{img.height})." if img is not None else
+            f"{emoji('warning')} Saved, but I couldn't load that image. The pass will use the plain background." if SEASON_BANNER_URL else
+            f"{emoji('check_mark')} Season picture cleared."))
 
 
-@bot_group.command(name="devmail", description="Sets the developer mail message")
-@app_commands.check(is_admin)
-@app_commands.describe(message="The developer mail message")
-async def setdevmail_cmd(interaction: discord.Interaction, message: str = ""):
-    global DEV_MAIL
-    user_id  = str(interaction.user.id)
-    init_user(user_id)
-    new_mail = message.strip()
-    old_mail = DEV_MAIL
-    changed  = new_mail != old_mail
-    DEV_MAIL = new_mail
-    save_config()
-    async with user_transaction(user_id):
-        if changed or not DEV_MAIL:
-            for uid in data:
-                data[uid]["mail_dev_content_read"] = ""
-                data[uid]["mail_dev_notice_seen"]  = ""
-    await interaction.response.defer(ephemeral=True)
-    await send_ephemeral_v2(interaction,
-        f"### {emoji('announcement')} Dev Mail Set\n{DEV_MAIL if DEV_MAIL else 'Dev mail cleared.'}", 0x2ECC71)
+class AdminDevMailModal(_V2Modal, title="Message to all players"):
+    msg_in = discord.ui.TextInput(label="Shown in everyone's mail (empty = none)", style=discord.TextStyle.paragraph, required=False, max_length=3000)
 
-@bot_group.command(name="ban", description="Ban a user from using the bot")
-@app_commands.check(is_admin)
-@app_commands.describe(
-    user_id="Discord user ID to ban",
-    days="Duration in days (0 = permanent)",
-    reason="Reason for the ban",
-)
-async def ban_cmd(interaction: discord.Interaction, user_id: str, days: int, reason: str):
-    if not user_id.isdigit():
-        await interaction.response.defer(ephemeral=True)
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Invalid user ID.", 0xE74C3C)
-        return
-    await _apply_ban(user_id, days, reason.strip(), by=interaction.user.id)
-    duration_str = f"**{days} days**" if days > 0 else "**Permanent**"
-    await interaction.response.defer(ephemeral=True)
-    await send_ephemeral_v2(interaction,
-        f"### `🔨` User Banned\n"
-        f"<@{user_id}> has been banned.\n"
-        f"Duration: {duration_str}\nReason: {reason}", 0xE74C3C)
+    def __init__(self, admin_id: str):
+        super().__init__()
+        self.admin_id = str(admin_id)
+        self.msg_in.default = DEV_MAIL[:3000] or None
 
-@bot_group.command(name="unban", description="Unban a user")
-@app_commands.check(is_admin)
-@app_commands.describe(user_id="Discord user ID to unban")
-async def unban_cmd(interaction: discord.Interaction, user_id: str):
-    if not user_id.isdigit() or user_id not in data:
-        await interaction.response.defer(ephemeral=True)
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} User not found.", 0xE74C3C)
-        return
-    async with user_transaction(user_id):
-        data[user_id]["ban"]["active"] = False
-    await interaction.response.defer(ephemeral=True)
-    await send_ephemeral_v2(interaction,
-        f"### {emoji('check_mark')} User Unbanned\n<@{user_id}> has been unbanned.", 0x2ECC71)
+    async def on_submit(self, interaction: discord.Interaction):
+        global DEV_MAIL
+        if not is_admin(interaction):
+            return
+        new_mail = (self.msg_in.value or "").strip()
+        changed, DEV_MAIL = new_mail != DEV_MAIL, new_mail
+        save_config()
+        admin_audit(self.admin_id, "dev_mail", new_mail[:150] or "cleared")
+        async with user_transaction(self.admin_id):
+            if changed or not DEV_MAIL:
+                for uid in data:
+                    data[uid]["mail_dev_content_read"] = ""
+                    data[uid]["mail_dev_notice_seen"]  = ""
+        await _refresh_admin(interaction, self.admin_id, "home",
+                             f"### {emoji('announcement')} Message to all players\n{DEV_MAIL or 'Cleared.'}"[:2500])
 
-@bot_group.command(name="warn", description="Warn a user")
-@app_commands.check(is_admin)
-@app_commands.describe(user_id="Discord user ID to warn", reason="Reason for the warning")
-async def warn_cmd(interaction: discord.Interaction, user_id: str, reason: str):
-    if not user_id.isdigit():
-        await interaction.response.defer(ephemeral=True)
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Invalid user ID.", 0xE74C3C)
-        return
-    warn_count = await _apply_warn(user_id, reason.strip(), by=interaction.user.id)
-    await interaction.response.defer(ephemeral=True)
-    await send_ephemeral_v2(interaction,
-        f"### {emoji('warning')} User Warned\n"
-        f"<@{user_id}> has been warned.\n"
-        f"Reason: {reason}\nTotal warnings: **{warn_count}**", 0xF1C40F)
+
+class AdminFunnelModal(_V2Modal, title="New player funnel"):
+    days_in = discord.ui.TextInput(label="Players who joined in the last N days", default="30", max_length=3, placeholder="1 to 365")
+
+    def __init__(self, admin_id: str):
+        super().__init__()
+        self.admin_id = str(admin_id)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not is_admin(interaction):
+            return
+        t = self.days_in.value.strip()
+        await smart_update_v2(interaction, [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
+            {"type": 10, "content": (await _funnel_report_text(max(1, min(365, int(t))) if t.isdigit() else 30))[:3900]},
+            {"type": 14, "divider": True, "spacing": 1},
+            _admin_row(_admin_btn("Other days", f"admin:modal:funnel:{self.admin_id}", 1),
+                       _admin_btn("◀ Server Info", f"admin:nav:info:{self.admin_id}"))]}])
 
 def _currency_balance_block(field: str, icon: str, label: str) -> str:
     """One currency's balance distribution — sync, reads only live player data.
@@ -30836,22 +30809,10 @@ async def _currency_flow_block(currency: str, icon: str) -> str:
         f"**Top spend sources (all-time):**\n{_src_lines(s['top_spend'])}"
     )
 
-async def _economy_dashboard_text() -> str:
-    gem_icon = emoji("gem") or "💎"
-    money = _currency_balance_block("money", "◈", "Money") + "\n" + await _currency_flow_block("money", "◈")
-    gems  = _currency_balance_block("gems", gem_icon, "Gems") + "\n" + await _currency_flow_block("gems", gem_icon)
-    return f"### `📊` Economy Dashboard\n\n{money}\n\n{gems}"
-
-@bot_group.command(name="economy", description="Economy diagnostics")
-@app_commands.check(is_admin)
-async def economy_cmd(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True)
-    await send_ephemeral_v2(interaction, await _economy_dashboard_text(), 0x3498DB)
-
 async def _funnel_report_text(since_days: int) -> str:
     steps = await backend.funnel_report(since_days)
     base = steps[0]["count"]
-    lines = [f"### `📉` Acquisition → Retention Funnel — last {since_days}d\n"]
+    lines = [f"### 📉 New players, step by step (last {since_days} days)\n"]
     if base == 0:
         lines.append("-# No new players joined in this window.")
         return "\n".join(lines)
@@ -30873,14 +30834,6 @@ async def _funnel_report_text(since_days: int) -> str:
         "the engagement gate before D1/D3/D7."
     )
     return "\n".join(lines)
-
-@bot_group.command(name="funnel", description="Admin: acquisition & retention funnel")
-@app_commands.describe(days="Cohort window in days (players who joined this recently)")
-@app_commands.check(is_admin)
-async def funnel_cmd(interaction: discord.Interaction, days: int = 30):
-    await interaction.response.defer(ephemeral=True)
-    days = max(1, min(365, days))
-    await send_ephemeral_v2(interaction, await _funnel_report_text(days), 0x3498DB)
 
 # ─────────────────────────────────────────────
 # ADMIN CONTROL PANEL  (/admin)
@@ -30914,7 +30867,7 @@ _ADMIN_SECTIONS = [
     ("world",    "earth",                    "World & State",  "Biome, cooldowns, verify lock, idle"),
     ("player",   "shield",                   "Moderation",     "Lookup, ban, unban, warn, clear warnings"),
     ("danger",   "skull_and_crossbones",     "Danger Zone",    "Reset or delete an entire account"),
-    ("events",   "party_popper",             "Events",         "Start / stop the Admin's Day Off buff"),
+    ("events",   "party_popper",             "Events",         "Start or stop an event"),
     ("maint",    "wrench",                   "Maintenance",    "Maintenance mode & warnings"),
     ("info",     "bar_chart",                "Server Info",    "Economy dashboard & roster counts"),
 ]
@@ -30945,14 +30898,14 @@ _ADMIN_SECTION_ACTIONS: dict[str, list[tuple[str, str, str]]] = {
         ("grant_tool",      "wrench",       "Grant a tool"),
         ("grant_all_tools", "toolbox",      "Grant every tool"),
         ("set_vehicle",     "jeep",         "Set vehicle"),
-        ("give_item",       "animal_fallback", "Give animal(s) to inventory"),
+        ("give_item",       "animal_fallback", "Give animals to inventory"),
         ("clear_inventory", "trash",        "Clear the animal inventory"),
         ("clear_crates",    "trash",        "Clear all crates"),
         ("give_ammo",       "pistol",       "Give ammo"),
-        ("give_crate",      "package",      "Give crate(s)"),
-        ("refund_crates",   "package",      "Refund crate(s) to a player"),
-        ("give_shard",      "gem",          "Give shard(s) (by rarity)"),
-        ("give_crystal",    "diamond_blue", "Give crystal(s) (by rarity)"),
+        ("give_crate",      "package",      "Give crates"),
+        ("refund_crates",   "package",      "Refund crates to a player"),
+        ("give_shard",      "gem",          "Give shards (by rarity)"),
+        ("give_crystal",    "diamond_blue", "Give crystals (by rarity)"),
         ("set_luck",        "four_leaf_clover", "Set personal luck boost %"),
         ("set_sell",        "dollar",       "Set personal sell boost %"),
         ("set_xpb",         "books",        "Set personal XP boost %"),
@@ -31039,15 +30992,19 @@ def build_admin_panel(admin_id: str, section: str = "home", note: str = "") -> l
             f"-# Signed in as <@{a}> · this panel is private to you\n"
             f"**Maintenance:** {_maint_status_line()}\n"
             f"{ev_line}"
-            f"-# `👥` {len(data):,} users · `🏕️` {len(tribe_data):,} tribes · `🔨` {banned:,} banned\n\n"
-            "Pick a section from **Jump to a section** above, then choose an action from that "
-            "section's menu. Every action asks for a target Discord user ID; economy, progression "
-            "and destructive actions show a confirm step."})
+            f"-# 👥 {len(data):,} users · 🏕️ {len(tribe_data):,} tribe{'s' if len(tribe_data) != 1 else ''} · 🔨 {banned:,} banned\n\n"
+            "Pick a section above to change a player (it asks for their ID), or use a button."})
         blocks.append(_admin_row(
             _admin_btn("Events", f"admin:nav:events:{a}", 1, emoji_key="party_popper"),
             _admin_btn("Maintenance", f"admin:nav:maint:{a}", 1, emoji_key="wrench"),
             _admin_btn("Server Info", f"admin:nav:info:{a}", 1, emoji_key="bar_chart"),
             _admin_btn("Refresh", f"admin:home:{a}", emoji_key="refresh"),
+        ))
+        blocks.append(_admin_row(
+            _admin_btn("Find a player", f"insp:home:{a}", 3, emoji_key="search_alt"),
+            _admin_btn("Update log", f"updadm:refresh:{a}", emoji_key="announcement"),
+            _admin_btn("Message to all", f"admin:modal:dev_mail:{a}", emoji_key="mail"),
+            _admin_btn("Season picture", f"admin:modal:season_picture:{a}", emoji_key="sparkles"),
         ))
 
     elif section == "events":
@@ -31068,7 +31025,7 @@ def build_admin_panel(admin_id: str, section: str = "home", note: str = "") -> l
             blocks.append({"type": 10, "content":
                 "### `🎉` Events\n-# Pick one to start server-wide. One runs at a time; "
                 "it auto-ends after its window and you can stop it early here.\n\n"
-                + "\n".join(f"-# {s['emoji']} **{s['name']}** — {s['blurb'][:90]}…"
+                + "\n".join(f"-# {s['emoji']} **{s['name']}** — {s['blurb'][:90]}{'…' if len(s['blurb']) > 90 else ''}"
                             for s in EVENTS.values())})
             blocks.append({"type": 1, "components": [{"type": 3,
                 "custom_id": f"admin:eventsel:{a}",
@@ -31106,7 +31063,7 @@ def build_admin_panel(admin_id: str, section: str = "home", note: str = "") -> l
         blocks.append({"type": 10, "content":
             f"{_currency_balance_block('money', '◈', 'Money')}\n"
             f"{_currency_balance_block('gems', emoji('gem') or '💎', 'Gems')}\n"
-            f"-# Full earn/spend breakdown: </bot economy:{COMMAND_ID.get('bot','0')}>\n\n"
+"\n"
             f"**Roster:**\n"
             f"-# `👥` Users: {len(data):,}  ·  `🏕️` Tribes: {len(tribe_data):,}\n"
             f"-# 🔨 Banned: {banned:,}  ·  {emoji('vip')} Premium: {premium:,}"})
@@ -31131,8 +31088,11 @@ def build_admin_panel(admin_id: str, section: str = "home", note: str = "") -> l
             f"**{emoji('earth')} V2 live world**\n"
             f"-# Conditions: {_conds}\n"
             f"-# Sighting: {_sg_txt}\n"
-            f"-# Features on: {_flags}\n"
-            f"-# Funnel & retention: </bot funnel:{COMMAND_ID.get('bot','0')}>"})
+            f"-# Features on: {_flags}"})
+        blocks.append(_admin_row(
+            _admin_btn("Full economy", f"insp:eco:money:{a}", 1, emoji_key="money_bag"),
+            _admin_btn("New player funnel", f"admin:modal:funnel:{a}", 1, emoji_key="chart_with_upwards_trend"),
+        ))
         blocks.append(_admin_row(
             _admin_btn("Force Sighting", f"admin:do:v2_sighting:{a}", 1, emoji_key="siren"),
             _admin_btn("Top up Conditions", f"admin:do:v2_conditions:{a}", 1, emoji_key="weather_showers"),
@@ -31157,7 +31117,7 @@ def build_admin_panel(admin_id: str, section: str = "home", note: str = "") -> l
             blocks.append({"type": 10, "content":
                 "**`🧨` Server-wide wipe**\n"
                 f"-# Clears **every** player's crates, shards, crystals and craft queue "
-                f"({_wiped:,} player(s) currently hold some). Gemstones are kept."})
+                f"({_wiped:,} player{'s' if _wiped != 1 else ''} currently hold some). Gemstones are kept."})
             blocks.append(_admin_row(
                 _admin_btn("Wipe ALL Crates & Materials", f"admin:do:wipe_crates:{a}", 4, emoji_key="firecracker"),
             ))
@@ -31407,8 +31367,8 @@ def _admin_text_summary(op: str, target: str, value: str, qty: int) -> str:
         "give_ammo":   f"Give **{qty:,}× {value}** ammo to <@{target}>.",
         "give_crate":  f"Give **{qty:,}× {value}** to <@{target}>.",
         "refund_crates": f"Refund **{qty:,}× {value}** to <@{target}>.",
-        "give_shard":  f"Give **{qty:,}× {value} shard(s)** to <@{target}>.",
-        "give_crystal": f"Give **{qty:,}× {value} crystal(s)** to <@{target}>.",
+        "give_shard":  f"Give **{qty:,}× {value} shard{'s' if qty != 1 else ''}** to <@{target}>.",
+        "give_crystal": f"Give **{qty:,}× {value} crystal{'s' if qty != 1 else ''}** to <@{target}>.",
         "grant_special":  f"Grant the special badge **{SPECIAL_BADGES.get(value, {}).get('label', value)}** to <@{target}>.",
         "revoke_special": f"Revoke the special badge **{SPECIAL_BADGES.get(value, {}).get('label', value)}** from <@{target}>.",
     }.get(op, "…")
@@ -31424,8 +31384,8 @@ def _admin_notice_text(op: str, params: dict) -> str:
         "give_ammo": f"**{qty:,}× {value}** ammo",
         "give_crate": f"**{qty:,}× {value}**",
         "refund_crates": f"a refund of **{qty:,}× {value}**",
-        "give_shard": f"**{qty:,}× {value} shard(s)**",
-        "give_crystal": f"**{qty:,}× {value} crystal(s)**",
+        "give_shard": f"**{qty:,}× {value} shard{'s' if qty != 1 else ''}**",
+        "give_crystal": f"**{qty:,}× {value} crystal{'s' if qty != 1 else ''}**",
         "grant_tool": f"the tool **{value}**",
         "grant_all_tools": "**every tool** in the game",
         "grant_title": f"the title **\"{value}\"**",
@@ -31569,11 +31529,11 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
             elif op == "give_shard":
                 inv = d.setdefault("shards", {})
                 inv[value] = inv.get(value, 0) + qty
-                note = f"`💎` Gave **{qty:,}× {value} shard(s)** to <@{target}> (now {inv[value]:,})."
+                note = f"`💎` Gave **{qty:,}× {value} shard{'s' if qty != 1 else ''}** to <@{target}> (now {inv[value]:,})."
             elif op == "give_crystal":
                 inv = d.setdefault("crystals", {})
                 inv[value] = inv.get(value, 0) + qty
-                note = f"`🔷` Gave **{qty:,}× {value} crystal(s)** to <@{target}> (now {inv[value]:,})."
+                note = f"`🔷` Gave **{qty:,}× {value} crystal{'s' if qty != 1 else ''}** to <@{target}> (now {inv[value]:,})."
         admin_audit(admin_id, op, f"{target} {value} x{qty}")
         return sec, note
 
@@ -31667,12 +31627,12 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
         days, reason = params["days"], params["reason"]
         await _apply_ban(target, days, reason, by=admin_id)
         admin_audit(admin_id, "ban", f"{target} days={days} reason={reason!r}")
-        dur = f"{days} day(s)" if days > 0 else "permanent"
+        dur = f"{days} day{'s' if days != 1 else ''}" if days > 0 else "permanent"
         return "player", f"`🔨` Banned <@{target}> ({dur})."
     if op == "warn":
         count = await _apply_warn(target, params["reason"], by=admin_id)
         admin_audit(admin_id, "warn", f"{target} reason={params['reason']!r}")
-        return "player", f"{emoji('warning')} Warned <@{target}> — now on **{count}** warning(s)."
+        return "player", f"{emoji('warning')} Warned <@{target}> — now on **{count}** warning{'s' if count != 1 else ''}."
     if op == "unban":
         async with user_transaction(target):
             data[target].setdefault("ban", {})["active"] = False
@@ -31700,7 +31660,7 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
             touched += 1
         admin_audit(admin_id, "wipe_crates", f"players={touched}")
         return "danger", (f"`🧨` Wiped crates, shards, crystals & craft queues for **{touched:,}** "
-                          f"player(s). Gemstones untouched.")
+                          f"player{'s' if touched != 1 else ''}. Gemstones untouched.")
     if op == "maint_toggle":
         # Only ever reached to disable now — enabling goes through the
         # maint_enable modal below, since it needs a reason.
@@ -31835,7 +31795,7 @@ class AdminBanModal(_V2Modal, title="🔨 Ban Player"):
         raw_days = self.days_in.value.strip() or "0"
         days = max(0, min(int(raw_days) if raw_days.isdigit() else 0, ADMIN_MAX_BAN_DAYS))
         reason = self.reason_in.value.strip()
-        dur = f"{days} day(s)" if days > 0 else "permanent"
+        dur = f"{days} day{'s' if days != 1 else ''}" if days > 0 else "permanent"
         await _admin_stage(interaction, self.admin_id, "ban",
                            {"target": target, "days": days, "reason": reason},
                            f"Ban <@{target}> (**{dur}**) — reason: {reason or '—'}")
@@ -31954,9 +31914,10 @@ def _admin_modal_for(op: str, admin_id: str):
         return AdminUserIdModal(admin_id, op)
     if op == "maint_enable":
         return AdminMaintEnableModal(admin_id)
-    return None
+    own = {"dev_mail": AdminDevMailModal, "season_picture": AdminSeasonPictureModal, "funnel": AdminFunnelModal}.get(op)
+    return own(admin_id) if own else None
 
-# ── Shared ban / warn helpers (also used by the /bot ban and /bot warn commands) ──
+# ── Shared ban / warn helpers  ──
 
 async def _dm_user_v2(target_id: str, container: list, label: str) -> None:
     """Best-effort DM of a v2 container. Never raises."""
@@ -32005,7 +31966,9 @@ async def _apply_warn(target_id: str, reason: str, *, by: str) -> int:
     ))
     return count
 
-@bot_group.command(name="admin", description="Open the admin control panel")
+@app_commands.command(name="bot", description="Staff: open the admin panel")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.check(is_admin)
 async def admin_cmd(interaction: discord.Interaction):
     admin_id = str(interaction.user.id)
@@ -32013,7 +31976,7 @@ async def admin_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     await send_v2_followup(interaction, build_admin_panel(admin_id, "home"), ephemeral=True)
 
-_add_staff_command(bot_group)
+_add_staff_command(admin_cmd)
 
 # ─────────────────────────────────────────────
 # AUTOSAVE & TASKS
@@ -32533,7 +32496,7 @@ async def world_sighting_task():
                         await bot.http.request(route, json={
                             "flags": V2_FLAGS,
                             "components": [{"type": 10, "content":
-                                f"<@&{SIGHTING_ROLE_ID}> {_ico} **The sighting has been identified.** `⬆️`"}],
+                                f"<@&{SIGHTING_ROLE_ID}> {_ico} **The sighting has been identified.** ⬆️"}],
                             "allowed_mentions": {"roles": [str(SIGHTING_ROLE_ID)]},
                         })
                     except Exception as e:

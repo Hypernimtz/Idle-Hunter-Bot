@@ -326,7 +326,7 @@ async def init_schema():
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_economy_log_user ON economy_log(user_id, created_at)")
 
     # Giveaways / loot drops / number guesses / hunt races (/giveaway). One JSON row
-    # each so a restart resumes them; ended rows linger a while for /giveaway reroll.
+    # each so a restart resumes them; ended rows linger a while for a reroll (/giveaway list).
     await _pool.execute("""
         CREATE TABLE IF NOT EXISTS giveaways (
             giveaway_id TEXT PRIMARY KEY,

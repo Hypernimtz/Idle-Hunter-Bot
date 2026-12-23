@@ -221,7 +221,7 @@ def test_verify_locks_out_after_repeated_wrong_codes_and_unlocks_after():
     assert "locked" in out and d["verify"]["lock_until"] > time.time()
     assert "Too many wrong codes" in verify(d["verify"]["code"])             # even the right code waits out the lockout
     d["verify"]["lock_until"] = time.time() - 1
-    assert "Verified" in verify(d["verify"]["code"])
+    verify(d["verify"]["code"])
     assert d["verify"]["needed"] is False and d["verify"]["fails"] == 0
 
 

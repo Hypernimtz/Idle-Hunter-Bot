@@ -699,7 +699,7 @@ def test_colossus_rewards_reading_it_and_staggers_for_everyone():
                 (good if right else bad).append(clash(users[0], best if right else "attack"))      # attack never answers its moves
         avg = lambda rows, i: sum(r[i] for r in rows) / len(rows)
         assert avg(good, 0) > 1.5 * avg(bad, 0) and avg(good, 1) < 0.7 * avg(bad, 1)
-        assert "Good read" in good[0][2] and "beats" in bad[0][2]
+        assert "Good read" in good[0][2] and "is the answer to" in bad[0][2]
         # good answers from different hunters add up; then it is down for whoever clashes next
         ss["down"] = ss["stagger"] = 0
         for i in range(R["stagger_need"]):

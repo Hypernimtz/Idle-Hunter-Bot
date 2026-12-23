@@ -4352,7 +4352,7 @@ TIPS = [
     "Your color is purely cosmetic — change it any time with /color!",
     "Buy boosts from /shop to improve your hunting!",
     "Upgrade your tools to unlock higher biomes!",
-    "Prestige at level 1000 for permanent boost multipliers!",
+    "Prestige at level 1,000 for permanent boost multipliers!",
     "Check /record to track every animal you've ever caught!",
     "Use /leaderboard to see how you rank globally!",
     "Higher tier tools let you catch multiple animals per hunt!",
