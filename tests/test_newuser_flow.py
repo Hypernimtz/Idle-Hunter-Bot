@@ -375,16 +375,20 @@ def test_an_animal_in_the_fog_is_no_rustling_bush():
 # ── A8: the first trip, and grey arrows ───────────────────────
 def test_the_very_first_expedition_starts_with_an_animal_in_sight():
     random.seed(3)
-    near = 0
+    near, sky = 0, app.weather_key
     for i in range(30):
         tr._reset()
         _user(A, explore_mode=True)
+        app.weather_key = lambda *_a, k=("fog", "sandstorm", "rain")[i % 3]: k       # whatever the sky does that day
         st = app._ex_state(A)
         a = st["animals"][0]
         near += a in app._ex_visible(st) and 2 <= app._ex_dist(a["x"], a["y"], st["x"], st["y"]) <= 3
         assert app.animal_combat_stats(a["name"], "village")["behavior"] == "passive"
         later = app._ex_new(A, "village")["animals"][0]
         assert app._ex_dist(later["x"], later["y"], *app.EXPLORE_START) > app.EXPLORE_VIEW     # later trips as before
+    app.weather_key = lambda *_a: "fog"
+    assert app._ex_weather(st)["key"] == "clear" and app._ex_weather(app._ex_new(A, "village"))["key"] == "fog"
+    app.weather_key = sky
     assert near == 30, near
 
 

@@ -9683,6 +9683,8 @@ def weather_line(biome: str) -> str:
 
 def _ex_weather(st: dict) -> dict:
     k = weather_key(st["biome"], st.get("home"))
+    if st.get("first") and not _ex_weather_force and "sight" in EXPLORE_WEATHER[k]:      # no fog on a player's very first expedition
+        k = "clear"
     return dict(EXPLORE_WEATHER[k], key=k)
 
 
@@ -9905,6 +9907,8 @@ def _ex_new(user_id: str, biome: str, first: bool = False) -> dict:
         if (len(r0) >= EXPLORE_MIN_REACH and len(_ex_reach(full)) >= 100
                 and any(_ex_dist(p[0], p[1], st["x"], st["y"]) > EXPLORE_VIEW for p in r0)):       # room for an animal out of view
             break
+    if first:
+        st["first"] = True
     _ex_spawn(st, easy=True, group=False, first=first)
     _ex_spawn(st, group=False)
     data[user_id]["explore"] = st
