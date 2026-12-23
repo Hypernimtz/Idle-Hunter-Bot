@@ -344,6 +344,49 @@ def test_referral_reward_is_a_notice_saved_with_the_gems():
         assert len(d["inbox"]) == 1 and d["gems"] >= app.REFERRAL_QUALIFY_GEMS, (u, d.get("inbox"), d["gems"])
 
 
+def test_hunt_cards_show_the_goal_every_5th_hunt_and_at_each_quarter():
+    _user(A)
+    _user(B)
+    g = _Goal(95001)
+    run(backend.guild_goal_set("95001", app._week_tag(), 0, 40, {"rule": 2}, 0))
+    got = g.hunt(A, times=22)
+    assert [i + 1 for i, t in enumerate(got) if t] == [5, 10, 15, 20]
+    assert "Cozy Corner this week: **5** of 40 hunts." in got[4] and "A quarter done!" in got[9] and "Half done!" in got[19]
+    got = g.hunt(B, times=8)
+    assert [i + 1 for i, t in enumerate(got) if t] == [5, 8] and "Almost there!" in got[7]
+    assert len(got[7]) < 160
+    d = app.data[A]
+    res = {"ok": True, "catches": [], "tool": d["tool"], "biome": "village", "biome_name": "Village", "xp": 0, "xp_needed": 10,
+           "level": 1, "server_line": got[7]}
+    assert "Almost there!" in _blob(app.build_hunt_components(A, res))
+
+
+def test_goal_reached_posts_one_card_with_names_and_no_pings_even_with_hunts_at_once():
+    for i, u in enumerate((A, B, C)):
+        _user(u, username=f"hunter_{i}")
+    g = _Goal(96001, "Cozy *Corner* @everyone")
+    run(backend.guild_goal_set("96001", app._week_tag(), 0, 45, {"rule": 2}, 0))
+    posts, real = [], app.send_v2_followup
+
+    async def post(ix, comps, **k):
+        if "45 hunts" in _blob(comps):                              # (cards of earlier tests may still be on their way)
+            posts.append((_blob(comps), k))
+
+    async def go():
+        ix = types.SimpleNamespace(guild=g.guild)
+        await asyncio.gather(*(app._guild_goal_contribute(ix, u, 3, {}) for u in [A] * 20 + [B] * 17 + [C] * 15))
+        while app._kept_tasks:
+            await asyncio.gather(*list(app._kept_tasks))
+    app.send_v2_followup = post
+    try:
+        run(go())
+    finally:
+        app.send_v2_followup = real
+    assert len(posts) == 1, len(posts)
+    assert "<@" not in posts[0][0] and not posts[0][1].get("ephemeral")
+    assert "hunter\\\\_0" in posts[0][0] and "hunter\\\\_2" in posts[0][0] and "45 hunts" in posts[0][0]
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 

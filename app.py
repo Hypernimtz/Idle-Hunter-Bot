@@ -393,6 +393,7 @@ FEATURE_JOIN_IN          = _flag("FEATURE_JOIN_IN")           # newcomers: tutor
 FEATURE_RETURN_CARD      = _flag("FEATURE_RETURN_CARD")       # back after a day: one line of what waits, once
 FEATURE_REGION_FOUND     = _flag("FEATURE_REGION_FOUND")      # all animals of a region found: say so once, and where to go next
 FEATURE_HUNT_CLAIM       = _flag("FEATURE_HUNT_CLAIM")        # "Claim quest" right on a hunt result
+FEATURE_GOAL_ON_CARDS    = _flag("FEATURE_GOAL_ON_CARDS")     # the server's weekly goal on hunt cards, one card when it is reached
 FEATURE_REMIND_ME        = _flag("FEATURE_REMIND_ME")         # "Remind me" buttons on /vote and /daily (a DM, only for players who press it)
 
 # Feature-gated background loops defined later in the file register themselves
@@ -5859,15 +5860,74 @@ async def _guild_goal_contribute(interaction, user_id: str, n: int, result: dict
         seen = {"tag": tag, "goal": st.get("goal", 0), "rule": _goal_rule(st)}
         _guild_goal_seen[gid] = seen
     try:
-        if seen["rule"] >= 2:
-            gp, _uc, n = await backend.guild_goal_contribute(gid, str(user_id), tag, 1, today_utc(), GUILD_GOAL_DAY_CAP)
-        else:
-            gp, _uc, n = await backend.guild_goal_contribute(gid, str(user_id), tag, n)
+        async with _guild_goal_locks.setdefault(gid, asyncio.Lock()):      # one at a time: a quarter is crossed by exactly one hunt
+            if seen["rule"] >= 2:
+                gp, mine, n = await backend.guild_goal_contribute(gid, str(user_id), tag, 1, today_utc(), GUILD_GOAL_DAY_CAP)
+            else:
+                gp, mine, n = await backend.guild_goal_contribute(gid, str(user_id), tag, n)
     except Exception:
         return
     goal = seen.get("goal", 0)
-    if goal and n and (gp - n) < goal <= gp:
+    if not goal or not n:                          # over the daily limit: nothing moved
+        return
+    reached = (gp - n) < goal <= gp
+    if reached:
         analytics(None, "guild_goal_reached", guild=gid)
+    if not FEATURE_GOAL_ON_CARDS:
+        return
+    if result is not None:
+        result["server_line"] = goal_card_line(guild, seen, gp, mine, n)
+    if reached:
+        top = [(u, c) for u, c in await backend.guild_goal_contributors(gid, tag, 1) if _lb_eligible(u)][:3]
+        _keep_task(_post_later(interaction, build_goal_reached_card(guild, seen, top)))
+
+
+_guild_goal_locks: dict[str, asyncio.Lock] = {}
+_kept_tasks: set = set()
+
+def _keep_task(coro) -> None:
+    """Run it in the background; the reference keeps it from being thrown away half-way."""
+    t = asyncio.ensure_future(coro)
+    _kept_tasks.add(t)
+    t.add_done_callback(_kept_tasks.discard)
+
+async def _post_later(interaction, comps: list) -> None:
+    """A public message in the same channel, just after the hunt card it belongs to."""
+    await asyncio.sleep(1.5)
+    try:
+        await send_v2_followup(interaction, comps)
+    except Exception as e:
+        logger.warning("server goal card not posted: %s", e)
+
+def _guild_name(guild) -> str:
+    return discord.utils.escape_markdown(_clip(str(getattr(guild, "name", "") or "This server"), 40))
+
+def goal_card_line(guild, row: dict, now: int, mine: int, added: int) -> str:
+    """The server's goal in one short line for a hunt card: on every 5th hunt of a player here, and always on the hunt
+    that crosses 25, 50, 75 or 100%. "" most of the time."""
+    goal, st = row["goal"], {"data": {"rule": row["rule"]}}
+    crossed = max((q for q in (25, 50, 75, 100) if (now - added) * 100 < q * goal <= now * 100), default=0)
+    fifth = mine // 5 > (mine - added) // 5
+    need = _goal_min(st) - mine
+    if not crossed and (not fifth or (now >= goal and need <= 0)):
+        return ""
+    if now >= goal:
+        return (f"{emoji('earth')} {_guild_name(guild)} reached its weekly goal!"
+                + (f" {need} more {_goal_word(st)} here and you get the reward too." if need > 0 else ""))
+    note = {25: " A quarter done!", 50: " Half done!", 75: " Almost there!"}.get(crossed, "")
+    return f"{emoji('earth')} {_guild_name(guild)} this week: **{now:,}** of {goal:,} {_goal_word(st)}.{note}"
+
+def build_goal_reached_card(guild, row: dict, top: list) -> list:
+    """Posted once, in the channel of the hunt that reached the goal. Names, no pings."""
+    st = {"data": {"rule": row["rule"]}}
+    names = "\n".join(f"{medal} **{discord.utils.escape_markdown(get_username(u))}** · {n:,} {_goal_word(st)}"
+                      for medal, (u, n) in zip(("🥇", "🥈", "🥉"), top))
+    return [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [
+        {"type": 10, "content": f"### {emoji('party_popper')} {_guild_name(guild)} reached its weekly goal!\n"
+                                f"**{row['goal']:,} {_goal_word(st)}** together. The biggest helpers:\n{names}\n\n"
+                                f"Everyone with **{_goal_min(st)}** or more {_goal_word(st)} here this week gets a "
+                                f"**{_GUILD_GOAL_REWARD_CRATE}** when the week ends, <t:{int(_week_end_ts())}:R>. You can still join in."},
+        {"type": 1, "components": [_mbtn("Hunt", "announce:hunt:go", "bow", 3)]}]}]
 
 def build_guild_goal_line(st: dict | None) -> str:
     if not st or not st.get("goal"):
@@ -10505,8 +10565,7 @@ def _ex_note_finds(user_id: str, result: dict) -> None:
         hint = hunters_path_line(user_id)
         if hint:
             lines.append(f"-# {hint}")
-    if result.get("party_line"):
-        lines.append(f"-# {result['party_line']}")
+    lines += [f"-# {result[k]}" for k in ("party_line", "server_line") if result.get(k)]
     st = data[user_id].get("explore")
     if lines and isinstance(st, dict):
         st["msg"] = "\n".join([st.get("msg", ""), *lines])
@@ -14300,8 +14359,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
     auto_opened = result.get("auto_opened") or []
     for _ao in auto_opened:   # one block per crate: name on the first line, a bullet per reward
         drop_bits.append(f"{emoji('crate_sample')} **Auto-opened:** {_ao}")
-    if result.get("party_line"):
-        extra_bits.append(f"-# {result['party_line']}")
+    extra_bits += [f"-# {result[k]}" for k in ("party_line", "server_line") if result.get(k)]
     for _ln in result.get("event_lines", []):
         extra_bits.append("-# " + _ln.replace("\n-# ", " ").replace("\n", " "))
     _ae = result.get("animal_encounter")
