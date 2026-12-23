@@ -6108,7 +6108,7 @@ SEASON_PASS = {
     "tagline": "Idle Hunter has only just hatched. Help it find its feet.",
     "start": "2026-11-08", "end": "2027-11-07",        # UTC dates, both inclusive (a year for now: edit these two to reschedule)
     "grace_days": 14,                                   # rewards can still be claimed this long after the season ends
-    "levels": 50, "xp_per_level": 250, "per_page": 10,
+    "levels": 50, "xp_per_level": 250, "per_page": 5,
     "badge": "season_newborn",
     # After the last level every lap_xp Season XP is one lap: a star on the season badge, and a title at a few of them.
     # Never money, crates or gems. All tasks give ~290 XP a day, so a lap is about two and a half weeks.

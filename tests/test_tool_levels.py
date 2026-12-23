@@ -69,7 +69,7 @@ def test_the_region_tools_can_be_earned_with_money_after_the_first_prestige():
     _buy_money("Dragon Cannon")
     assert "Dragon Cannon" not in d["owned_tools"] and d["money"] == price + 5      # not before the first prestige
     d["prestige"] = 1
-    app._tool_shop_page[U] = 3
+    app._tool_shop_page[U] = [n for n, _t in app.get_all_tools_sorted()].index("Dragon Cannon") // app.SHOP_PER_PAGE
     comps = app.build_shop_components(U, "tools")
     assert f"shop:tool_buy_money:Dragon Cannon:{U}" in str(comps) and str(comps).count("'type':") <= 40
     _buy_money("Cosmic RPG")                                                       # only the two that open the last regions

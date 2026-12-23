@@ -153,6 +153,7 @@ from game_data import (
     SHIP_DIVES_DAY, SHIP_SPOTS, SHIP_SHOP,
     DUCK_BREAD_DAY, DUCK_FEED_CHUNK, DUCK_GOAL_BASE, DUCK_CONTRIB_MIN, DUCK_ENDINGS,
 )
+import hashlib
 import backend
 from contextlib import asynccontextmanager
 from backend import (
@@ -6263,6 +6264,18 @@ _profile_record_page:  dict[str, int]  = {}
 _ammo_shop_page:       dict[str, int]  = {}
 _vehicle_shop_page:    dict[str, int]  = {}
 _tool_shop_page:       dict[str, int]  = {}
+_item_shop_page:       dict[str, int]  = {}
+SHOP_PER_PAGE = 4       # tools / items on one shop page (a phone screen's worth)
+# What an item does in under ~50 characters, for the shop list; /info has the full text.
+_SHOP_ITEM_SHORT = {
+    "Smoke Bomb":   "Escape a danger encounter with no HP lost",
+    "Ammo Pouch":   "20 basic ammo for your weapon type",
+    "Camp Rations": "Next 15 camp animals: +25% money and XP",
+    "Gift Box":     "Opens into a small random reward",
+    "Haul Wagon":   "A few extra hours of camp haul right away",
+    "Trail Map":    "Finishes the trip you're on instantly",
+    "Forge Coal":   "Finishes the crystal at the front of your queue",
+}
 _ach_page:             dict[str, int]  = {}
 _badge_page:           dict[str, int]  = {}
 _tribe_sort:           dict[str, str]  = {}
@@ -11196,13 +11209,27 @@ def next_upgrade_tool(user_id: str) -> str | None:
     return min((t for t, v in TOOLS.items() if best < v["tier"] < 100), key=lambda t: TOOLS[t]["tier"], default=None)
 
 
+def quest_claim_line(user_id: str) -> str:
+    """"Quest complete - claim your reward" while a finished quest is waiting, else ""."""
+    d = data[user_id]
+    n = sum(1 for key in ("quests", "weekly_quests") for q in d.get(key, []) if q.get("completed") and not q.get("claimed"))
+    return f"{emoji('check_mark')} **Quest complete** — claim your reward" + (f" ({n} ready)" if n > 1 else "") if n else ""
+
+
+def region_goal_line(user_id: str) -> str:
+    """How much of your region's collection you have caught in Explore, or "" once it is complete."""
+    biome = data[user_id].get("biome", "village")
+    have_n, total_n = _guide_region_progress(user_id, biome)
+    return f"📖 **{BIOME_NAMES.get(biome, biome)}** region: {have_n}/{total_n} animals caught in Explore" if have_n < total_n else ""
+
+
 def next_goal_line(user_id: str) -> str:
     """ONE thing to look forward to, shown next to the hunting controls (never a dashboard): a quest to claim, then an
     upgrade you are close to, then your region's collection, then the next upgrade whatever the progress."""
     d = data[user_id]
-    n = sum(1 for key in ("quests", "weekly_quests") for q in d.get(key, []) if q.get("completed") and not q.get("claimed"))
-    if n:
-        return f"{emoji('check_mark')} **Quest complete** — claim your reward" + (f" ({n} ready)" if n > 1 else "")
+    claim = quest_claim_line(user_id)
+    if claim:
+        return claim
     up = ""
     t = next_upgrade_tool(user_id)
     if t:
@@ -11216,11 +11243,7 @@ def next_goal_line(user_id: str) -> str:
         up = f"⬆️ Next upgrade: **{t}** — {pct}% saved"
         if pct >= 50:
             return up
-    biome = d.get("biome", "village")
-    have_n, total_n = _guide_region_progress(user_id, biome) if explore_enabled(user_id) or not up else (0, 0)
-    if total_n and have_n < total_n:
-        return f"📖 **{BIOME_NAMES.get(biome, biome)}** region: {have_n}/{total_n} animals caught in Explore"
-    return up
+    return (region_goal_line(user_id) if explore_enabled(user_id) or not up else "") or up
 
 
 def _ex_owned_ammo(user_id: str) -> list[str]:
@@ -11342,7 +11365,11 @@ def _ex_wallet_line(user_id: str, tool: str) -> str:
     return "  ·  ".join(parts)
 
 
+EXPLORE_NEARBY_SHOWN = 2      # animals and tracks listed under the map; the picture shows the rest
+
+
 def build_explore_components(user_id: str, image: bool = True) -> list:
+    """The map panel. Phone order: picture, arrows, Fire, then the text - nobody should scroll to take a step."""
     st = _ex_state(user_id)
     d = data[user_id]
     px, py = st["x"], st["y"]
@@ -11355,7 +11382,7 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
     tgt = _ex_target(st, tool)
     in_reach = _ex_targets(st, tool)
     nearby = []
-    for a in seen:
+    for a in sorted(seen, key=lambda a: (a is not tgt, a not in in_reach, _ex_dist(a["x"], a["y"], px, py))):
         dd = _ex_dist(a["x"], a["y"], px, py)
         beh = animal_combat_stats(a["name"], _ex_home(st))["behavior"]
         arrow = _EX_ARROWS[_ex_sector(a["x"] - px, a["y"] - py)]
@@ -11364,7 +11391,7 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
             mood = "resting"
         tag = "🎯 **target**" if a is tgt else ("in reach" if a in in_reach else "out of reach")
         gold = " ✨" if a.get("gold") else ""
-        nearby.append(f"{arrow}  {animal_emoji(a['name'])} **{a['name']}**{gold} · {dd} tile{'s' if dd != 1 else ''} away · {mood} · {tag}")
+        nearby.append(f"{arrow}  {animal_emoji(a['name'])} **{a['name']}**{gold} · {dd} tile{'s' if dd != 1 else ''} · {mood} · {tag}")
     for a in st["animals"]:
         if a["clue"] > 0 and a not in seen:
             dd = _ex_dist(a["x"], a["y"], px, py)
@@ -11374,46 +11401,38 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
             if a.get("gold"):
                 label = "✨ Golden footprints"
             nearby.append(f"{arrow}  **{label}** · roughly {max(2, 2 * round(dd / 2))} tiles away")
+    if len(nearby) > EXPLORE_NEARBY_SHOWN:
+        nearby[EXPLORE_NEARBY_SHOWN:] = [f"-# +{len(nearby) - EXPLORE_NEARBY_SHOWN} more around you"]
     msg = "\n".join(ln for ln in st.get("msg", "").split("\n") if ln.strip())
-    x0, y0, x1, y1 = _ex_bounds(st)
     steps_left = max(0, EXPLORE_MAX_STEPS - st.get("steps", 0))
-    role = tool_role_info(tool)
     ammo_why = _ex_ammo_problem(user_id)
     reload_ts = int(d.get("hunt_cd", 0)) if d.get("hunt_cd", 0) > time.time() else 0
-    shape = SHAPE_NAMES[tool_shape(tool)[0]]
-    foot = (f"{emoji('hp') or '❤️'} **{hp}/{mx}**  ·  🧭 **{steps_left}** steps left  ·  🗺 {x1 - x0 + 1}×{y1 - y0 + 1}"
-            f"  ·  🎯 {shape}, reach **{tool_range(tool)}**"
-            + (f"  ·  🍬 **{d.get('candy_day', {}).get('n', 0) if d.get('candy_day', {}).get('d') == today_utc() else 0}**/{HALLOWEEN_CANDY_DAILY_CAP} today" if realm else "")
-            + (f"  ·  {role['emoji']} {tool}" if FEATURE_GEAR_ROLES else ""))
-    gap = {"type": 14, "divider": False, "spacing": 2}
+    foot = (f"{emoji('hp') or '❤️'} **{hp}/{mx}**  ·  🧭 **{steps_left}** steps left"
+            + (f"  ·  🍬 **{d.get('candy_day', {}).get('n', 0) if d.get('candy_day', {}).get('d') == today_utc() else 0}**/{HALLOWEEN_CANDY_DAILY_CAP} today" if realm else ""))
     title = "🎃 Halloween Land" if realm else f"{BIOME_EMOJIS.get(st['biome'], '')} {BIOME_NAMES.get(st['biome'], st['biome'])}"
     blocks: list = [{"type": 10, "content": f"### Hunt — {title}"}]
     if image:
         blocks.append({"type": 12, "items": [{"media": {"url": "attachment://explore.png"}, "description": "The map around you"}]})
-    if msg:
-        blocks += [gap, {"type": 10, "content": msg}]
+    news = [msg] if msg else []
+    if ammo_why:
+        news.append(ammo_why)
+    elif reload_ts:
+        news.append(f"{emoji('cooldown')} Reloading — ready <t:{reload_ts}:R>.")
+    news += [f"-# {_sn}" for _sn in season_notes_pop(user_id)]
     if over:
-        blocks += [gap, {"type": 10, "content": _ex_summary(st)}]
-    if nearby:
-        blocks += [gap, {"type": 10, "content": "\n".join(nearby)}]
-    elif not over:
-        blocks += [{"type": 10, "content": "-# Nothing nearby — keep wandering."}]
-    status = []
+        news.append(_ex_summary(st))
+    around = list(nearby)
+    if not nearby and not over:
+        around.append("-# Nothing nearby — keep wandering.")
     sky = _ex_weather(st)
     if sky["key"] != "clear":
-        status.append(f"-# {sky['emoji']} **{sky['name']}**" + (f" — {sky['blurb']}" if sky["blurb"] else ""))
-    if ammo_why:
-        status.append(ammo_why)
-    elif reload_ts:
-        status.append(f"{emoji('cooldown')} Reloading — ready <t:{reload_ts}:R>.")
-    status += [f"-# {_sn}" for _sn in season_notes_pop(user_id)]
-    goal = next_goal_line(user_id)
-    if goal:
-        status.append(f"-# {goal}")
-    if status:
-        blocks += [{"type": 10, "content": "\n".join(status)}]
-    blocks += [{"type": 14, "divider": True, "spacing": 2},
-               {"type": 10, "content": f"{_ex_wallet_line(user_id, tool)}\n-# {foot}"}]
+        around.append(f"-# {sky['emoji']} **{sky['name']}**" + (f" — {sky['blurb']}" if sky["blurb"] else ""))
+    claim = quest_claim_line(user_id)
+    if claim:
+        around.append(f"-# {claim}")
+    text = ([{"type": 10, "content": "\n".join(news)}] if news else []) \
+        + ([{"type": 10, "content": "\n".join(around)}] if around else []) \
+        + [{"type": 10, "content": f"{_ex_wallet_line(user_id, tool)}\n-# {foot}"}]
 
     def _b(label, sub, style=2, emj=None, disabled=False):
         b = {"type": 2, "style": style, "label": label, "disabled": disabled, "custom_id": f"explore:{sub}:{user_id}"}
@@ -11426,13 +11445,14 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
     if hp < mx * 0.6 and _ex_heal_item(user_id) and not over:
         move_row.append(_b("Heal", "heal", 3, "adhesive_bandage"))
     confirm = bool(st.get("confirm_new")) and not st.get("confirm_realm") and not over
-    last_row = [_b("Really start new?" if confirm else "New Expedition", "new", 4 if confirm else (3 if over else 2))]
-    if ammo_why:
-        last_row.insert(0, _b("Buy Ammo", "ammo_buy", 3))
-        if _ex_owned_ammo(user_id):
-            last_row.insert(0, _b("Equip Ammo", "ammo_equip", 1))
-    last_row.append(_b("⚡ Quick Hunt", "quick"))
-    last_row.append({"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"})
+    last_row = {"type": 1, "components": [
+        _b("Really start new?" if confirm else "New Expedition", "new", 4 if confirm else (3 if over else 2)),
+        _b("⚡ Quick Hunt", "quick"),
+        {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]}
+    ammo_row = []
+    if ammo_why:                         # right under the Fire button they unlock
+        ammo_row = [{"type": 1, "components": ([_b("Equip Ammo", "ammo_equip", 1)] if _ex_owned_ammo(user_id) else [])
+                     + [_b("Buy Ammo", "ammo_buy", 3)]}]
     realm_row = []
     if halloween_open(user_id):
         sure = bool(st.get("confirm_new") and st.get("confirm_realm"))
@@ -11440,13 +11460,15 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
                                                    "realm", 4 if sure else (2 if realm else 1))]}]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         *blocks,
-        {"type": 14, "divider": False, "spacing": 1},
         {"type": 1, "components": move_row},
         {"type": 1, "components": [_b("Fire", "fire", 4, "target", disabled=tgt is None or over or bool(ammo_why)),
                                    _b("Target", "target", disabled=len(in_reach) < 2 or over),
                                    _b("Wait", "wait", disabled=over),
                                    _b("ℹ Info", "info")]},
-        {"type": 1, "components": last_row[:5]},
+        *ammo_row,
+        *([last_row] if over else []),   # a finished trip: starting again comes before the summary
+        *text,
+        *([] if over else [last_row]),
         *realm_row,
     ]}]
 
@@ -11498,6 +11520,14 @@ def build_explore_info_components(user_id: str, image: bool = True) -> list:
     rng = tool_range(tool)
     cap = _ex_cap(tool)
     odds = " · ".join(f"{k} tile{'s' if k != 1 else ''} **{round(_ex_hit_chance(tool, k) * 100)}%**" for k in range(1, rng + 1))
+    st = _ex_state(user_id)
+    x0, y0, x1, y1 = _ex_bounds(st)
+    role = tool_role_info(tool)
+    trip = "\n".join(ln for ln in (
+        f"{role['emoji']} **{tool}** — {role['label']}" if FEATURE_GEAR_ROLES else "",
+        f"🗺 This map is **{x1 - x0 + 1}×{y1 - y0 + 1}** tiles",
+        region_goal_line(user_id), next_goal_line(user_id)) if ln)
+    trip = "\n".join(dict.fromkeys(trip.split("\n")))          # the next goal is often the region itself
     blocks: list = [{"type": 10, "content": f"### 🎯 {tool} — {SHAPE_NAMES[shape]}"}]
     if image:
         blocks.append({"type": 12, "items": [{"media": {"url": "attachment://range.png"},
@@ -11507,6 +11537,7 @@ def build_explore_info_components(user_id: str, image: bool = True) -> list:
         {"type": 10, "content": f"**{shape_blurb(tool)}**\n"
                                 f"Reach **{rng}** tile{'s' if rng != 1 else ''} · up to **{cap}** animal{'s' if cap != 1 else ''} per shot.\n"
                                 f"**Hit chance:** {odds}"},
+        {"type": 10, "content": trip},
         {"type": 14, "divider": True, "spacing": 2},
         {"type": 10, "content": "- 🟡 **Yellow circle**: your target. **Fire** aims by itself, **Target** switches.\n"
                                 "- 🟧 **Orange tiles**: what the shot will hit. Each animal in them uses one round.\n"
@@ -13967,7 +13998,38 @@ def build_statistics_components(user_id: str, display_name: str, viewer_id: str 
 # INVENTORY PANEL
 # ─────────────────────────────────────────────
 
-_INV_MAX_PER_RARITY = 6
+_INV_MAX_PER_RARITY = 3
+_INV_ALL_PER_PAGE = 20
+
+
+def _inv_pairs(entries: list) -> list:
+    """[(animal, count), ...] as text lines, two animals per line."""
+    bits = [f"{animal_emoji(a)} {a} ×{c:,}" for a, c in entries]
+    return ["  ·  ".join(bits[i:i + 2]) for i in range(0, len(bits), 2)]
+
+
+def build_inventory_all_components(user_id: str, page: int = 0) -> list:
+    """Every animal in the bag, rarest first (the inventory screen shows only the top few of each rarity)."""
+    entries = sorted(Counter(data[user_id].get("inv", [])).items(),
+                     key=lambda x: (-RARITY_KEYS.index(ANIMAL_DATA.get(x[0], {}).get("rarity", "common")), -x[1], x[0]))
+    pages = max(1, (len(entries) + _INV_ALL_PER_PAGE - 1) // _INV_ALL_PER_PAGE)
+    page = max(0, min(page, pages - 1))
+    lines = []
+    shown = entries[page * _INV_ALL_PER_PAGE:(page + 1) * _INV_ALL_PER_PAGE]
+    for r in reversed(RARITY_KEYS):
+        mine = [e for e in shown if ANIMAL_DATA.get(e[0], {}).get("rarity", "common") == r]
+        if mine:
+            lines += [f"{RARITY_ICONS.get(r, '')} **{r.upper()}**", *_inv_pairs(mine)]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": ui_header(emoji('inventory'), "ALL ANIMALS", f"{len(entries)} kinds · page {page + 1}/{pages}")},
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": f"nav:invall-{page - 1}:{user_id}", "disabled": page == 0},
+            {"type": 2, "style": 2, "label": "Next ▶", "custom_id": f"nav:invall-{page + 1}:{user_id}", "disabled": page >= pages - 1},
+            {"type": 2, "style": 2, "label": "◀ Inventory", "custom_id": f"nav:inv:{user_id}"},
+        ]},
+        {"type": 10, "content": "\n".join(lines) or "-# Inventory is empty. Go hunt something."},
+    ]}]
+
 
 def build_inventory_components(user_id: str, display_name: str, viewer_id: str = None,
                                 standalone: bool = False) -> list:
@@ -13982,30 +14044,28 @@ def build_inventory_components(user_id: str, display_name: str, viewer_id: str =
     sell_value  = inv_sell_value(user_id)
     total_items = len(inv)
 
+    more = False                         # some animals are not on the standalone screen: offer the full list
     if standalone:
         header = ui_header(emoji('inventory'), "INVENTORY",
-                            f"{total_items} animal{'s' if total_items != 1 else ''} · worth {ui_money(sell_value)}")
+                            f"{total_items:,} animal{'s' if total_items != 1 else ''} · worth {ui_money(sell_value)}")
         if not inv:
-            content = header + "\n\n-# Inventory is empty. Go hunt something."
+            content = "-# Inventory is empty. Go hunt something."
         else:
-            counts    = Counter(inv)
             by_rarity: dict[str, list] = {}
-            for a, c in counts.items():
+            for a, c in Counter(inv).items():
                 r = ANIMAL_DATA.get(a, {}).get("rarity", "common")
                 by_rarity.setdefault(r, []).append((a, c))
-            blocks = [header]
+            lines = []
             for r in reversed(RARITY_KEYS):
                 entries = by_rarity.get(r)
                 if not entries:
                     continue
                 entries.sort(key=lambda x: -x[1])
-                shown = entries[:_INV_MAX_PER_RARITY]
-                lines = [f"{RARITY_ICONS.get(r, '')} **{r.upper()}**"]
-                lines += [f"• {animal_emoji(a)} {a} ×{c}" for a, c in shown]
-                if len(entries) > _INV_MAX_PER_RARITY:
-                    lines.append(f"-# +{len(entries) - _INV_MAX_PER_RARITY} more")
-                blocks.append("\n".join(lines))
-            content = "\n\n".join(blocks)
+                hidden = len(entries) - _INV_MAX_PER_RARITY
+                more = more or hidden > 0
+                lines.append(f"{RARITY_ICONS.get(r, '')} **{r.upper()}**" + (f" · +{hidden} more" if hidden > 0 else ""))
+                lines += _inv_pairs(entries[:_INV_MAX_PER_RARITY])
+            content = "\n".join(lines)
     else:
         if not inv:
             inventory_text = "-# Inventory is empty."
@@ -14034,24 +14094,29 @@ def build_inventory_components(user_id: str, display_name: str, viewer_id: str =
         troph_comps = [
             {"type": 14, "divider": True, "spacing": 1},
             {"type": 1, "components": [
-                {"type": 2, "style": 2, "label": f"Trophy Cabinet ({sum(trophies.values())} to use · {equipped_n}/{slots_n} active)",
+                {"type": 2, "style": 2, "label": f"Trophies ({equipped_n}/{slots_n} active)",
                  "emoji": emoji_partial("trophy"), "custom_id": f"collection:trophies:{user_id}"},
             ]},
         ]
 
     if standalone:
-        footer_rows = [
+        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+            {"type": 10, "content": header},
             {"type": 1, "components": [
                 {"type": 2, "style": 1, "label": f"Sell All · {ui_money(sell_value)}",
                  "custom_id": f"hunt:sell_all:{user_id}"},
                 *([_open_crates_btn(user_id)] if crates_owned(user_id) else []),
+            ]},
+            {"type": 10, "content": content},
+            {"type": 1, "components": [
+                *([{"type": 2, "style": 2, "label": "All Animals", "custom_id": f"nav:invall:{user_id}"}] if more else []),
+                *([b for r in troph_comps if r["type"] == 1 for b in r["components"]]),
                 {"type": 2, "style": 2, "label": "Materials", "emoji": emoji_partial('gem'),
                  "custom_id": f"nav:craft:{user_id}"},
             ]},
             ui_footer(user_id),
-        ]
-    else:
-        footer_rows = list(_profile_tab_rows("inventory", user_id, viewer_id))
+        ]}]
+    footer_rows = list(_profile_tab_rows("inventory", user_id, viewer_id))
 
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": content},
@@ -14535,7 +14600,7 @@ def _onb_focus_tool_page(user_id: str) -> None:
     """Open the shop's Tools tab on the page that holds the first upgrade."""
     names = [n for n, _t in get_all_tools_sorted()]
     if ONBOARDING_TOOL in names:
-        _tool_shop_page[user_id] = names.index(ONBOARDING_TOOL) // 5
+        _tool_shop_page[user_id] = names.index(ONBOARDING_TOOL) // SHOP_PER_PAGE
 
 def _onb_shop_banner(user_id: str) -> str:
     """The tutorial line shown on top of the Shop while the player is on the
@@ -14802,7 +14867,7 @@ def build_color_panel_components(user_id: str) -> list:
             "custom_id": f"hunter_color_select:{user_id}",
             "placeholder": "Select a color...", "min_values": 1, "max_values": 1, "flows": {},
             "options": [{"label": COLOR_LABELS[k], "value": k,
-                          "description": COLOR_DESCRIPTIONS[k], "default": k == current}
+                          "description": _clip(COLOR_DESCRIPTIONS[k], 50), "default": k == current}
                         for k in COLORS.keys()]}]},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 9,
@@ -15164,7 +15229,7 @@ def build_trophy_cabinet_components(user_id: str, note: str = "") -> list:
         options = []
         for tname, n in sorted(copies.items()):
             opt = {"label": f"{tname} ×{n} · {trophy_duration_hours(tname)}h"[:100], "value": tname,
-                   "description": TROPHY_EFFECTS[tname]["desc"][:100]}
+                   "description": _clip(TROPHY_EFFECTS[tname]["desc"], 50)}
             em = emoji_partial(trophy_emoji(tname))
             if em:
                 opt["emoji"] = em
@@ -15294,7 +15359,7 @@ def build_equip_components(user_id: str) -> list:
         if compatible:
             ammo_opts = [
                 {"label": n, "emoji": emoji_partial(ammo_emoji(n)), "value": n,
-                 "description": f"{AMMO[n]['description']} · Amount: {user_ammo_inv.get(n, 0)}",
+                 "description": _clip(f"{user_ammo_inv.get(n, 0):,} left · {AMMO[n]['description']}", 50),
                  "default": n == equipped_ammo}
                 for n in compatible
             ]
@@ -15415,7 +15480,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
         equipped_t = d.get("tool", "Bare Hands")
         all_tools  = get_all_tools_sorted()
         page       = _tool_shop_page.get(user_id, 0)
-        per_page   = 5
+        per_page   = SHOP_PER_PAGE
         total_pages = max(1, (len(all_tools) + per_page - 1) // per_page)
         page       = max(0, min(page, total_pages - 1))
         page_tools = all_tools[page * per_page:(page + 1) * per_page]
@@ -15456,9 +15521,8 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                     acc_emoji = emoji_partial("lock")
             _role_tag = (f" · {tool_role_info(name)['emoji']} {tool_role_info(name)['label']}"
                          if FEATURE_GEAR_ROLES else "")
-            content = (f"### {t['emoji']} {name}\n"
-                       f"Tier {t['tier']}{_role_tag} · {status_line}\n"
-                       f"-# {detail_line}"
+            content = (f"{t['emoji']} **{name}** · {status_line}\n"
+                       f"-# Tier {t['tier']}{_role_tag} · {detail_line}"
                        + (f"\n-# {tool_shop_blurb(name)}" if FEATURE_GEAR_ROLES else ""))
             accessory = {"type": 2, "style": acc_style,
                 "label": acc_label,
@@ -15574,27 +15638,16 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
 
     elif tab == "items":
         level = d.get("level", 1)
+        wares = [(n, f"◈ {_shop_price_str(ev_price(item_shop_price(s['price_x'], level)))}") for n, s in ITEM_GOLD_SHOP.items()]
+        wares += [(n, f"{emoji('gem')} {_shop_price_str(ev_price(s['price'], currency='gems'))}") for n, s in ITEM_GEM_SHOP.items()]
+        total_pages = max(1, (len(wares) + SHOP_PER_PAGE - 1) // SHOP_PER_PAGE)
+        page = max(0, min(_item_shop_page.get(user_id, 0), total_pages - 1))
         item_sections = []
-        for name, spec in ITEM_GOLD_SHOP.items():
+        for name, price in wares[page * SHOP_PER_PAGE:(page + 1) * SHOP_PER_PAGE]:
             it = ITEMS[name]
             owned_qty = item_count(user_id, name)
-            _pr = ev_price(item_shop_price(spec["price_x"], level))
-            content = (f"### {it['emoji']} {name}\n"
-                      f"Owned: **{owned_qty}/{ITEM_STACK_CAP}** · ◈ {_shop_price_str(_pr)}\n"
-                      f"-# {it['description']}")
-            item_sections.append({
-                "type": 9,
-                "components": [{"type": 10, "content": content}],
-                "accessory": {"type": 2, "style": 1, "label": "Buy", "disabled": owned_qty >= ITEM_STACK_CAP,
-                    "custom_id": f"shop:item_buy:{name}:{user_id}"},
-            })
-        for name, spec in ITEM_GEM_SHOP.items():
-            it = ITEMS[name]
-            owned_qty = item_count(user_id, name)
-            _pr = ev_price(spec["price"], currency="gems")
-            content = (f"### {it['emoji']} {name}\n"
-                      f"Owned: **{owned_qty}/{ITEM_STACK_CAP}** · {emoji('gem')} {_shop_price_str(_pr)}\n"
-                      f"-# {it['description']}")
+            content = (f"{it['emoji']} **{name}** · {price}\n"
+                       f"-# {_SHOP_ITEM_SHORT.get(name) or _clip(it['description'], 50)} · owned {owned_qty}/{ITEM_STACK_CAP}")
             item_sections.append({
                 "type": 9,
                 "components": [{"type": 10, "content": content}],
@@ -15606,6 +15659,15 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                  tab_dropdown,
                  {"type": 14, "divider": True, "spacing": 1},
                  *item_sections,
+                 {"type": 14, "divider": True, "spacing": 1},
+                 {"type": 1, "components": [
+                     {"type": 2, "style": 2, "label": "◀ Prev",
+                      "custom_id": f"shop:item_prev:{user_id}", "disabled": page == 0},
+                     {"type": 2, "style": 2, "label": f"Page {page + 1}/{total_pages}",
+                      "custom_id": f"shop:tool_noop:{user_id}", "disabled": True},
+                     {"type": 2, "style": 2, "label": "Next ▶",
+                      "custom_id": f"shop:item_next:{user_id}", "disabled": page >= total_pages - 1},
+                 ]},
                  _back_row(user_id)]
 
     else:  # vehicles
@@ -16956,27 +17018,15 @@ def _fmt_reward(reward: dict, bold: bool = False) -> str:
         return (f"**{out}**" if bold else out) + f"\n-# {reward['note']}"
     return f"**{out}**" if bold else out
 
-def _crystals_owned_line(user_id: str) -> str:
-    have = [f"{CRYSTAL_ICONS[r]} {crystal_count(user_id, r)}"
-            for r in RARITY_KEYS if crystal_count(user_id, r) > 0]
-    return " · ".join(have) if have else "-# No crystals yet — craft them from shards in `/craft`."
-
 def _crate_shop_sections(user_id: str) -> list:
     """The 6 type-9 crate rows (buy with crystals) — shared by the /craft screen."""
-    inv = data[user_id].get("crate_inv", {})
     sections = []
     for name, crate in CRATE_TIERS.items():
         rarity = crate["rarity"]
         cost   = crate["crystal_cost"]
         have   = crystal_count(user_id, rarity)
-        owned  = inv.get(name, 0)
         can    = have >= cost
-        content = (
-            f"{crate['emoji']} **{name}**\n"
-            f"{CRYSTAL_ICONS[rarity]} **{cost}** {_rarity_label(rarity)} Crystal{'s' if cost != 1 else ''}"
-            f"  ·  you have **{have}**  ·  owned **{owned}**\n"
-            f"-# {crate['description']}"
-        )
+        content = f"{crate['emoji']} **{name}** · {cost} {CRYSTAL_ICONS[rarity]} (you have {have:,})"
         sections.append({
             "type": 9,
             "components": [{"type": 10, "content": content}],
@@ -17191,12 +17241,7 @@ def build_craft_components(user_id: str, notice: str = "", tab: str = None) -> l
         else:
             rows.append({"type": 10, "content": f"-# Need at least {CRYSTAL_SHARD_COST} shards of one rarity to fuse a crystal."})
     elif tab == "crates":
-        owned = _crystals_owned_line(user_id)
-        rows.append({"type": 10, "content": (
-            f"**{CRAFT_TABS['crates'][0]}**\n"
-            f"-# Spend crystals on crates, then press **Open Crate**.\n\n"
-            f"Your crystals: {owned}")})
-        rows.append({"type": 14, "divider": False, "spacing": 1})
+        rows.append({"type": 10, "content": "-# Spend crystals on crates, then press **Open Crate**."})
         rows.extend(_crate_shop_sections(user_id))
     else:
         rows.append({"type": 10, "content": (
@@ -18526,12 +18571,10 @@ def _build_tribe_teamwork_page(user_id: str, tribe_name: str, td: dict, page: st
     elif page == "territory":
         lvl = td.get("level", 1)
         lines = [f"### {emoji('location_pin')} {tribe_name} — Territory",
-                 "-# Every biome has an outpost. Hunting and mythic kills there earn your tribe influence. "
-                 "At the weekly reset the tribe with the most influence **per active hunter** holds it for a week: "
-                 f"+{round((TRIBE_TERRITORY_RARE_MULT - 1) * 100)}% rare odds for its members there, and "
-                 f"{TRIBE_TERRITORY_TRIBUTE_XP} tribe XP per outpost. Three busy hunters can out-score twenty casual ones.",
-                 f"-# Resets <t:{_week_end_ts()}:R> · a hunter counts once they have {TRIBE_TERRITORY_ACTIVE_PTS}+ influence in a biome · "
-                 f"claiming needs {TRIBE_TERRITORY_MIN_SCORE}+ per hunter."]
+                 "-# Hunt in a biome to win its outpost: the tribe with the most influence per active hunter at the weekly reset "
+                 f"holds it for a week (+{round((TRIBE_TERRITORY_RARE_MULT - 1) * 100)}% rare odds there, {TRIBE_TERRITORY_TRIBUTE_XP} tribe XP).",
+                 f"-# Resets <t:{_week_end_ts()}:R> · {TRIBE_TERRITORY_ACTIVE_PTS}+ influence makes a hunter active · "
+                 f"{TRIBE_TERRITORY_MIN_SCORE}+ per hunter to claim."]
         if lvl < TRIBE_TERRITORY_UNLOCK:
             lines.append(f"\n{emoji('lock')} Your tribe earns influence from **Tribe Level {TRIBE_TERRITORY_UNLOCK}**.")
         rows = []
@@ -18558,10 +18601,8 @@ def _build_tribe_teamwork_page(user_id: str, tribe_name: str, td: dict, page: st
         steps = _chest_steps(len(ms))
         cur = _chest_tier(my_cp)
         lines = [f"### {emoji('gift')} {tribe_name} — Weekly Reward Chest",
-                 f"-# Earn contribution by hunting (1 each, +{TRIBE_PARTY_CP_BONUS} in a party), "
-                 f"daily rewards ({TRIBE_CP_DAILY}), quests ({TRIBE_CP_TASK}) and mythic kills ({TRIBE_CP_MYTH}). "
-                 f"At the weekly reset (<t:{_week_end_ts()}:R>) everyone who reached a tier gets a crate. "
-                 "Nobody is ranked against anybody else — hit the line and you are paid."]
+                 f"-# Hunting (1, or +{TRIBE_PARTY_CP_BONUS} in a party), dailies ({TRIBE_CP_DAILY}), quests ({TRIBE_CP_TASK}) and mythic kills "
+                 f"({TRIBE_CP_MYTH}) earn contribution; everyone who reached a tier gets a crate <t:{_week_end_ts()}:R>."]
         tier_lines = []
         for need, label, crate in reversed(TRIBE_CHEST_TIERS):
             mark = emoji('check_mark') if my_cp >= need else "▫️"
@@ -18592,6 +18633,8 @@ def _build_tribe_teamwork_page(user_id: str, tribe_name: str, td: dict, page: st
 
 def build_tribe_components(user_id: str, tribe_name: str,
                             page: str = "main", sort_mode: str = "rank") -> list:
+    page, _, _sub = page.partition("-")                  # "roles-2" = page 3 of the Roles list
+    sub_page   = int(_sub) if _sub.isdigit() else 0
     td         = tribe_data[tribe_name]
     _ensure_tribe_fields(td)
     roster     = tribe_roster(tribe_name, repair=True)   # each player once, highest role
@@ -18792,18 +18835,26 @@ def build_tribe_components(user_id: str, tribe_name: str,
             since = td.get("member_since", {}).get(u, now)
             done  = int(since) + TRIBE_RECRUIT_PROBATION_H * 3600
             return f" — full member <t:{done}:R>" if done > now else " — promoting soon"
+        rest   = [(u, "member") for u in groups["member"]] + [(u, "recruit") for u in groups["recruit"]]
+        pages  = max(1, -(-len(rest) // TRIBE_LIST_PER_PAGE))
+        pg     = max(0, min(sub_page, pages - 1))
+        shown  = rest[pg * TRIBE_LIST_PER_PAGE:(pg + 1) * TRIBE_LIST_PER_PAGE]
         content = (
-            f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Roles\n"
-            f"-# Recruits become full Members after {TRIBE_RECRUIT_PROBATION_H}h."
-            + _grp("`👑` Leader", groups["leader"])
-            + _grp(f"{emoji('military_medal')} Officers", groups["officer"])
-            + _grp("`🧑` Members", groups["member"])
-            + _grp(f"{emoji('seedling')} Recruits", groups["recruit"], _prob)
-        )
+            (_grp("`👑` Leader", groups["leader"]) + _grp(f"{emoji('military_medal')} Officers", groups["officer"]) if pg == 0 else "")
+            + _grp("`🧑` Members", [u for u, r in shown if r == "member"])
+            + _grp(f"{emoji('seedling')} Recruits", [u for u, r in shown if r == "recruit"], _prob)
+        ).replace("\n\n", "\n").strip()
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+            {"type": 10, "content": f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Roles\n"
+                                    f"-# Recruits become full Members after {TRIBE_RECRUIT_PROBATION_H}h."},
+            _nav_row(),
+            *([{"type": 1, "components": [
+                {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": f"tribe:nav:roles-{pg - 1}:{user_id}", "disabled": pg == 0},
+                {"type": 2, "style": 2, "label": f"{pg + 1}/{pages}", "custom_id": f"tribe:nav:roles:{user_id}", "disabled": True},
+                {"type": 2, "style": 2, "label": "Next ▶", "custom_id": f"tribe:nav:roles-{pg + 1}:{user_id}", "disabled": pg >= pages - 1},
+            ]}] if pages > 1 else []),
             {"type": 10, "content": content},
-            {"type": 14, "divider": True, "spacing": 1},
-            _nav_row(), _util_row(),
+            _util_row(),
         ]}]
 
     elif page == "log":
@@ -19015,12 +19066,14 @@ def build_tribe_components(user_id: str, tribe_name: str,
                 {"type": 2, "style": 3, "label": "+1 Slot",
                  "custom_id": f"tribe:shop:max_members:100:1:{user_id}"},
             ]
-        btns.append({"type": 2, "style": 2, "label": "Buy War Horn",
-                     "custom_id": f"tribe:buyitem:war_horn:{user_id}",
-                     "disabled": item_count(user_id, "War Horn") >= ITEM_STACK_CAP})
+        slot = btns.pop() if btns else None                 # three boosts, then the slot and the horn: five in a row won't fit a phone
+        horn = {"type": 2, "style": 2, "label": "Buy War Horn",
+                "custom_id": f"tribe:buyitem:war_horn:{user_id}",
+                "disabled": item_count(user_id, "War Horn") >= ITEM_STACK_CAP}
         rows = [{"type": 10, "content": content}, {"type": 14, "divider": True, "spacing": 1}]
         if btns:
             rows.append({"type": 1, "components": btns})
+        rows.append({"type": 1, "components": [slot, horn] if slot else [horn]})
         rows += [_nav_row(), _util_row()]
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": rows}]
 
@@ -19070,9 +19123,8 @@ def build_tribe_components(user_id: str, tribe_name: str,
                     "custom_id": f"tribe:nav:actions:{user_id}"}]},
             ]}]
         opts = [
-            {"label": f"{action_key.title()} @{data.get(uid,{}).get('username', uid)} "
-                      f"(Lv. {data.get(uid,{}).get('level','?')})",
-             "value": uid, "description": f"ID: {uid}"}
+            {"label": f"@{data.get(uid,{}).get('username', uid)}",
+             "value": uid, "description": f"Level {data.get(uid,{}).get('level','?')} · ID {uid}"}
             for uid in targets[:25]
         ]
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
@@ -19080,7 +19132,7 @@ def build_tribe_components(user_id: str, tribe_name: str,
             {"type": 14, "divider": True, "spacing": 1},
             {"type": 1, "components": [{"type": 3,
                 "custom_id": f"tribe:{action_key}_confirm:{user_id}",
-                "placeholder": f"Select member...", "min_values": 1, "max_values": 1,
+                "placeholder": f"{action_key.title()}…", "min_values": 1, "max_values": 1,
                 "flows": {}, "options": opts,
             }]},
             {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Back",
@@ -19272,6 +19324,11 @@ def _lb_cached(key: tuple, build):
     _LB_CACHE[key] = (now, ranked)
     return ranked
 
+def _lb_name(name: str) -> str:
+    """A name short enough that a leaderboard row stays on one phone line."""
+    return name if len(name) <= 18 else name[:17].rstrip() + "…"
+
+
 def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
                                      scope: str = "global", stat: str = "Level",
                                      page: int = 0, period: str = "all") -> list:
@@ -19301,7 +19358,7 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
                 val_str = f"{emoji('fire')} **{val:,}** day{'' if val == 1 else 's'}"
             you    = " ← you" if uid == user_id else ""
             fb = featured_badge_suffix(uid)
-            lines.append(f"{medals.get(pos, f'**#{pos+1}**')} `{get_username(uid)}`{fb} — {val_str}{you}")
+            lines.append(f"{medals.get(pos, f'**#{pos+1}**')} `{_lb_name(get_username(uid))}`{fb} — {val_str}{you}")
         vpos   = next((i for i, u in enumerate(ranked) if u == user_id), None)
         footer = f"-# Your rank: **#{vpos+1}**" if vpos is not None else "-# Not ranked."
         scope_label  = f"{guild.name} Server" if scope == "server" and guild else "Global"
@@ -19334,7 +19391,7 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
             cnt = 1 + len(tribe_data[tname]["roles"]["officer"]) + len(tribe_data[tname]["roles"]["members"])
             you = " ← your tribe" if tname == vtribe else ""
             _emb = _tribe_emblem(tribe_data[tname])
-            lines.append(f"{medals.get(pos, f'**#{pos+1}**')} {_emb + ' ' if _emb else ''}**{tname}** — Lv. {lv} · {cnt} members{you}")
+            lines.append(f"{medals.get(pos, f'**#{pos+1}**')} {_emb + ' ' if _emb else ''}**{_lb_name(tname)}** — Lv. {lv} · {cnt} members{you}")
         vpos   = next((i for i, t in enumerate(ranked) if t == vtribe), None)
         footer = f"-# Tribe rank: **#{vpos+1}**" if vpos is not None else "-# Not ranked."
         scope_label = f"{guild.name} Server" if scope == "server" and guild else "Global"
@@ -19346,11 +19403,18 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
 
     # Page arrows sit right under the list (not buried at the bottom) and are grey.
     total_pages = max(1, (total + PS - 1) // PS)   # `total` = size of the ranking just shown
+    # The last two buttons name what they switch TO: the other scope, and hunters or tribes.
     components = [{"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀ Prev",
+        {"type": 2, "style": 2, "label": "◀",
          "custom_id": f"lb:prev:{user_id}", "disabled": (page == 0)},
-        {"type": 2, "style": 2, "label": "Next ▶",
+        {"type": 2, "style": 2, "label": "▶",
          "custom_id": f"lb:next:{user_id}", "disabled": (page >= total_pages - 1)},
+        {"type": 2, "style": 1, "label": "Global" if scope == "server" else "Server",
+         "emoji": emoji_partial("globe_with_meridians" if scope == "server" else "home"),
+         "custom_id": f"lb:scope:{user_id}"},
+        {"type": 2, "style": 1, "label": "Tribes" if mode == "hunter" else "Hunters",
+         "emoji": emoji_partial("tribe" if mode == "hunter" else "profile"),
+         "custom_id": f"lb:mode:{'tribe' if mode == 'hunter' else 'hunter'}:{user_id}"},
     ]}]
     if mode == "hunter":
         stat_options = [{"label": s, "value": s, "default": (s == stat),
@@ -19369,18 +19433,6 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
              "custom_id": f"lb:period:weekly:{user_id}"},
         ]})
 
-    components.append({"type": 1, "components": [
-        {"type": 2, "style": 3 if mode == "hunter" else 1, "label": "Hunters", "emoji": emoji_partial("profile"),
-         "custom_id": f"lb:mode:hunter:{user_id}"},
-        {"type": 2, "style": 3 if mode == "tribe" else 1, "label": "Tribes", "emoji": emoji_partial("tribe"),
-         "custom_id": f"lb:mode:tribe:{user_id}"},
-    ]})
-    scope_label_btn = "Global" if scope == "server" else "Server"
-    scope_key_btn   = "globe_with_meridians" if scope == "server" else "home"
-    components.append({"type": 1, "components": [
-        {"type": 2, "style": 1, "label": scope_label_btn, "emoji": emoji_partial(scope_key_btn),
-         "custom_id": f"lb:scope:{user_id}"},
-    ]})
     components.append(ui_footer(user_id))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": content},
@@ -19810,6 +19862,9 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
         await smart_update_v2(interaction, build_color_panel_components(user_id))
     elif panel == "equip":
         await smart_update_v2(interaction, build_equip_components(user_id))
+    elif panel.startswith("invall"):                  # invall, or invall-<page>
+        pg = panel.partition("-")[2]
+        await smart_update_v2(interaction, build_inventory_all_components(user_id, int(pg) if pg.isdigit() else 0))
     elif panel == "inv":
         await smart_update_v2(interaction, build_inventory_components(user_id, dn, standalone=True))
     elif panel == "idle":
@@ -22609,6 +22664,13 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await smart_update_v2(interaction, build_shop_components(owner_id, "items"))
             return
 
+        if parts[1] in ("item_prev", "item_next"):
+            last = (len(ITEM_GOLD_SHOP) + len(ITEM_GEM_SHOP) - 1) // SHOP_PER_PAGE
+            step = 1 if parts[1] == "item_next" else -1
+            _item_shop_page[owner_id] = max(0, min(_item_shop_page.get(owner_id, 0) + step, last))
+            await smart_update_v2(interaction, build_shop_components(owner_id, "items"))
+            return
+
         if parts[1] == "tool_prev":
             _tool_shop_page[owner_id] = max(0, _tool_shop_page.get(owner_id, 0) - 1)
             await smart_update_v2(interaction, build_shop_components(owner_id, "tools"))
@@ -23293,6 +23355,19 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
  
 
     # ── TRIBE NAVIGATION ──────────────────────
+    if parts[0] == "tribeinfo":                      # /tribe info works for any tribe, not just your own
+        owner_id = parts[-1]
+        if str(interaction.user.id) != owner_id:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+            return
+        tribe_nm = next((t for t in tribe_data if _tribe_ref(t) == parts[2]), None)
+        if tribe_nm is None:
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That tribe doesn't exist any more.", 0xE74C3C)
+            return
+        await smart_update_v2(interaction, build_tribe_info_components(
+            owner_id, tribe_nm, int(parts[1]) if parts[1].isdigit() else None))
+        return
+
     if parts[0] == "tribe":
         action   = parts[1]
         owner_id = parts[-1]
@@ -26086,7 +26161,7 @@ def _season_icon(d, kind: str, name: str, cx: int, cy: int, dim: bool) -> None:
         d.ellipse([cx - 20, cy - 20, cx + 20, cy + 20], fill=(200, 200, 220, a))
 
 
-def _season_wrap(text: str, width: int = 17) -> list:
+def _season_wrap(text: str, width: int = 14) -> list:
     words, lines, cur = text.split(), [], ""
     for w in words:
         if len(cur) + len(w) + (1 if cur else 0) > width and cur:
@@ -26100,10 +26175,11 @@ def _season_wrap(text: str, width: int = 17) -> list:
 
 
 def _season_render(snap: dict) -> bytes:
-    """One page of the pass: ten levels on a zigzag (left to right, then back right to left), a reward card on every level.
+    """One page of the pass: five levels on a zigzag (three left to right, two back), a reward card on every level. Drawn
+    small on purpose: a phone shows it about 350 px wide, so the 25 px card text stays readable there.
     Gold = claimed, green = ready to claim, grey = still to earn. `snap` is plain data; the background comes from the
     owner's banner image when there is one."""
-    W, H = 1200, 700
+    W, H = 700, 600
     bg = snap.get("banner")
     if bg is not None:
         f = max(W / bg.width, H / bg.height)
@@ -26123,16 +26199,14 @@ def _season_render(snap: dict) -> bytes:
     lvl, page, per = snap["level"], snap["page"], SEASON_PASS["per_page"]
     first = page * per + 1
     d.rounded_rectangle([10, 10, W - 10, H - 10], radius=26, outline=(170, 150, 255, 150), width=3)
-    d.text((40, 30), f"{snap['name']}", font=_ex_font(34), fill=(255, 255, 255, 255), anchor="lm")
-    d.text((40, 66), f"FREE TRACK  -  levels {first}-{first + per - 1}", font=_ex_font(20), fill=(206, 196, 255, 255), anchor="lm")
-    d.rounded_rectangle([W - 330, 24, W - 36, 78], radius=14, fill=(255, 255, 255, 22), outline=(170, 150, 255, 120), width=2)
-    d.text((W - 183, 51), "PREMIUM - coming soon", font=_ex_font(20), fill=(206, 196, 255, 215), anchor="mm")
-    xs = [150 + 225 * i for i in range(5)]
-    ya, yb = 318, 470
-    pos = {}
-    for i in range(5):
-        pos[first + i] = (xs[i], ya)
-        pos[first + 5 + i] = (xs[4 - i], yb)
+    d.text((34, 46), f"{snap['name']}", font=_ex_font(30), fill=(255, 255, 255, 255), anchor="lm")
+    d.text((W - 34, 46), f"LV {first}-{first + per - 1}", font=_ex_font(28), fill=(206, 196, 255, 255), anchor="rm")
+    xs = [125, 340, 555]
+    ya, yb = 282, 376
+    pos = {first + i: (xs[i], ya) for i in range(3)}
+    pos.update({first + 3 + i: (xs[2 - i], yb) for i in range(per - 3)})
+    for i, ln in enumerate(("PREMIUM", "coming soon")):         # the free spot at the end of the second row
+        d.text((xs[0], yb + 90 + i * 30), ln, font=_ex_font(22), fill=(206, 196, 255, 170), anchor="mm")
     order = [first + i for i in range(per)]
     # the path: a thick track with a gold fill up to your level
     def seg(a_, b_, col):
@@ -26141,8 +26215,8 @@ def _season_render(snap: dict) -> bytes:
     for k in range(per - 1):
         a_n, b_n = order[k], order[k + 1]
         col = done if b_n <= lvl else track
-        if k == 4:                                              # the U-turn on the right
-            xr = xs[4] + 82
+        if k == 2:                                              # the U-turn on the right
+            xr = xs[2] + 110
             seg(pos[a_n], (xr, ya), col)
             seg((xr, ya), (xr, yb), col)
             seg((xr, yb), pos[b_n], col)
@@ -26155,30 +26229,29 @@ def _season_render(snap: dict) -> bytes:
         x, y = pos[n]
         r = snap["rewards"][n]
         claimed, ready = n in snap["claimed"], (n <= lvl and n not in snap["claimed"])
-        above = n in order[:5]
-        cy = y - 30 - 85 if above else y + 30 + 85            # card centre: above the top row, below the bottom row
+        above = n in order[:3]
+        cy = y - 36 - 84 if above else y + 36 + 84            # card centre: above the top row, below the bottom row
         edge = (250, 200, 60, 255) if claimed else (90, 230, 130, 255) if ready else (150, 136, 210, 150)
-        d.rounded_rectangle([x - 95, cy - 85, x + 95, cy + 85], radius=20, fill=(255, 255, 255, 30 if n > lvl else 44), outline=edge,
+        d.rounded_rectangle([x - 101, cy - 82, x + 101, cy + 82], radius=20, fill=(255, 255, 255, 30 if n > lvl else 44), outline=edge,
                             width=4 if ready else 3)
         pic = (snap.get("icons") or {}).get(n)
         if pic is not None:
             ic = pic.resize((64, 64), _PILImage.LANCZOS)
             if n > lvl:
                 ic.putalpha(ic.getchannel("A").point(lambda v: int(v * 0.45)))
-            pics.append((ic, (x - 32, cy - 28 - 32)))
+            pics.append((ic, (x - 32, cy - 40 - 32)))
         else:
-            _season_icon(d, r["kind"], r["name"], x, cy - 28, n > lvl)
+            _season_icon(d, r["kind"], r["name"], x, cy - 40, n > lvl)
         for li, ln in enumerate(_season_wrap(r["label"])):
-            d.text((x, cy + 30 + li * 20), ln, font=_ex_font(17), fill=(255, 255, 255, 255 if n <= lvl else 170), anchor="mm")
+            size = 25 if d.textlength(ln, font=_ex_font(25)) <= 194 else 20
+            d.text((x, cy + 18 + li * 26), ln, font=_ex_font(size), fill=(255, 255, 255, 255 if n <= lvl else 170), anchor="mm")
         # the level node
         d.ellipse([x - 30, y - 30, x + 30, y + 30], fill=(250, 200, 60, 255) if claimed else (60, 190, 100, 255) if ready else (36, 30, 66, 255),
                   outline=(255, 255, 255, 235) if n <= lvl else (150, 136, 210, 220), width=4)
         if claimed:
             d.line([(x - 12, y + 1), (x - 3, y + 11), (x + 14, y - 10)], fill=(60, 40, 0, 255), width=6)
         else:
-            d.text((x, y), str(n), font=_ex_font(26), fill=(255, 255, 255, 255 if n <= lvl else 190), anchor="mm")
-    if page < snap["pages"] - 1:
-        d.polygon([(W - 52, H - 70), (W - 52, H - 34), (W - 24, H - 52)], fill=(206, 196, 255, 220))
+            d.text((x, y), str(n), font=_ex_font(32), fill=(255, 255, 255, 255 if n <= lvl else 190), anchor="mm")
     canvas.alpha_composite(layer)
     for ic, xy in pics:                                         # the real emoji go on top of the cards
         canvas.alpha_composite(ic, xy)
@@ -26330,14 +26403,15 @@ def build_season_view(user_id: str, page: int | None = None, image: bool = True)
     page = _season_resolve_page(user_id, page)
     ready = len(season_claimable(user_id))
     first = page * SEASON_PASS["per_page"] + 1
+    last = first + SEASON_PASS["per_page"] - 1
     blocks: list = [{"type": 10, "content": _season_head(user_id)}]
     if image:
         blocks.append({"type": 12, "items": [{"media": {"url": "attachment://season.png"},
-                                              "description": f"Season pass levels {first} to {first + 9}"}]})
+                                              "description": f"Season pass levels {first} to {last}"}]})
     else:                                                   # text fallback (no Pillow / upload failed)
         rows = []
         for r in SEASON_REWARDS:
-            if first <= r["level"] < first + 10:
+            if first <= r["level"] <= last:
                 mark = "✅" if r["level"] in season_state(user_id)["claimed"] else "🟢" if r["level"] <= season_level(season_state(user_id)["xp"]) else "⬜"
                 rows.append(f"{mark} **{r['level']}** — {season_reward_text(r, user_id)}")
         blocks.append({"type": 10, "content": "\n".join(rows)})
@@ -26400,14 +26474,13 @@ def build_season_tasks(user_id: str) -> list:
 def build_season_info(user_id: str) -> list:
     S = SEASON_PASS
     body = (f"### {S['emoji']} {S['name']} — Season {S['id']}\n*{S['tagline']}*\n\n"
-            f"This season ends <t:{season_end_ts()}:D>. Do your normal hunting, finish **season tasks** for **Season XP**, and climb the track — "
-            f"**{S['levels']} levels**, a free reward on every one. Rewards are crates, items, healing, a few gems, titles and "
-            f"keepsakes for your profile; nothing here changes what the game pays.\n"
+            f"Hunt as usual and finish **season tasks** for Season XP: each of the **{S['levels']} levels** has a free reward, until "
+            f"<t:{season_end_ts()}:D>.\n"
             f"After level {S['levels']}, every {S['lap_xp']:,} Season XP is a **lap**: a star on your season badge, and a title at laps "
             f"{', '.join(str(n) for n in S['lap_titles'])}.\n\n"
             f"**How to play it**\n"
             f"- `/season tasks` — 3 daily and 3 weekly tasks (they count what quests count). Finish one, then press **Claim tasks** to get its Season XP.\n"
-            f"- `/season view` — the pass, ten levels a page. **Claim** collects everything you've unlocked.\n"
+            f"- `/season view` — the pass, five levels a page. **Claim** collects everything you've unlocked.\n"
             f"- `/season top` — who is furthest along.\n"
             f"- Every {S['xp_per_level']} Season XP is a level. The finish line (level {S['levels']}) gives the **Newborn** badge, the "
             f"**Newborn Crown** keepsake and the title **Newborn Veteran**.\n\n"
@@ -26501,7 +26574,7 @@ async def _season_cmd_gate(interaction) -> str | None:
     return user_id
 
 
-@season_group.command(name="view", description="See the season pass: your level and the free rewards, ten levels a page")
+@season_group.command(name="view", description="See the season pass: your level and the free rewards, five levels a page")
 @app_commands.describe(page="Which page of the pass (1-5); leave 0 to open on your next reward")
 async def season_view_cmd(interaction: discord.Interaction, page: app_commands.Range[int, 0, 5] = 0):
     user_id = await _season_cmd_gate(interaction)
@@ -26914,27 +26987,56 @@ async def _tribe_menu_send(interaction: discord.Interaction, user_id: str):
         return
     await send_v2_followup(interaction, build_tribe_components(user_id, tribe_nm, "main"))
 
-def _tribe_info_text(tribe_name: str) -> str:
+TRIBE_LIST_PER_PAGE = 10
+
+
+def _tribe_member_line(uid: str, role: str) -> str:
+    return (f"{_TRIBE_ROLE_ICON.get(role, '`🧑`')} `{get_username(uid)}`{featured_badge_suffix(uid)} — "
+            f"Lv. {data.get(uid, {}).get('level', '?')}")
+
+
+def _tribe_ref(tribe_name: str) -> str:
+    """A short stand-in for a tribe's name inside a button id (names can be long and hold any character)."""
+    return hashlib.sha1(tribe_name.encode()).hexdigest()[:12]
+
+
+def build_tribe_info_components(user_id: str, tribe_name: str, page: int | None = None) -> list:
+    """/tribe info: the tribe at a glance with its top five; with `page`, the whole roster ten at a time."""
     td = tribe_data[tribe_name]
     _ensure_tribe_fields(td)
-    roster  = [(uid, _TRIBE_ROLE_ICON.get(role, "`🧑`")) for uid, role in tribe_roster(tribe_name)]
-    total   = len(roster)
-    mlist   = "\n".join(
-        f"{ic} `{get_username(uid)}`{featured_badge_suffix(uid)} — Lv. {data.get(uid, {}).get('level', '?')}"
-        for uid, ic in roster[:25]
-    )
-    desc = f"\n`📝` *{td['description']}*\n" if td.get("description") else ""
-    _tn = tribe_xp_to_next(td['level'])
-    return (
-        f"### {TRIBE_EMOJIS['tribe']} {_tribe_emblem(td) + ' ' if _tribe_emblem(td) else ''}{tribe_name}{desc}\n"
-        f"{USER_EMOJIS['levels']} **Level {td['level']}**"
-        + (f" · {USER_EMOJIS['xp']} {td['xp']:,}/{_tn:,} XP\n" if td['level'] < TRIBE_LEVEL_CAP else " · **MAX**\n")
-        + f"{TRIBE_EMOJIS['members']} **{total}/{td['max_members']}** members\n"
-        f"{TRIBE_EMOJIS['luck_boost']} **{td['luck_boost']}%** · "
-        f"{TRIBE_EMOJIS['sell_boost']} **{td['sell_price_boost']}%** · "
-        f"{TRIBE_EMOJIS['xp_boost']} **{td['xp_boost']}%**\n\n"
-        f"**Members:**\n{mlist}"
-    )
+    roster = tribe_roster(tribe_name)
+    title = f"### {TRIBE_EMOJIS['tribe']} {_tribe_emblem(td) + ' ' if _tribe_emblem(td) else ''}{tribe_name}"
+    ref = _tribe_ref(tribe_name)
+
+    def _b(label, sub, disabled=False):
+        return {"type": 2, "style": 2, "label": label, "custom_id": f"tribeinfo:{sub}:{ref}:{user_id}", "disabled": disabled}
+    if page is not None:
+        pages = max(1, -(-len(roster) // TRIBE_LIST_PER_PAGE))
+        page = max(0, min(page, pages - 1))
+        shown = roster[page * TRIBE_LIST_PER_PAGE:(page + 1) * TRIBE_LIST_PER_PAGE]
+        comps = [
+            {"type": 10, "content": f"{title}\n-# {len(roster)}/{td['max_members']} members · page {page + 1}/{pages}"},
+            {"type": 1, "components": [_b("◀ Prev", page - 1, page == 0), _b("Next ▶", page + 1, page >= pages - 1),
+                                       _b("◀ Tribe Info", "main")]},
+            {"type": 10, "content": "\n".join(_tribe_member_line(uid, role) for uid, role in shown) or "-# Nobody here."},
+        ]
+    else:
+        to_next = tribe_xp_to_next(td['level'])
+        top = sorted(roster, key=lambda m: -(data.get(m[0], {}).get("level") or 0))[:5]
+        body = (
+            (f"*{td['description']}*\n" if td.get("description") else "")
+            + f"{USER_EMOJIS['levels']} **Level {td['level']}**"
+            + (f" · {USER_EMOJIS['xp']} {td['xp']:,}/{to_next:,} XP\n" if td['level'] < TRIBE_LEVEL_CAP else " · **MAX**\n")
+            + f"{TRIBE_EMOJIS['luck_boost']} **{td['luck_boost']}%** · {TRIBE_EMOJIS['sell_boost']} **{td['sell_price_boost']}%** · "
+              f"{TRIBE_EMOJIS['xp_boost']} **{td['xp_boost']}%**\n"
+            f"`👑` Leader: `{get_username(td['roles']['leader'])}`\n"
+            "**Highest levels**\n" + "\n".join(_tribe_member_line(uid, role) for uid, role in top))
+        comps = [
+            {"type": 10, "content": title},
+            {"type": 1, "components": [_b(f"Members ({len(roster)}/{td['max_members']})", 0)]},
+            {"type": 10, "content": body},
+        ]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
 async def _tribe_do_invite(inviter_id: str, tribe_name: str,
                            target_id: str, inviter_name: str) -> tuple[bool, str]:
@@ -27080,8 +27182,7 @@ async def tribe_info_cmd(interaction: discord.Interaction, name: str = None):
     if not target or target not in tribe_data:
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Tribe not found.", 0xE74C3C)
         return
-    await send_v2_followup(interaction, [{"type": 17, "accent_color": _accent(user_id),
-        "spoiler": False, "components": [{"type": 10, "content": _tribe_info_text(target)}]}])
+    await send_v2_followup(interaction, build_tribe_info_components(user_id, target))
 
 bot.tree.add_command(tribe_group)
 
@@ -27367,37 +27468,34 @@ def build_market_components(user_id: str, note: str = "") -> list:
     pages = max(1, -(-len(rows) // _MARKET_PAGE))
     page  = max(0, min(st.get("page", 0), pages - 1))
     st["page"] = page
-    head = (f"## {emoji('shop')} MARKET\n"
-            f"-# Crates & Mythical trophies from other hunters · paid in ◈ · "
-            f"{int(MARKET_TAX * 100)}% of every sale is burned\n"
-            f"-# Your balance: **◈ {data[user_id]['money']:,}**")
+    head = (f"### {emoji('shop')} Market · ◈ {data[user_id]['money']:,}\n"
+            f"-# Sold by other hunters · {int(MARKET_TAX * 100)}% of every sale is burned")
     if note:
         head += f"\n\n{note}"
-    comps: list = [{"type": 10, "content": head}, {"type": 14, "divider": True, "spacing": 1}]
+    comps: list = [
+        {"type": 10, "content": head},
+        {"type": 1, "components": [{"type": 3, "custom_id": f"market:filter:{user_id}",
+            "placeholder": "Show…", "min_values": 1, "max_values": 1,
+            "options": [{"label": lbl, "value": k, "default": k == kind} for k, lbl in _MARKET_FILTERS.items()]}]},
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "◀", "custom_id": f"market:page:{page - 1}:{user_id}", "disabled": page == 0},
+            {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"market:noop:{user_id}", "disabled": True},
+            {"type": 2, "style": 2, "label": "▶", "custom_id": f"market:page:{page + 1}:{user_id}", "disabled": page >= pages - 1},
+            {"type": 2, "style": 1, "label": "My Listings", "custom_id": f"market:mine:{user_id}"},
+        ]},
+    ]
     if not rows:
         comps.append({"type": 10, "content": "-# Nothing listed here right now. List something with `/market sell`."})
     for l in rows[page * _MARKET_PAGE:(page + 1) * _MARKET_PAGE]:
-        extra = (f" · {trophy_duration_hours(l['item'])}h: {TROPHY_EFFECTS[l['item']]['desc']}"
-                 if l["kind"] == "trophy" else "")
-        if l["kind"] == "crate":
-            extra = f" · {listing_level_text(l)}"
-        text = (f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']} — **◈ {l['price']:,}** each\n"
-                f"-# by `{get_username(l['seller'])}` · ends <t:{int(l['expires_ts'])}:R>{extra}")
+        # The Buy page has the rest: the seller, what it does and how many you own.
+        lvl = f" · {listing_level_text(l)}" if l["kind"] == "crate" else ""
+        text = (f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']} · **◈ {l['price']:,}**\n"
+                f"-# ends <t:{int(l['expires_ts'])}:R>{lvl}")
         mine = l["seller"] == user_id
         acc = ({"type": 2, "style": 4, "label": "Cancel", "custom_id": f"market:cancel:{l['id']}:{user_id}"}
                if mine else
                {"type": 2, "style": 3, "label": "Buy", "custom_id": f"market:view:{l['id']}:{user_id}"})
         comps.append({"type": 9, "components": [{"type": 10, "content": text[:1000]}], "accessory": acc})
-    comps.append({"type": 14, "divider": True, "spacing": 1})
-    comps.append({"type": 1, "components": [{"type": 3, "custom_id": f"market:filter:{user_id}",
-        "placeholder": "Show…", "min_values": 1, "max_values": 1,
-        "options": [{"label": lbl, "value": k, "default": k == kind} for k, lbl in _MARKET_FILTERS.items()]}]})
-    comps.append({"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀", "custom_id": f"market:page:{page - 1}:{user_id}", "disabled": page == 0},
-        {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"market:noop:{user_id}", "disabled": True},
-        {"type": 2, "style": 2, "label": "▶", "custom_id": f"market:page:{page + 1}:{user_id}", "disabled": page >= pages - 1},
-        {"type": 2, "style": 1, "label": "My Listings", "custom_id": f"market:mine:{user_id}"},
-    ]})
     comps.append(ui_footer(user_id))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
@@ -32359,7 +32457,7 @@ async def loop_lag_monitor():
 
 @tasks.loop(hours=24)
 async def db_backup_task():
-    """Daily consistent snapshot of the SQLite DB (newest 7 kept). Set BACKUP_DIR
+    """Daily consistent snapshot of the SQLite DB (the newest 3, and one for each of the last 7 days, are kept). Set BACKUP_DIR
     in token.env to put them somewhere other than next to the DB."""
     if _lock_lost or not _data_loaded_ok:
         return
@@ -32862,8 +32960,7 @@ FD_DAILY_LIMIT = 8
 FD_PAIR_DAILY = 2
 FD_SHARP_PTS, FD_SWEEP_PTS, FD_EVADE_PTS = 3, 1, 1
 FD_SPOTS = [("Thicket", "🌿"), ("Boulders", "🪨"), ("Creek", "💧"), ("Treeline", "🌲")]
-FD_METHODS = {"sharp": ("Sharpshot", f"exact spot only · {FD_SHARP_PTS} pts"),
-              "sweep": ("Sweep", f"the spot and the next one · {FD_SWEEP_PTS} pt")}
+FD_METHODS = {"sharp": ("Sharpshot", FD_SHARP_PTS), "sweep": ("Sweep", FD_SWEEP_PTS)}      # name, points for a hit
 FD_TITLES = [(10, "Standoff Survivor"), (25, "Trailbreaker"), (60, "Apex Stalker")]
 FD_ELO_K = 24
 
@@ -33009,13 +33106,14 @@ def build_duel_card(d: dict) -> list:
                 f"🦌 Prey: <@{prey}> — {locked(prey)}\n\n"
                 f"**Score** — <@{a}> **{d['scores'][a]}** · <@{b}> **{d['scores'][b]}**\n"
                 + (recent + "\n" if recent else "")
-                + f"-# Pick within {left}s or forfeit the round. You can't use the same spot two rounds in a row.")
+                + f"-# Hunter: {FD_METHODS['sharp'][0]} hits the exact spot only, {FD_METHODS['sweep'][0]} the spot and the next one.\n"
+                f"-# Pick within {left}s or forfeit the round. You can't use the same spot two rounds in a row.")
         rows.append({"type": 1, "components": [
             {"type": 2, "style": 1, "label": FD_SPOTS[i][0], "emoji": {"name": FD_SPOTS[i][1]},
              "custom_id": f"fight:pick:{d['id']}:{i}"} for i in range(len(FD_SPOTS))]})
         rows.append({"type": 1, "components": [
-            {"type": 2, "style": 2, "label": f"{n} — {tip}", "custom_id": f"fight:meth:{d['id']}:{k}"}
-            for k, (n, tip) in FD_METHODS.items()]})
+            {"type": 2, "style": 2, "label": f"{n} · {pts} pt{'s' if pts != 1 else ''}", "custom_id": f"fight:meth:{d['id']}:{k}"}
+            for k, (n, pts) in FD_METHODS.items()]})
         colour = 0xE67E22
     else:
         res = {"a": f"🏆 <@{a}> wins", "b": f"🏆 <@{b}> wins", "draw": "🤝 A draw", "void": "💤 Called off — nobody moved",

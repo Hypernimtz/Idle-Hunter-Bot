@@ -282,7 +282,7 @@ def test_a_bush_hides_an_animal_until_you_are_next_to_it():
         near = _calm(st, name="Red Fox", dx=1)                                 # in a bush, right beside you
         assert app._ex_seen(st, near) is True
         assert [a["name"] for a in app._ex_snapshot(U)["animals"]] == ["Red Fox"]
-        assert app.build_explore_components(U)[0]["components"][-2]["components"][0]["disabled"] is False      # Fire
+        assert _xrow("fire")[0]["disabled"] is False      # Fire
         # and you can't shoot what you can't see
         st["animals"].remove(near)
         out = app.explore_fire(U)
@@ -528,6 +528,41 @@ def test_nothing_in_view_means_nothing_to_shoot():
         assert app.explore_fire(U)["kind"] == "none"
         blob = json.dumps(app.build_explore_components(U))
         assert '"label": "Fire"' in blob and '"disabled": true' in blob
+
+
+def _xrow(sub, comps=None):
+    """The buttons of the Explore row that holds explore:<sub>."""
+    comps = app.build_explore_components(U)[0]["components"] if comps is None else comps
+    return next(c["components"] for c in comps if c["type"] == 1 and any(b["custom_id"] == f"explore:{sub}:{U}" for b in c["components"]))
+
+
+def test_the_arrows_and_fire_sit_right_under_the_map_and_the_text_stays_short():
+    d = _armed("Longbow", 5)
+    with terrain(), still_world():
+        st = app._ex_state(U)
+        st["animals"] = []
+        for i, name in enumerate(gd.BIOME_ANIMALS["village"][:5]):
+            _calm(st, name=name, dx=1 + i % 3)
+        comps = app.build_explore_components(U)[0]["components"]
+        assert [c["type"] for c in comps[:4]] == [10, 12, 1, 1]                      # title, picture, arrows, Fire
+        assert comps[2]["components"][0]["custom_id"] == f"explore:w:{U}" and comps[3]["components"][0]["label"] == "Fire"
+        text = "\n".join(c["content"] for c in comps if c["type"] == 10)
+        assert text.count(" tiles ·") + text.count(" tile ·") == app.EXPLORE_NEARBY_SHOWN and "more around you" in text
+        assert text.count("🎯 **target**") == 1                                      # the target is always one of the two
+        for gone in ("reach **", "animals caught in Explore", "×"):
+            assert gone not in text, gone
+        info = json.dumps(app.build_explore_info_components(U), ensure_ascii=False)
+        assert "Reach **" in info and "tiles" in info and "animals caught in Explore" in info and "This map is" in info
+        # out of ammo: the way out is right under Fire, and no row is crowded
+        d["equipped_ammo"], d["ammo_inv"] = None, {"Wooden Arrow": 3}
+        comps = app.build_explore_components(U)[0]["components"]
+        assert [b["label"] for b in comps[4]["components"]] == ["Equip Ammo", "Buy Ammo"]
+        assert [b["label"] for b in comps[-1]["components"]] == ["New Expedition", "⚡ Quick Hunt", "◀ Menu"]
+        # a finished trip: New Expedition comes before the summary, the arrows stay where they were
+        d["equipped_ammo"], st["steps"] = "Wooden Arrow", app.EXPLORE_MAX_STEPS
+        comps = app.build_explore_components(U)[0]["components"]
+        assert comps[2]["components"][0]["disabled"] and comps[4]["components"][0]["label"] == "New Expedition"
+        assert sum(b.get("custom_id") == f"explore:new:{U}" for c in comps if c["type"] == 1 for b in c["components"]) == 1
 
 
 # ── expedition length ───────────────────────────────────────
@@ -820,12 +855,12 @@ def test_you_can_only_shoot_inside_your_tools_range():
         assert out["kind"] == "none" and "Out of reach" in st["msg"] and "reaches **1** tile" in st["msg"]
         assert d["stats"].get("lifetime_hunts", 0) == lt0 and d["hunt_cd"] == cd0          # nothing was spent
         comps = app.build_explore_components(U)[0]["components"]
-        assert comps[-2]["components"][0]["label"] == "Fire" and comps[-2]["components"][0]["disabled"] is True
+        assert _xrow("fire", comps)[0]["label"] == "Fire" and _xrow("fire", comps)[0]["disabled"] is True
         assert "out of reach" in json.dumps(comps)
         a["x"] -= 2                                                              # now right beside you
         assert app._ex_target(st, "Bare Hands") is a
         comps = app.build_explore_components(U)[0]["components"]
-        assert comps[-2]["components"][0]["disabled"] is False and "target" in json.dumps(comps)
+        assert _xrow("fire", comps)[0]["disabled"] is False and "target" in json.dumps(comps)
 
 
 def test_the_yellow_target_is_the_one_you_pick_and_fire_hits_it():
@@ -860,11 +895,11 @@ def test_targeting_buttons_and_nothing_to_cycle():
         st = app._ex_state(U)
         st["animals"] = []
         assert app.explore_target(U)["kind"] == "none"
-        blob = json.dumps(app.build_explore_components(U)[0]["components"][-2]["components"])
-        assert '"label": "Target"' in blob and '"disabled": true' in json.dumps(app.build_explore_components(U)[0]["components"][-2]["components"][1])
+        blob = json.dumps(_xrow("fire"))
+        assert '"label": "Target"' in blob and '"disabled": true' in json.dumps(_xrow("fire")[1])
         _calm(st, dx=1)
         _calm(st, name=gd.BIOME_ANIMALS["village"][1], dx=2)
-        assert app.build_explore_components(U)[0]["components"][-2]["components"][1]["disabled"] is False
+        assert _xrow("fire")[1]["disabled"] is False
 
 
 def test_the_picture_marks_step_tiles_with_yellow_boxes_and_the_target_with_a_circle():
@@ -933,7 +968,7 @@ def test_the_info_sheet_explains_the_range_with_a_7x7_picture():
     px = lambda tx, ty: im.getpixel((tx * 64 + 6, ty * 64 + 6))
     hit, reach_only, outside = px(5, 3), px(3, 5), px(6, 3)                      # (+2,0) is in the cone, (0,+2) only in reach, (+3,0) out
     assert hit[0] > 180 and hit[1] < 150 and reach_only[1] > 155 and reach_only[0] < 170 and reach_only[0] > outside[0] + 60
-    assert app.build_explore_components(U)[0]["components"][-2]["components"][3]["custom_id"] == f"explore:info:{U}"
+    assert _xrow("fire")[3]["custom_id"] == f"explore:info:{U}"
 
 
 def test_the_info_button_sends_a_private_sheet_with_the_picture_attached():
@@ -1180,9 +1215,9 @@ def test_a_refused_shot_spends_nothing_and_never_spooks():
             random.random = real
         assert a["mood"] == "calm" and d["ammo_inv"][ammo] == 0
         comps = app.build_explore_components(U)[0]["components"]
-        fire = comps[-2]["components"][0]
+        fire = _xrow("fire", comps)[0]
         assert fire["label"] == "Fire" and fire["disabled"] is True              # a clear unavailable state
-        assert any(b["label"] == "Buy Ammo" for b in comps[-1]["components"])
+        assert any(b["label"] == "Buy Ammo" for b in _xrow("ammo_buy", comps))
 
 
 def test_the_hit_area_is_lit_in_the_picture():
@@ -1433,7 +1468,7 @@ def test_arrows_that_lead_nowhere_are_disabled():
     with terrain({(3, 1): "tree"}), still_world():
         st = app._ex_state(U)
         st["animals"] = []
-        row = app.build_explore_components(U)[0]["components"][-3]["components"]
+        row = _xrow("n")
         by = {b["label"]: b["disabled"] for b in row}
         assert by["▲"] is True and by["▼"] is True and by["◀"] is False and by["▶"] is False   # border north, tree south
 
@@ -1487,7 +1522,7 @@ def test_heal_and_ammo_shortcuts_show_up_only_when_needed():
     with terrain(), still_world():
         st = app._ex_state(U)
         st["animals"] = []
-        labels = lambda: [b["label"] for r in app.build_explore_components(U)[0]["components"][-4:] if r.get("type") == 1 for b in r["components"]]
+        labels = lambda: [b["label"] for r in app.build_explore_components(U)[0]["components"] if r.get("type") == 1 for b in r["components"]]
         app.refresh_health(U)
         d["health"]["hp"] = d["health"]["max_hp"]
         assert "Heal" not in labels() and "Buy Ammo" not in labels()
@@ -2669,7 +2704,7 @@ def test_a_newcomers_season_tasks_are_ones_they_can_finish():
 
 def test_the_first_season_is_the_season_of_the_newborn_with_fifty_free_rewards():
     S = gd.SEASON_PASS
-    assert S["id"] == 1 and S["name"] == "Season of the Newborn" and S["emoji"] == "🐣" and S["levels"] == 50 and S["per_page"] == 10
+    assert S["id"] == 1 and S["name"] == "Season of the Newborn" and S["emoji"] == "🐣" and S["levels"] == 50 and S["per_page"] == 5
     assert len(gd.SEASON_REWARDS) == 50 and [r["level"] for r in gd.SEASON_REWARDS] == list(range(1, 51))
     gems = 0
     for r in gd.SEASON_REWARDS:
@@ -2826,20 +2861,20 @@ def test_the_pass_is_drawn_page_by_page_with_or_without_a_background():
     seen = []
     for banner in (None, Image.new("RGB", (900, 500), (60, 120, 200))):
         app._season_banner_img = banner
-        for page in range(5):
+        for page in range(10):
             snap = app._season_snapshot(U, page)
-            assert set(snap["rewards"]) == set(range(page * 10 + 1, page * 10 + 11)) and snap["level"] == 13
+            assert set(snap["rewards"]) == set(range(page * 5 + 1, page * 5 + 6)) and snap["level"] == 13
             png = app._season_render(snap)
-            im = _png_ok(png, (1200, 700))
-            seen.append(im.getpixel((600, 5)))
+            im = _png_ok(png, (700, 600))
+            seen.append(im.getpixel((350, 5)))
     app._season_banner_img = None
     # claimed levels are gold, ready ones green: the node colours on page 1
     snap = app._season_snapshot(U, 0)
-    im = _png_ok(app._season_render(snap), (1200, 700))
-    assert im.getpixel((150, 318 - 22))[0] > 200 and im.getpixel((150, 318 - 22))[2] < 120          # level 1: claimed (gold)
-    snap2 = app._season_snapshot(U, 1)
-    im2 = _png_ok(app._season_render(snap2), (1200, 700))
-    assert im2.getpixel((150, 318 - 22))[1] > 150 and im2.getpixel((150, 318 - 22))[0] < 120         # level 11: ready (green)
+    im = _png_ok(app._season_render(snap), (700, 600))
+    assert im.getpixel((125, 282 - 22))[0] > 200 and im.getpixel((125, 282 - 22))[2] < 120          # level 1: claimed (gold)
+    snap2 = app._season_snapshot(U, 2)
+    im2 = _png_ok(app._season_render(snap2), (700, 600))
+    assert im2.getpixel((125, 282 - 22))[1] > 150 and im2.getpixel((125, 282 - 22))[0] < 120         # level 11: ready (green)
 
 
 def test_the_season_view_has_paging_claim_tasks_and_a_way_back():
@@ -2853,10 +2888,13 @@ def test_the_season_view_has_paging_claim_tasks_and_a_way_back():
         assert "Claim (3)" in blob and "premium track coming soon" in blob
         txt = json.dumps(app.build_season_view(U, 0, image=False), ensure_ascii=False)
         assert "attachment://" not in txt and "**1**" in txt and "🟢" in txt
-        assert app.build_season_view(U, 99) and app._season_page[U] == 4
+        assert app.build_season_view(U, 99) and app._season_page[U] == 9
         first = app.build_season_view(U, 0)[0]["components"]
         nav = next(c for c in first if c.get("type") == 1)["components"]
         assert nav[0]["disabled"] is True and nav[1]["disabled"] is False
+        last = next(c for c in app.build_season_view(U, 9)[0]["components"] if c.get("type") == 1)["components"]
+        assert last[0]["disabled"] is False and last[1]["disabled"] is True             # level 50 is on the tenth page
+        assert "levels 46 to 50" in json.dumps(app.build_season_view(U, 9))
         st["claimed"] = [1, 2, 3]
         assert next(b for b in next(c for c in app.build_season_view(U, 0)[0]["components"] if c.get("type") == 1)["components"]
                     if b["label"].startswith("Claim"))["disabled"] is True

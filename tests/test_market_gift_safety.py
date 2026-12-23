@@ -131,6 +131,34 @@ def test_a_crate_listing_shows_and_keeps_the_levels_it_was_made_with():
     run(body())
 
 
+def test_the_market_list_is_short_and_its_page_buttons_come_first():
+    _setup()
+    trophies = sorted(gd.TROPHY_EFFECTS, key=len)[-12:]
+    kept = dict(app._market)
+    app._market.clear()
+    try:
+        for i, t in enumerate(trophies):
+            app._market[f"x{i}"] = {"id": f"x{i}", "seller": S, "kind": "trophy", "item": t, "qty": 99, "price": 100,
+                                    "created_ts": time.time(), "expires_ts": time.time() + 9000 + i}
+        pages = -(-len(trophies) // app._MARKET_PAGE)
+        seen = []
+        for page in range(pages):
+            app._market_view[B] = {"filter": "all", "page": page}
+            comps = app.build_market_components(B)[0]["components"]
+            assert [c["type"] for c in comps[:3]] == [10, 1, 1]                      # header, filter, page buttons, then the list
+            prev, _, nxt = comps[2]["components"][:3]
+            assert (prev["disabled"], nxt["disabled"]) == (page == 0, page == pages - 1)
+            rows = [c["components"][0]["content"] for c in comps if c["type"] == 9]
+            assert all(gd.TROPHY_EFFECTS[t]["desc"] not in r for t in trophies for r in rows)
+            seen += [t for t in trophies if any(f"**{t}**" in r for r in rows)]
+        assert sorted(seen) == sorted(trophies)
+        assert gd.TROPHY_EFFECTS[trophies[0]]["desc"] in str(app.build_market_buy_components(B, "x0"))
+    finally:
+        app._market.clear()
+        app._market.update(kept)
+        app._market_view.pop(B, None)
+
+
 def test_the_highest_price_is_ten_times_what_an_item_is_worth():
     s, b = _setup()
     trophy = "Matted Fur Tuft"

@@ -18,7 +18,7 @@ import sqlite3
 import time
 from contextlib import asynccontextmanager, AsyncExitStack
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Optional, Any, Callable
 
@@ -63,13 +63,38 @@ def _backup_dir(backup_dir: str | None = None) -> Path:
 
 _backup_lock = asyncio.Lock()              # one backup at a time: the names only differ by the second
 
-async def backup_database(backup_dir: str | None = None, keep: int = 7) -> str | None:
+BACKUP_KEEP_NEWEST = 3        # the last few restarts ...
+BACKUP_KEEP_DAYS   = 7        # ... plus the newest backup of today and of each of the six days before
+
+
+def backups_to_delete(names: list, today: date, keep: int = BACKUP_KEEP_NEWEST, days: int = BACKUP_KEEP_DAYS) -> list:
+    """Which backup files (idle_hunter-YYYYMMDD-HHMMSS.db, UTC) may go: not one of the newest `keep`, and not the newest of
+    its day within the last `days` days. A name that isn't a backup's is never touched."""
+    dated = {}
+    for n in names:
+        try:
+            dated[n] = datetime.strptime(n, "idle_hunter-%Y%m%d-%H%M%S.db")
+        except ValueError:
+            pass
+    newest_first = sorted(dated, key=dated.get, reverse=True)
+    spare = set(newest_first[:keep])
+    seen = set()
+    for n in newest_first:
+        day = dated[n].date()
+        if day not in seen:
+            seen.add(day)
+            if (today - day).days < days:
+                spare.add(n)
+    return [n for n in newest_first if n not in spare]
+
+
+async def backup_database(backup_dir: str | None = None, keep: int = BACKUP_KEEP_NEWEST) -> str | None:
     async with _backup_lock:
         return await _backup_database(backup_dir, keep)
 
 async def _backup_database(backup_dir: str | None, keep: int) -> str | None:
     """Write a consistent snapshot of the live DB (online backup API — safe while the
-    bot is running, unlike copying the file) and prune to the newest ``keep``.
+    bot is running, unlike copying the file) and prune the old ones (see backups_to_delete).
     Returns the new backup's path, or None if there is no open DB."""
     if _pool is None:
         return None
@@ -103,10 +128,10 @@ async def _backup_database(backup_dir: str | None, keep: int) -> str | None:
         except OSError:
             pass
         raise
-    old = sorted(dest_dir.glob("idle_hunter-*.db"))
-    for f in old[:-keep] if keep > 0 else []:
+    old = backups_to_delete([p.name for p in dest_dir.glob("idle_hunter-*.db")], datetime.now(timezone.utc).date(), keep)
+    for name in old if keep > 0 else []:
         try:
-            f.unlink()
+            (dest_dir / name).unlink()
         except OSError:
             pass
     return str(dest)
