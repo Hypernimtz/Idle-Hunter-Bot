@@ -11377,6 +11377,11 @@ def _play_too_btns(user_id: str) -> list:
     return [_mbtn("Play too", f"hunt:join:{user_id}", "bow")] if FEATURE_JOIN_IN and _ix_public.get() else []
 
 
+def _team_btns(row: list) -> list:
+    """[the "Hunt together" button] when Team Hunt is on and the row has a free place. It joins or starts, see team_go."""
+    return [_mbtn("Hunt together", "team:go", "handshake")] if FEATURE_TEAM_HUNT and len(row) < 5 else []
+
+
 def _hunt_claim_btns(user_id: str) -> list:
     """[the "Claim quest" button of a hunt result] while a finished quest waits, else []. See hunt:claim."""
     n = quests_ready(user_id) if FEATURE_HUNT_CLAIM else 0
@@ -11643,6 +11648,7 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
         _b("⚡ Quick Hunt", "quick"),
         {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"},
         *_hunt_claim_btns(user_id), *_play_too_btns(user_id)]}
+    last_row["components"] += _team_btns(last_row["components"])
     ammo_row = []
     if ammo_why:                         # right under the Fire button they unlock
         ammo_row = [{"type": 1, "components": ([_b("Equip Ammo", "ammo_equip", 1)] if _ex_owned_ammo(user_id) else [])
@@ -13807,6 +13813,7 @@ def build_menu_components(user_id: str, display_name: str) -> list:
         top.append(_mbtn("Hunt", f"hunt:again:{user_id}", "bow", 1))
     if hunters_path_active(user_id):
         top.append(_mbtn("Beginner Track", f"nav:hpath:{user_id}", "world_map"))
+    top += _team_btns(top)
     dot = {"goals": any(t[1] in ("daily reward", "season rewards", "a vote reward") or "quest" in t[1] for t in rest),
            "me": any("mail" in t[1] or "invite" in t[1] for t in rest)}
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
@@ -13833,6 +13840,7 @@ _MENU_TOPICS = {
         ("idle", "Camp", "idle_camp", "catches animals while you are away"), ("market", "Market", "money_bag", "buy from and sell to hunters"),
         ("guide", "Collection", "book", "every animal you have found")]},
     "friends": {"label": "Friends", "icon": "tribe", "title": "Tribe and friends", "items": [
+        ("team", "Hunt together", "bow", "one small map for 1 to 4 hunters"),
         ("tribe", "Tribe", "tribe", "your team and its boosts"), ("expedition", "Expedition", "world_map", "a trip with your tribe"),
         ("fight", "Fight", "fight_punch", "a duel against a friend"), ("leaderboard", "Leaderboard", "leaderboard", "the best hunters"),
         ("refer", "Invite a friend", "handshake", "you both get a reward")]},
@@ -13875,14 +13883,14 @@ def build_menu_topic_components(user_id: str, topic: str) -> list:
     t = _MENU_TOPICS.get(topic) or _MENU_TOPICS["goals"]
     lines, btns = [], []
     for panel, label, icon, what in t["items"]:
-        if panel == "season" and (not FEATURE_SEASON or season_phase() == "over"):
+        if (panel == "season" and (not FEATURE_SEASON or season_phase() == "over")) or (panel == "team" and not FEATURE_TEAM_HUNT):
             continue
         if (panel == "fight" and data[user_id].get("level", 1) < FD_MIN_LEVEL) or (panel == "prestige" and not prestige_in_reach(user_id)):
             continue                                     # not yet: /fight and /prestige still say from which level
         status = _menu_topic_status(user_id, panel)
         ready = status.startswith("**") or "to claim" in status
         lines.append(f"{emoji(icon)} **{label}**: {status or what}")
-        btns.append(_mbtn(label, f"nav:{panel}:{user_id}", icon, 3 if ready else 2))
+        btns.append(_mbtn(label, "team:go" if panel == "team" else f"nav:{panel}:{user_id}", icon, 3 if ready else 2))
     level = data[user_id].get("level", 1)
     if topic == "goals" and level < PRESTIGE_MIN_LEVEL:
         lines.append(f"-# Long goal: **Prestige** at level {PRESTIGE_MIN_LEVEL:,} (start again and stay stronger). You are level {level:,}.")
@@ -14377,6 +14385,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         *_hunt_claim_btns(user_id),
         *_region_go_btns(user_id, result.get("region_found", "")),
     ]}
+    btn_row1["components"] += _team_btns(btn_row1["components"])
     btn_row2 = {"type": 1, "components": [
         {"type": 2, "style": 2, "label": "Inventory", "emoji": emoji_partial("inventory"),
          "custom_id": f"nav:inv:{user_id}"},
@@ -18172,7 +18181,7 @@ HELP_CATEGORIES = [
     ("Hunting",          "🏹", ["hunt", "equip", "world", "camp", "guide", "profile"]),
     ("Money & items",    "💰", ["inventory", "shop", "balance", "craft", "use", "market", "gift"]),
     ("Daily & goals",    "🎯", ["menu", "daily", "quests", "season", "events", "vote", "progression", "prestige"]),
-    ("Tribe & friends",  "🤝", ["tribe", "fight", "leaderboard", "refer"]),
+    ("Tribe & friends",  "🤝", ["team", "tribe", "fight", "leaderboard", "refer"]),
     ("Games of chance",  "🎲", ["gamble", "lottery"]),
     ("You & support",    "⚙️", ["settings", "mail", "updates", "tutorial", "rules", "report", "suggest", "invite", "verify"]),
 ]
@@ -35312,6 +35321,19 @@ async def _team_component(interaction, parts: list) -> None:
     await _tm_effect(p, effect)
     if old:
         await _tm_finish(old)
+
+
+@bot.tree.command(name="team", description="Hunt together with friends on one small map. Or start alone with a dog")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+async def team_cmd(interaction: discord.Interaction):
+    uid = await _common_init(interaction, auto_defer=False)
+    if not uid:
+        return
+    if not FEATURE_TEAM_HUNT:
+        await send_ephemeral_v2(interaction, "Team Hunt is closed right now.", 0xE67E22)
+        return
+    await team_go(interaction, uid)
 
 
 # ── housekeeping, restart ──

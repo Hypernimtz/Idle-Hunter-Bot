@@ -58,6 +58,7 @@ Invite the bot to your server or install it as a user app, then run any command 
 | `/lottery` | Buy tickets for the daily draw |
 | `/gift` | Give money or gems to another player; leave the amount out to choose with buttons |
 | `/progression` | View your achievements, badges, and titles |
+| `/team` | **Team Hunt**: 1 to 4 hunters on one small map, one shared picture. Joins the hunt in this channel or starts one |
 | `/fight` | **Trail Standoff**: a hide-and-seek duel against another hunter, for fun or for a stake (10% burned). Records, top list and rules inside |
 | `/events` | The live event, today's **daily theme**, and your **Chronicle** of *The Hollow Star* |
 | `/giveaway` | Server giveaways, loot drops, number guesses and hunt races (`list` for everyone; hosting is admin-only) |

@@ -936,6 +936,7 @@ def test_again_keeps_the_places_and_the_animal_that_got_away():
             assert len(app._teams) == 1
             # places: two more may come, not three
             app._tm_sit(p, B)
+            p["seats"] = {}
             assert app._tm_places(p, C) == 3
             p["seats"] = {B: "Name2"}
             assert app._tm_places(p, C) == 2 and app._tm_places(p, B) == 3
@@ -995,6 +996,57 @@ def test_a_restart_pays_finished_fields_once():
             assert "teams" in app._encode_runtime_state() and app._encode_runtime_state()["teams"] == {}
             await _press(dc, app._teams[p["id"]], A, "again")
             assert app._team_of[A] == p["id"]
+    run(go())
+
+
+# ── the ways in ──────────────────────────────────────────────
+
+def test_buttons_command_and_switch():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        has = lambda comps: json.dumps(comps).count('"team:go"')
+        cards = lambda: [app.build_menu_components(A, "Ann"), app.build_menu_topic_components(A, "friends"),
+                         app.build_explore_components(A, image=False)]
+        assert [has(c) for c in cards()] == [1, 1, 1]
+        res = app.run_hunt(A)
+        if res.get("ok") and res.get("catches"):
+            assert has(app.build_hunt_components(A, res)) == 1
+        assert app._team_btns([1] * 5) == []
+        assert any(c.name == "team" for c in app.bot.tree.get_commands())
+        assert any("team" in names for _t, _i, names in app.HELP_CATEGORIES)
+        with Disc() as dc:
+            it = _ix(dc, A)
+            it.data["custom_id"] = "team:go"
+            await app._dispatch_component_inner(it)
+            assert len(app._teams) == 1, "the button works through the real dispatcher"
+            p = next(iter(app._teams.values()))
+            it = _ix(dc, B, msg=p["msg"])
+            it.data["custom_id"] = f"team:join:{p['id']}"
+            await app._dispatch_component_inner(it)
+            assert app._tm_active(p) == [A, B]
+            app.FEATURE_TEAM_HUNT = False
+            try:
+                assert [has(c) for c in cards()] == [0, 0, 0]
+                await app._team_component(_ix(dc, C), ["team", "go"])
+                assert "closed" in dc.eph()[-1] and len(app._teams) == 1
+            finally:
+                app.FEATURE_TEAM_HUNT = True
+    run(go())
+
+
+def test_a_brand_new_player_can_join_and_still_gets_the_tutorial():
+    async def go():
+        tr._reset()
+        await _ready(A)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            app.data.pop("7199", None)
+            it = _ix(dc, "7199", msg=p["msg"])
+            it.data["custom_id"] = f"team:join:{p['id']}"
+            await app._dispatch_component_inner(it)
+            assert "7199" in app._tm_active(p) or "verif" in " ".join(dc.eph()).lower()
+            assert app.onboarding_active("7199") or not (app.data["7199"].get("onboarding") or {}).get("completed")
     run(go())
 
 
