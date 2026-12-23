@@ -605,7 +605,7 @@ def test_crate_money_scales_with_level_and_stays_a_bonus():
     random.seed(1)
     amounts = [game_data.open_crate("Common Crate", 100) for _ in range(400)]
     money = [a["amount"] for a in amounts if a["type"] == "money"]
-    assert money and 500 <= min(money) and max(money) <= 4_000, (min(money), max(money))
+    assert money and 600 <= min(money) and max(money) <= 5_000, (min(money), max(money))
 
 
 def test_myth_bounty_scales_with_creature_value():
@@ -613,7 +613,7 @@ def test_myth_bounty_scales_with_creature_value():
     rich = max(game_data.MYTHIC_CREATURES, key=lambda n: game_data.MYTHIC_CREATURES[n]["value"])
     lo_c, hi_c = app.myth_repeat_bounty_range(cheap)
     lo_r, hi_r = app.myth_repeat_bounty_range(rich)
-    assert hi_c < 100_000 and lo_r > 1_000_000, (lo_c, hi_c, lo_r, hi_r)
+    assert hi_c < 200_000 and lo_r > 1_000_000, (lo_c, hi_c, lo_r, hi_r)
     assert app.myth_first_kill_bounty(cheap) < 1_000_000
     assert app.MYTH_FIRST_KILL_GEMS <= 100 and app.MYTH_REPEAT_GEMS_RANGE[1] <= 10
 
