@@ -88,6 +88,7 @@ from game_data import (
     # Rules
     RULES,
     # Hunting Crates + crafting economy
+    FIRST_CRATE_MONEY_X, FIRST_CRATE_ITEMS, FIRST_CRATE_OWN_PRIZE, CRATE_PACKED, CRATE_PACK_ITEMS, crate_odds,
     CRATE_TIERS, CRATE_REWARDS, open_crate, crate_value_scale, roll_catch_drops,
     ACTIVE_HUNT_SELL_MULT, ACTIVE_HUNT_XP_MULT, level_up_cash,
     hunt_crate_chance, pick_biome_animal,
@@ -395,6 +396,7 @@ FEATURE_JOIN_IN          = _flag("FEATURE_JOIN_IN")           # newcomers: tutor
 FEATURE_RETURN_CARD      = _flag("FEATURE_RETURN_CARD")       # back after a day: one line of what waits, once
 FEATURE_REGION_FOUND     = _flag("FEATURE_REGION_FOUND")      # all animals of a region found: say so once, and where to go next
 FEATURE_DAILY_GIFT       = _flag("FEATURE_DAILY_GIFT")        # /daily: pick one of three gifts
+FEATURE_PACKED_CRATES    = _flag("FEATURE_PACKED_CRATES")     # the fixed first crate, and items on top in some later ones
 FEATURE_HUNT_CLAIM       = _flag("FEATURE_HUNT_CLAIM")        # "Claim quest" right on a hunt result
 
 # Feature-gated background loops defined later in the file register themselves
@@ -8182,6 +8184,8 @@ def roll_hunt_materials(user_id: str, catches: list, tool_name: str, biome: str,
                     reward, extras, _ = _resolve_crate_reward(user_id, roll["crate"])
                     # crate name, then one bullet per thing it gave (shown by build_hunt_components)
                     lines = [f"{CRATE_TIERS[roll['crate']]['emoji']} {roll['crate']}", f"* {_fmt_reward(reward)}"]
+                    if extras.get("items"):
+                        lines.append(f"* {_items_text(extras['items'])}")
                     if extras.get("gemstone"):
                         lines.append(f"* {GEMSTONE_ICONS.get(extras['gemstone'], emoji('gem'))} {_rarity_label(extras['gemstone'])} Gemstone")
                     auto_opened.append("\n".join(lines))
@@ -16492,6 +16496,7 @@ _HOWTO = {
     "vote": ("Voting", "vote", lambda uid: _howto_vote(uid)),
     "prestige": ("Prestige", "prestige", lambda uid: _howto_prestige(uid)),
     "lottery": ("Lottery", "lottery", lambda uid: _howto_lottery(uid)),
+    "crates": ("Crates", "craft", lambda uid: _howto_crates(uid)),
 }
 
 
@@ -17120,6 +17125,16 @@ def build_prestige_confirm_components(user_id: str) -> list:
     ]}]
 
 
+def _howto_crates(uid: str) -> str:
+    kinds = (("money", "money"), ("temp_boost", "a boost for some time"), ("item", "an item"), ("perm_boost", "a boost forever"),
+             ("title", "a title"), ("gems", "gems"))
+    odds = "\n".join(f"- **{c}:** " + ", ".join(f"{word} {crate_odds(c)[k]:.0%}" for k, word in kinds if crate_odds(c).get(k))
+                     + (f". Packed: {CRATE_PACKED[c][0]:.0%}" if FEATURE_PACKED_CRATES else "") for c in CRATE_TIERS)
+    return ("You find crates while you hunt. Each crate gives one prize. These are the chances:\n" + odds + "\n"
+            + (f"- A **packed** crate also gives {CRATE_PACK_ITEMS} items.\n" if FEATURE_PACKED_CRATES else "")
+            + "- The money in a crate depends on the level you had when you got it. Keeping crates for later does not make them better.")
+
+
 def _howto_prestige(uid: str) -> str:
     p = data[uid].get("prestige", 0)
     return ("Prestige is for players who have done it all once and want the next run to go faster.\n"
@@ -17357,18 +17372,32 @@ def build_crate_result_components(user_id: str, crate_name: str, reward: dict,
         r = extras["gemstone"]
         bonus += f"\n{GEMSTONE_ICONS.get(r, emoji('gem'))} **Bonus:** a {_rarity_label(r)} Gemstone!"
 
+    for n, k in extras.get("items") or []:
+        bonus += f"\n{_use_info(n)[1]} **{k}× {n}**: {_use_info(n)[2]}"
+    title, near = f"{crate_name} Opened!", ""
+    if extras.get("first"):
+        title = "Your first crate!"
+        up = next_upgrade_tool(user_id)
+        if up and reward["type"] == "money" and TOOLS[up]["currency"] == "money":
+            pct = int(min(100, data[user_id]["money"] * 100 / max(1, TOOLS[up]["price"])))
+            near = f"\n-# You can buy the **{up}** now. Open `/shop`." if pct >= 100 else f"\n-# You now have {pct}% of the price of a **{up}**."
+    elif extras.get("items"):
+        title = f"{crate_name} Opened! It was packed"
     content = (
-        f"### {crate['emoji']} {crate_name} Opened!\n\n"
-        f"You received:\n{reward_str}{bonus}\n\n"
+        f"### {crate['emoji']} {title}\n\n"
+        f"You received:\n{reward_str}{near}{bonus}\n\n"
         f"-# {crate_name}s left: **{remaining:,}**"
     )
 
     btns = [{"type": 2, "style": 2, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
             {"type": 2, "style": 2, "label": "◀ Craft",
-              "custom_id": f"craft:open:{user_id}"}]
+              "custom_id": f"craft:open:{user_id}"},
+            _how_btn("crates", user_id)]
     if remaining > 0:
         btns.insert(0, {"type": 2, "style": 3, "label": "Open Another",
                          "custom_id": f"crate:open_again:{crate_name}:{user_id}"})
+    if any(n == "Fresh Tracks" for n, _ in extras.get("items") or []):
+        btns.insert(0, _mbtn("Use Fresh Tracks", f"use:card:Fresh Tracks:{user_id}", "fresh_tracks", 3))
 
     return [{"type": 17, "accent_color": crate["color"], "spoiler": False, "components": [
         {"type": 10, "content": content},
@@ -20403,6 +20432,30 @@ def _apply_reward_simple(user_id: str, reward: dict, source: str = "reward", lev
         else:
             add_item(user_id, reward["name"], reward.get("qty", 1))
 
+def _give_item(user_id: str, name: str, qty: int) -> None:
+    """Items and healing items live in two bags."""
+    if name in HEALING_ITEMS:
+        hi = data[user_id].setdefault("healing_inv", {})
+        hi[name] = hi.get(name, 0) + qty
+    else:
+        add_item(user_id, name, qty)
+
+
+def _crate_pack(user_id: str, crate_name: str) -> list:
+    """The items on top of a packed crate, [(name, how many), ...]; mostly none. Only what this player can use."""
+    chance, pool = CRATE_PACKED.get(crate_name, (0, {}))
+    if random.random() >= chance:
+        return []
+    idle = data[user_id].get("idle", {})
+    camp = idle.get("active") and idle.get("stacks", 0) > 0
+    pool = {n: w for n, w in pool.items() if (n != "Camp Rations" or camp) and (n != "Ammo Pouch" or _pouch_ammo_for(user_id))}
+    return list(Counter(random.choices(list(pool), weights=list(pool.values()), k=CRATE_PACK_ITEMS)).items())
+
+
+def _items_text(items: list) -> str:
+    return ", ".join(f"{_use_info(n)[1]} {k}× {n}" for n, k in items)
+
+
 def _resolve_crate_reward(user_id: str, crate_name: str, earned_level: int | None = None) -> tuple[dict, dict, dict]:
     """Apply a single crate's reward to user_id — money/gems/boost/title plus
     the bonus-gemstone roll, quest progress and stat bookkeeping. Must be
@@ -20410,7 +20463,11 @@ def _resolve_crate_reward(user_id: str, crate_name: str, earned_level: int | Non
     flow and auto-open-on-pickup (Settings). Returns (reward, extras, hp_result)."""
     now_level = data[user_id].get("level", 1)
     level = min(earned_level or now_level, now_level)       # never more than a crate earned today would pay you
-    reward = open_crate(crate_name, crate_value_scale(level))
+    first = (FEATURE_PACKED_CRATES and not data[user_id]["stats"].get("crates_opened", 0) and not data[user_id].get("prestige", 0))
+    if first and crate_name not in FIRST_CRATE_OWN_PRIZE:
+        reward = {"type": "money", "amount": FIRST_CRATE_MONEY_X * crate_value_scale(level)}
+    else:
+        reward = open_crate(crate_name, crate_value_scale(level))
     if reward["type"] == "crate" and level < now_level:     # a crate from inside an old crate is as old as that one
         put_crate_levels(user_id, reward["name"], [level] * reward.get("qty", 1))
 
@@ -20422,6 +20479,10 @@ def _resolve_crate_reward(user_id: str, crate_name: str, earned_level: int | Non
         data[user_id]["_lucky_hammer_active"] = False
 
     _apply_reward_simple(user_id, reward, "crate", level=level)
+    if reward["type"] == "temp_boost" and reward["stat"] == "sell":      # nobody can feel "+15%", so say what it is worth
+        now_sell = get_total_boosts(user_id)["sell"] - reward["amount"]
+        worth = hunt_income_per_min(user_id) * reward["minutes"] * reward["amount"] / (100 + max(0, now_sell))
+        reward["note"] = f"worth about ◈ {_short_num(worth)} if you keep hunting"
 
     data[user_id]["stats"]["crates_opened"] = data[user_id]["stats"].get("crates_opened", 0) + 1
     _hp_result = hunters_path_maybe_complete(user_id)
@@ -20429,7 +20490,10 @@ def _resolve_crate_reward(user_id: str, crate_name: str, earned_level: int | Non
     # ── Bonus roll: decorative gemstone. Trophies no longer drop from
     # crates (2026-09-16) — a trophy now means "I actually defeated this
     # Mythical," so crates can't shortcut that or fake a "discovery."
-    extras: dict = {}
+    extras: dict = {"first": bool(first)}
+    extras["items"] = list(FIRST_CRATE_ITEMS) if first else _crate_pack(user_id, crate_name) if FEATURE_PACKED_CRATES else []
+    for n, k in extras["items"]:
+        _give_item(user_id, n, k)
     crate_rarity = CRATE_RARITY.get(crate_name, "common")
     if random.random() < CRATE_GEMSTONE_CHANCE:
         add_gemstone(user_id, crate_rarity, 1)
@@ -20473,7 +20537,7 @@ async def _open_crates_bulk_and_show(interaction, user_id: str, crate_name: str,
     if crate_name not in CRATE_TIERS:
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Unknown crate.", 0xE74C3C)
         return
-    opened, gems_found, hp_result = [], [], None
+    opened, gems_found, packed, hp_result = [], [], Counter(), None
     async with user_transaction(user_id):
         inv = data[user_id].setdefault("crate_inv", {})
         n = min(int(qty), int(inv.get(crate_name, 0)))
@@ -20483,6 +20547,8 @@ async def _open_crates_bulk_and_show(interaction, user_id: str, crate_name: str,
                 del inv[crate_name]
             reward, extras, hp_result = _resolve_crate_reward(user_id, crate_name, earned)
             opened.append(reward)
+            for n_, k_ in extras["items"]:
+                packed[n_] += k_
             if extras.get("gemstone"):
                 gems_found.append(extras["gemstone"])
     if not opened:
@@ -20492,6 +20558,8 @@ async def _open_crates_bulk_and_show(interaction, user_id: str, crate_name: str,
     shown = [f"* {_fmt_reward(r)}" for r in opened[:15]]
     if len(opened) > 15:
         shown.append(f"-# …and {len(opened) - 15} more")
+    if packed:
+        shown.append(f"\n{emoji('gift')} **Items on top:** {_items_text(list(packed.items()))}")
     stone = (f"\n{emoji('gem')} **Bonus gemstones:** " + ", ".join(_rarity_label(r) for r in gems_found)) if gems_found else ""
     remaining = data[user_id].get("crate_inv", {}).get(crate_name, 0)
     note = f"\n-# You asked for {qty} but only had {len(opened)}." if len(opened) < qty else ""

@@ -3754,6 +3754,34 @@ CRATE_REWARDS = {
 }
 
 
+# The very first crate of a new player is always the same, so it leads straight to a new species. An Epic or better crate
+# keeps its own prize and gives the items on top.
+FIRST_CRATE_MONEY_X = 30
+FIRST_CRATE_ITEMS   = [("Fresh Tracks", 1), ("Bandage", 2)]
+FIRST_CRATE_OWN_PRIZE = ("Epic Crate", "Legendary Crate", "Mythic Crate")
+
+# Every later crate gives its one prize as before. Some are PACKED: items on top (never gems, titles or permanent boosts, never
+# an item that is sold for gems). (chance, pool); a pool is {item: weight}.
+CRATE_PACK_ITEMS = 2
+_PACK_A = {"Scent Lure": 3, "Bandage": 3, "Smoke Bomb": 2, "Camp Rations": 2, "Ammo Pouch": 2, "Fresh Tracks": 1}
+_PACK_B = {"Rare Bait": 3, "First Aid Kit": 3, "Weather Vane": 2, "Iron Plating": 2, "Hunter's Stim": 2, "Fresh Tracks": 2}
+_PACK_C = {"Bloodhound Scent": 3, "Lucky Hammer": 2, "Field Medkit": 2, "Fresh Tracks": 3}
+CRATE_PACKED = {
+    "Common Crate": (0.06, _PACK_A), "Uncommon Crate": (0.08, _PACK_A), "Rare Crate": (0.10, _PACK_B),
+    "Epic Crate": (0.12, _PACK_B), "Legendary Crate": (0.25, _PACK_C), "Mythic Crate": (1.0, _PACK_C),
+}
+
+
+def crate_odds(crate_name: str) -> dict:
+    """{kind: chance} of a crate's main prize."""
+    pool = CRATE_REWARDS[crate_name]
+    total = sum(w for w, *_ in pool)
+    out: dict = {}
+    for w, kind, _d in pool:
+        out[kind] = out.get(kind, 0) + w / total
+    return out
+
+
 def crate_value_scale(level: int) -> int:
     """◈ value of one 'x' in a crate money roll: the average animal value of the
     best biome the player's level has unlocked (village ~174 … celestial ~30,750),

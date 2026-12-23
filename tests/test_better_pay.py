@@ -262,6 +262,60 @@ def test_an_old_streak_quest_counts_claims_now():
     assert q["target"] == 5 and q["progress"] == 4 and q["stat"] == "dailies_claimed_quest" and "5" in q["description"]
 
 
+# ── crates ───────────────────────────────────────────────────
+def test_the_first_crate_is_always_the_same_and_leads_to_a_new_animal():
+    for name in ("Common Crate", "Rare Crate"):
+        for seed in range(5):
+            random.seed(seed)
+            d = _user(1, money=0, items={}, healing_inv={}, crate_inv={name: 1})
+            reward, extras, _ = app._resolve_crate_reward(U, name)
+            assert d["money"] == reward["amount"] == 30 * gd.crate_value_scale(1) and extras["first"]
+            assert d["items"] == {"Fresh Tracks": 1} and d["healing_inv"] == {"Bandage": 2}
+    panel = json.dumps(app.build_crate_result_components(U, name, reward, extras), ensure_ascii=False)
+    assert "Your first crate" in panel and "Use Fresh Tracks" in panel and "% of the price" in panel
+    assert not app._resolve_crate_reward(U, "Common Crate")[1]["first"]
+    _user(1, prestige=1)
+    assert not app._resolve_crate_reward(U, "Common Crate")[1]["first"]
+
+
+def test_packed_crates_give_usable_items_as_often_as_the_page_says():
+    for crate, (chance, pool) in gd.CRATE_PACKED.items():
+        assert not set(pool) & (set(gd.ITEM_GEM_SHOP) | {"Forge Coal"}) and all(n in gd.ITEMS or n in gd.HEALING_ITEMS for n in pool)
+        random.seed(1)
+        _user(50, "Bare Hands")                                       # no camp, no ammo tool
+        packs = [app._crate_pack(U, crate) for _ in range(4000)]
+        assert abs(sum(map(bool, packs)) / 4000 - chance) < 0.03, crate
+        assert all(sum(k for _, k in p) == 2 and not {"Camp Rations", "Ammo Pouch"} & {n for n, _ in p} for p in packs if p)
+    page = json.dumps(app.build_howto_components(U, "crates"), ensure_ascii=False)
+    assert "Packed: 25%" in page and len(page) < 3900
+
+
+def test_old_crates_stay_locked_to_the_level_they_were_earned_at():
+    d = _user(1, stats=dict(app.data[U]["stats"], crates_opened=5), crate_inv={"Common Crate": 1})
+    app.stamp_crates(U)
+    d["level"] = 900
+    levels = app.take_crate_levels(U, "Common Crate", 1)
+    assert levels == [1]
+    real = app.open_crate
+    app.open_crate = lambda name, scale: {"type": "money", "amount": scale}
+    try:
+        assert app._resolve_crate_reward(U, "Common Crate", levels[0])[0]["amount"] == gd.crate_value_scale(1)
+    finally:
+        app.open_crate = real
+
+
+def test_a_sell_boost_says_what_it_is_worth():
+    _user(50, "Crossbow")
+    app.data[U]["stats"]["crates_opened"] = 3
+    real = app.open_crate
+    app.open_crate = lambda name, scale: {"type": "temp_boost", "stat": "sell", "amount": 15, "minutes": 30}
+    try:
+        reward = app._resolve_crate_reward(U, "Common Crate")[0]
+    finally:
+        app.open_crate = real
+    assert "worth about ◈" in app._fmt_reward(reward)
+
+
 # ── Fresh Tracks ─────────────────────────────────────────────
 def _use(name):
     it = tr.FakeInteraction(U, "x")
