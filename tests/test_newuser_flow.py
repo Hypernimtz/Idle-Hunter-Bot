@@ -372,6 +372,38 @@ def test_an_animal_in_the_fog_is_no_rustling_bush():
         app._ex_weather, app._ex_kind = saved
 
 
+# ── A8: the first trip, and grey arrows ───────────────────────
+def test_the_very_first_expedition_starts_with_an_animal_in_sight():
+    random.seed(3)
+    near = 0
+    for i in range(30):
+        tr._reset()
+        _user(A, explore_mode=True)
+        st = app._ex_state(A)
+        a = st["animals"][0]
+        near += a in app._ex_visible(st) and 2 <= app._ex_dist(a["x"], a["y"], st["x"], st["y"]) <= 3
+        assert app.animal_combat_stats(a["name"], "village")["behavior"] == "passive"
+        later = app._ex_new(A, "village")["animals"][0]
+        assert app._ex_dist(later["x"], later["y"], *app.EXPLORE_START) > app.EXPLORE_VIEW     # later trips as before
+    assert near == 30, near
+
+
+def test_a_grey_arrow_says_what_is_in_the_way():
+    tr._reset()
+    _user(A, explore_mode=True)
+    random.seed(5)
+    seen = set()
+    for _ in range(60):
+        st = app._ex_new(A, "village")
+        dirs = app._ex_blocked_dirs(st)
+        line = app._ex_blocked_line(st, dirs)
+        assert bool(line) == bool(dirs) and all((s in line) == (k in dirs) for k, s in zip("wnse", "◀▲▼▶"))
+        text = json.dumps(app.build_explore_components(A, image=False), ensure_ascii=False)
+        assert not line or line in text
+        seen |= {p[2:] for p in line[9:].split(" · ")} if line else set()
+    assert "end of the map" in seen and "maple tree" in seen, seen
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 

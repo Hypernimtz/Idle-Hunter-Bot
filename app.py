@@ -9181,6 +9181,7 @@ EXPLORE_GOLD_PERFECT  = 0.35  # ...this much more
 EXPLORE_FOX_CHANCE    = 0.012 # per step, once per expedition: a curious fox follows you and leaves a stash
 EXPLORE_FOX_FOLLOW    = 5
 EXPLORE_EASY_DIST     = (4, 5)   # the first animal of an expedition is a gentle one this far away
+EXPLORE_FIRST_DIST    = (2, 3)   # ...and on a player's very first expedition it stands in plain sight
 EXPLORE_REWARD_MULT   = 14    # money AND XP multiplier per catch in Explore, PER POINT of the tool's multi_catch. Classic Hunt pays
                               # multi_catch animals per click; Explore pays one shot at a time and needs attention, so it pays
                               # about 2x what the same minutes of Classic Hunt pay (measured with tests/sim_explore_income.py:
@@ -9642,14 +9643,14 @@ def _ex_make(st: dict, name: str, x: int, y: int) -> dict:
     return a
 
 
-def _ex_spawn(st: dict, easy: bool = False, group: bool = True) -> bool:
+def _ex_spawn(st: dict, easy: bool = False, group: bool = True, first: bool = False) -> bool:
     """Put an animal on a tile the player can WALK to (never behind a wall of trees), out of view. `easy` places a
     gentle (passive) one a short walk away — the first animal of every expedition. Now and then a second animal
     arrives right beside it (a gathering), or one leaves golden footprints."""
     reach = _ex_reach(st)
-    lo, hi = EXPLORE_EASY_DIST if easy else (EXPLORE_VIEW + 1, 10 ** 6)
+    lo, hi = EXPLORE_FIRST_DIST if first else EXPLORE_EASY_DIST if easy else (EXPLORE_VIEW + 1, 10 ** 6)
     cands = [p for p in reach if lo <= _ex_dist(p[0], p[1], st["x"], st["y"]) <= hi and not _ex_animal_at(st, *p)
-             and _ex_animal_safe(st, *p)]
+             and _ex_animal_safe(st, *p) and not (first and _ex_kind(st, *p) == "bush")]
     if not cands and easy:
         cands = [p for p in reach if _ex_dist(p[0], p[1], st["x"], st["y"]) > EXPLORE_VIEW and not _ex_animal_at(st, *p)
                  and _ex_animal_safe(st, *p)]
@@ -9678,9 +9679,9 @@ def _ex_spawn(st: dict, easy: bool = False, group: bool = True) -> bool:
     return True
 
 
-def _ex_new(user_id: str, biome: str) -> dict:
+def _ex_new(user_id: str, biome: str, first: bool = False) -> dict:
     """A fresh expedition. Re-rolls the map until the start has room to move and the full arena is well connected;
-    it always begins with one gentle animal a short walk away."""
+    it always begins with one gentle animal a short walk away (in plain sight on the player's very ``first`` one)."""
     st: dict = {}
     for _ in range(40):
         st = {"biome": biome, "home": data[user_id].get("biome", "village"), "seed": random.randrange(1 << 30), "x": EXPLORE_START[0], "y": EXPLORE_START[1],
@@ -9691,7 +9692,7 @@ def _ex_new(user_id: str, biome: str) -> dict:
         if (len(r0) >= EXPLORE_MIN_REACH and len(_ex_reach(full)) >= 100
                 and any(_ex_dist(p[0], p[1], st["x"], st["y"]) > EXPLORE_VIEW for p in r0)):       # room for an animal out of view
             break
-    _ex_spawn(st, easy=True, group=False)
+    _ex_spawn(st, easy=True, group=False, first=first)
     _ex_spawn(st, group=False)
     data[user_id]["explore"] = st
     mark_user_dirty(user_id)
@@ -9704,7 +9705,7 @@ def _ex_state(user_id: str) -> dict:
     biome = _ex_biome(user_id)
     st = d.get("explore")
     if not st or st.get("biome") != biome or "opened" not in st:
-        st = _ex_new(user_id, biome)
+        st = _ex_new(user_id, biome, first=not st and not d.get("explore_record"))
     return st
 
 
@@ -10444,7 +10445,7 @@ def explore_fire(user_id: str) -> dict:
     for c in (res or {}).get("catches", []):
         st.setdefault("bag", []).append({"name": c["animal"], "value": c["sell_value"], "perfect": bool(c.get("is_rare"))})
         lines.append(f"{emoji('target')} **You caught {animal_emoji(c['animal'])} {c['animal']}!** "
-                     f"◈ {c['sell_value']:,} · +{c['xp_earned']:,} XP · ×{c.get('explore_mult', 1):g} Explore bonus"
+                     f"◈ {c['sell_value']:,} · +{c['xp_earned']:,} XP · Explore bonus: pays ×{c.get('explore_mult', 1):g}"
                      + (" · ✨ Perfect Catch" if c.get("is_rare") else "")
                      + (" · 🆕 **NEW SPECIES!**" if c.get("is_new_species")
                         else " · 🏆 Personal best!" if c.get("is_personal_best") else ""))
@@ -11499,6 +11500,20 @@ def _ex_blocked_dirs(st: dict) -> set:
     return out
 
 
+def _ex_blocked_line(st: dict, dirs) -> str:
+    """Why an arrow is grey, with the arrow's own sign: "Blocked: ▲ maple tree · ▶ end of the map". "" when all are free."""
+    out = []
+    for key, sign in (("w", "◀"), ("n", "▲"), ("s", "▼"), ("e", "▶")):
+        if key in dirs:
+            x, y = st["x"] + _EX_DIRS[key][0], st["y"] + _EX_DIRS[key][1]
+            kind, a = _ex_kind(st, x, y), _ex_animal_at(st, x, y)
+            prop = _ex_prop(st, x, y)
+            what = ("end of the map" if kind == "void" else a["name"] if a else "water" if kind == "water"
+                    else prop["name"] if prop else "rocks" if kind == "stone" else "a tree")
+            out.append(f"{sign} {what}")
+    return "Blocked: " + " · ".join(out) if out else ""
+
+
 def _ex_wallet_line(user_id: str, tool: str) -> str:
     """Level, money, what the bag would sell for, and shots left (only for tools that use ammo)."""
     d = data[user_id]
@@ -11580,6 +11595,10 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
     claim = quest_claim_line(user_id)
     if claim:
         around.append(f"-# {claim}")
+    blk = _ex_blocked_dirs(st)
+    why = "" if over else _ex_blocked_line(st, blk)
+    if why:
+        foot += f"\n-# {why}"
     text = ([{"type": 10, "content": "\n".join(news)}] if news else []) \
         + ([{"type": 10, "content": "\n".join(around)}] if around else []) \
         + [{"type": 10, "content": f"{_ex_wallet_line(user_id, tool)}\n-# {foot}"}]
@@ -11589,7 +11608,6 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
         if emj:
             b["emoji"] = emoji_partial(emj)
         return b
-    blk = _ex_blocked_dirs(st)
     move_row = [_b("◀", "w", disabled=over or "w" in blk), _b("▲", "n", disabled=over or "n" in blk),
                 _b("▼", "s", disabled=over or "s" in blk), _b("▶", "e", disabled=over or "e" in blk)]
     if hp < mx * 0.6 and _ex_heal_item(user_id) and not over:
@@ -12391,7 +12409,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
             drop_line += "\n" + region_found_line(user_id, outcome["region_found"])
         if outcome.get("region_decor"):
             drop_line += f"\n-# 🏆 **Region complete!** You earned the {outcome['region_decor']} decoration for your profile."
-        bonus_note = (f" · ×{outcome['explore_mult']:g} Explore bonus"
+        bonus_note = (f" · Explore bonus: pays ×{outcome['explore_mult']:g}"
                       if outcome.get("explore") and outcome.get("explore_mult", 0) > ANIMAL_ENCOUNTER_REWARD_MULT else "")
         body = (
             f"### {ico} {name} — Caught!\n"
