@@ -2620,7 +2620,7 @@ def test_the_events_screen_explains_the_chronicle_and_drops_the_weekly_list():
 
 
 
-# ── the season pass: /season view · tasks · claim · info · top ──────────────
+# ── the season pass: /season (view · tasks · claim · info · top)  ──────────────
 
 @contextlib.contextmanager
 def season_live(on=True):
@@ -2885,20 +2885,18 @@ def test_the_season_view_has_paging_claim_tasks_and_a_way_back():
         blob = json.dumps(app.build_season_view(U, 0, image=True), ensure_ascii=False)
         assert "attachment://season.png" in blob and "Season of the Newborn" in blob and "Level 3/50" in blob
         assert f"season:view:1:{U}" in blob and f"season:tasks:{U}" in blob and f"season:claim:{U}" in blob and f"nav:menu:{U}" in blob
-        assert "Claim (3)" in blob and "premium track coming soon" in blob
+        assert "Claim all (3)" in blob
         txt = json.dumps(app.build_season_view(U, 0, image=False), ensure_ascii=False)
         assert "attachment://" not in txt and "**1**" in txt and "🟢" in txt
         assert app.build_season_view(U, 99) and app._season_page[U] == 9
-        first = app.build_season_view(U, 0)[0]["components"]
-        nav = next(c for c in first if c.get("type") == 1)["components"]
-        assert nav[0]["disabled"] is True and nav[1]["disabled"] is False
-        last = next(c for c in app.build_season_view(U, 9)[0]["components"] if c.get("type") == 1)["components"]
-        assert last[0]["disabled"] is False and last[1]["disabled"] is True             # level 50 is on the tenth page
+        def pager(page):
+            return next(c for c in app.build_season_view(U, page)[0]["components"] if c.get("type") == 1 and c["components"][0]["label"] == "◀")["components"]
+        assert pager(0)[0].get("disabled") and not pager(0)[2].get("disabled")
+        assert not pager(9)[0].get("disabled") and pager(9)[2].get("disabled")          # level 50 is on the tenth page
         assert "levels 46 to 50" in json.dumps(app.build_season_view(U, 9))
         st["claimed"] = [1, 2, 3]
-        assert next(b for b in next(c for c in app.build_season_view(U, 0)[0]["components"] if c.get("type") == 1)["components"]
-                    if b["label"].startswith("Claim"))["disabled"] is True
-        assert "Season Tasks" in json.dumps(app.build_season_tasks(U), ensure_ascii=False)
+        assert "Claim all" not in json.dumps(app.build_season_view(U, 0))              # nothing ready: no dead button
+        assert "Season tasks" in json.dumps(app.build_season_tasks(U), ensure_ascii=False)
         info = json.dumps(app.build_season_info(U), ensure_ascii=False)
         assert "Premium track" in info and "Newborn Veteran" in info
         app._season_page[U] = 2
@@ -2921,11 +2919,11 @@ def test_season_buttons_navigate_view_to_tasks_and_back_and_claim_rewards():
             run(app._dispatch_component(tr.FakeInteraction(U, f"season:view:1:{U}")))
             assert shown[-1] == (U, 1, False)
             run(app._dispatch_component(tr.FakeInteraction(U, f"season:tasks:{U}")))
-            assert "Season Tasks" in json.dumps(h.panels[-1], ensure_ascii=False)
+            assert "Season tasks" in json.dumps(h.panels[-1], ensure_ascii=False)
             run(app._dispatch_component(tr.FakeInteraction(U, f"season:info:{U}")))
-            assert "How to play it" in json.dumps(h.panels[-1], ensure_ascii=False)
+            assert "how it works" in json.dumps(h.panels[-1], ensure_ascii=False)
             run(app._dispatch_component(tr.FakeInteraction(U, f"season:top:{U}")))
-            assert "Season Top" in json.dumps(h.panels[-1], ensure_ascii=False)
+            assert "Season top players" in json.dumps(h.panels[-1], ensure_ascii=False)
             run(app._dispatch_component(tr.FakeInteraction(U, f"season:claim:{U}")))
             assert st["claimed"] == [1, 2] and d["money"] > 0 and any("claimed" in m for m in h.ephemerals)
             run(app._dispatch_component(tr.FakeInteraction("999", f"season:claim:{U}")))           # someone else's button
@@ -2985,8 +2983,8 @@ def test_season_view_goes_out_as_a_picture_and_falls_back_to_text():
 
 
 def test_season_commands_menu_entry_leaderboard_and_banner_setting():
-    grp = app.bot.tree.get_command("season")
-    assert grp is not None and {c.name for c in grp.commands} == {"view", "tasks", "claim", "info", "top"}
+    cmd = app.bot.tree.get_command("season")
+    assert cmd is not None and not hasattr(cmd, "commands") and not cmd.parameters           # one command, everything else is a button
     d = _sx()
     st = app.season_state(U)
     st["xp"] = 700
@@ -3110,11 +3108,10 @@ def test_season_tasks_panel_has_headings_a_claim_button_and_nothing_is_lost_at_r
         st["daily"] = [dict(gd.SEASON_DAILY_TASKS[0], progress=19, done=False)]
         app.quest_progress(U, "hunts_done", 1)
         blob = json.dumps(app.build_season_tasks(U), ensure_ascii=False)
-        assert "### Daily" in blob and "### Weekly" in blob and "ready to claim" in blob
-        assert f"season:taskclaim:{U}" in blob and "Claim tasks (+60 XP)" in blob
+        assert "**Today**" in blob and "**This week**" in blob and "Claim all (1)" in blob and f"season:claim:{U}" in blob
         run(app._dispatch_component(tr.FakeInteraction(U, f"season:taskclaim:{U}")))
         assert any("Season tasks claimed" in m and "+60" in m for m in h.ephemerals) and st["xp"] == 60
-        assert "Claim tasks (+" not in json.dumps(h.panels[-1], ensure_ascii=False)
+        assert "Claim all" not in json.dumps(h.panels[-1], ensure_ascii=False)
         # an unclaimed finished task is paid, not lost, when the day rolls over
         st["daily"] = [dict(gd.SEASON_DAILY_TASKS[0], progress=20, done=True, claimed=False)]
         st["d_day"] = ""

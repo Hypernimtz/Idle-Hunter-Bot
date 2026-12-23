@@ -16472,6 +16472,8 @@ _HOWTO = {
         "- **Claim all** collects every finished quest, daily and weekly.\n"
         f"- **Weekly goal:** claim {DAILY_QUEST_WEEKLY_TARGET} daily quests within 7 days for **+{DAILY_QUEST_WEEKLY_GEMS}** {emoji('gem')} "
         "and a Weather Vane.")),
+    "daily": ("Daily reward", "daily", lambda uid: _howto_daily(uid)),
+    "vote": ("Voting", "vote", lambda uid: _howto_vote(uid)),
 }
 
 
@@ -16728,17 +16730,12 @@ def vote_gems_for(user_id: str) -> int:
 
 def vote_reward_line(user_id: str) -> str:
     crate, gems = vote_crate_for(user_id), vote_gems_for(user_id)
-    return (f"{CRATE_TIERS[crate]['emoji']} 1× {crate} · ◈ ~{vote_money_for(user_id):,}"
+    return (f"{CRATE_TIERS[crate]['emoji']} 1× {crate} · ◈ {vote_money_for(user_id):,}"
             + (f" · {emoji('gem')} {gems}" if gems else "")
             + f" · {ITEMS['Scratch Pad']['emoji']} 1× Scratch Pad")
 
 
-def vote_streak_line(user_id: str) -> str:
-    streak = lb_daily_streak(user_id)
-    bonus = int(daily_streak_bonus(streak) * 100)
-    if not bonus:
-        return f"-# {emoji('fire')} Keep a `/daily` streak going to raise your vote cash."
-    return f"-# {emoji('fire')} Daily streak **{streak}** days: **+{bonus}%** vote cash"
+
 
 
 def vote_buttons(user_id: str, site: str, claim: bool) -> list:
@@ -16749,76 +16746,78 @@ def vote_buttons(user_id: str, site: str, claim: bool) -> list:
     if claim:
         # "star" in the EMOJI registry is "★" (U+2605), which Discord's button validator rejects: use a real emoji.
         btns.append({"type": 2, "style": 3,
-                     "label": "Claim Reward" if only else f"Claim {VOTE_SITES[site]['name']}",
+                     "label": "Claim" if only else f"Claim {VOTE_SITES[site]['name']}",
                      "emoji": emoji_partial("⭐"),
                      "custom_id": f"vote:{VOTE_SITES[site]['action']}:{user_id}"})
     return btns
 
 
+def _next_thing_btn(user_id: str) -> dict:
+    """The green button on a finished screen: the next thing that is ready to collect, else Hunt."""
+    todo = menu_todo(user_id)
+    return todo[0][2] if todo else _mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3)
+
+
+def _days(n: int) -> str:
+    return f"**{n:,}** day{'s' if n != 1 else ''}"
+
+
 def build_daily_components(user_id: str, claimed: bool = False,
                             reward_type: str = "", reward_amt: int = 0, streak: int = 0) -> list:
-    last_date  = data[user_id].get("last_daily_date", "")
-    already    = last_date == today_utc()
-    cur_streak = data[user_id].get("daily_streak", 0)
-    nxt_ts     = next_midnight_ts()
-    if claimed:
-        icon = "◈ " if reward_type == "money" else emoji("gem")
-        body = (
-            f"### {emoji('daily')} Daily Claimed!\n"
-            f"You received **{icon}{reward_amt:,}**!\n"
-            f"-# {emoji('fire')} Streak: **{streak}** days · x{daily_multiplier(streak, data[user_id].get('prestige', 0)):.2f} payout\n"
-            f"-# Resets <t:{nxt_ts}:R>"
-        )
-    elif already:
-        body = (
-            f"### {emoji('daily')} Daily\nAlready claimed today!\n"
-            f"-# {emoji('fire')} Streak: **{cur_streak}** days\n"
-            f"-# Resets <t:{nxt_ts}:R>"
-        )
+    """/daily: what today's reward can be and a Claim button; once claimed, when the next one comes and what to do now."""
+    d = data[user_id]
+    last_date, cur_streak, pres = d.get("last_daily_date", ""), d.get("daily_streak", 0), d.get("prestige", 0)
+    if claimed or last_date == today_utc():
+        streak = streak or cur_streak
+        got = f"You got **{'◈' if reward_type == 'money' else emoji('gem')} {reward_amt:,}**.\n" if claimed else ""
+        body = (f"### {emoji('daily')} {'Daily reward claimed!' if claimed else 'You already claimed today'}\n{got}"
+                f"{emoji('fire')} Streak: {_days(streak)} (**x{daily_multiplier(streak, pres):.2f}** reward)\n"
+                f"Next reward <t:{next_midnight_ts()}:R>")
+        main = _next_thing_btn(user_id)
     else:
-        tier = get_daily_tier(data[user_id]["level"])
-        pres = data[user_id].get("prestige", 0)
-        nxt_streak = calc_streak(last_date, cur_streak) + 1          # the streak this claim would make
-        mult = daily_multiplier(nxt_streak, pres) * ev_daily_mult()
-        body = (
-            f"### {emoji('daily')} Daily Reward\nClaim your daily reward!\n"
-            f"-# {emoji('fire')} Streak: **{cur_streak}** days → **{nxt_streak}** · streak +{int(daily_streak_bonus(nxt_streak) * 100)}%"
-            + (f" · prestige +{min(pres, PRESTIGE_DAILY_MAX) * 10}%" if pres else "")
-            + f" = **x{mult:.2f}**\n"
-            f"-# {emoji('money_bag')} Possible: ◈ {int(tier['money_min'] * mult):,}–{int(tier['money_max'] * mult):,} "
-            f"or {emoji('gem')}{int(tier['gems_min'] * mult)}–{int(tier['gems_max'] * mult)} (50/50)\n"
-            f"-# Missing a day only shaves your streak a little (1, 2, 4… days) — it doesn't reset to zero.\n"
-            f"-# Resets <t:{nxt_ts}:R>"
-        )
-    ready_sites = vote_ready_sites(user_id)
-    if ready_sites:
-        vote_text = (
-            f"### {emoji('ballot_box')} Vote reward ready!\n"
-            f"Vote on {' or '.join('**' + VOTE_SITES[s]['name'] + '**' for s in ready_sites)} and claim "
-            f"{vote_reward_line(user_id)}.\n"
-            f"{vote_streak_line(user_id)}\n"
-            f"-# Vote first, then press the claim button. Each site once every **{VOTE_COOLDOWN_HOURS}h**."
-        )
-    elif not vote_checking_enabled():
-        vote_text = f"-# {emoji('ballot_box')} Vote rewards are paused until vote checking is set up."
-    else:
-        vote_text = (f"-# {emoji('ballot_box')} Next vote reward "
-                     f"<t:{int(min(vote_next_ts(user_id, s) for s in vote_sites()))}:R> · `/vote`")
-    btns = []
-    if not already and not claimed:
-        btns.append({"type": 2, "style": 3, "label": "Claim Daily",
-                     "custom_id": f"daily:claim:{user_id}"})
-    btns.append({"type": 2, "style": 2, "label": "◀ Back",
-                 "custom_id": f"nav:back:{user_id}"})
-    vote_rows = [{"type": 1, "components": vote_buttons(user_id, s, True)} for s in ready_sites]
+        tier = get_daily_tier(d["level"])
+        kept = calc_streak(last_date, cur_streak)
+        mult = daily_multiplier(kept + 1, pres) * ev_daily_mult()          # what this claim would pay
+        body = (f"### {emoji('daily')} Your daily reward is ready\n"
+                f"You get **◈ {int(tier['money_min'] * mult):,} to {int(tier['money_max'] * mult):,}** "
+                f"or **{emoji('gem')} {int(tier['gems_min'] * mult):,} to {int(tier['gems_max'] * mult):,}**.\n"
+                + (f"{emoji('fire')} You missed some days: your streak goes from **{cur_streak:,}** to **{kept + 1:,}**."
+                   if kept < cur_streak else f"{emoji('fire')} Claim now for a streak of {_days(kept + 1)}."))
+        main = _mbtn("Claim daily", f"daily:claim:{user_id}", "daily", 3)
+    btns = [main]
+    if vote_ready_sites(user_id) and main["custom_id"] != f"nav:vote:{user_id}":
+        body += f"\n-# {emoji('ballot_box')} Your vote reward is ready too."
+        btns.append(_mbtn("Vote", f"nav:vote:{user_id}", "ballot_box", 1))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
-        {"type": 10, "content": vote_text},
-        *vote_rows,
-        {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": btns},
+        {"type": 1, "components": [_how_btn("daily", user_id), _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
     ]}]
+
+
+def _howto_daily(uid: str) -> str:
+    d = data[uid]
+    pres, streak = d.get("prestige", 0), d.get("daily_streak", 0)
+    tier = get_daily_tier(d["level"])
+    return ("One reward every day. It resets at midnight UTC.\n"
+            "- It is a coin flip: half the time money, half the time gems.\n"
+            f"- At your level: ◈ {tier['money_min']:,} to {tier['money_max']:,} or {emoji('gem')} {tier['gems_min']} to {tier['gems_max']}, "
+            "before bonuses. It grows as you level up.\n"
+            f"- **Streak:** +1% for each day in a row up to {DAILY_STREAK_FULL_DAYS} days, then a little more (at most "
+            f"+{DAILY_STREAK_MAX_BONUS:.0%}). Yours: {_days(streak)} = **+{daily_streak_bonus(streak):.0%}**.\n"
+            f"- **Prestige:** +10% for each prestige, up to {PRESTIGE_DAILY_MAX}. Yours: **+{min(pres, PRESTIGE_DAILY_MAX) * 10}%**.\n"
+            f"- Together that is **x{daily_multiplier(streak, pres):.2f}**.\n"
+            "- Miss a day and you only lose a little of your streak: 1 day, then 2, then 4, and so on.")
+
+
+def _howto_vote(uid: str) -> str:
+    return ("Voting is free and helps other people find the bot.\n"
+            "1. Press **Vote** and vote on the website.\n2. Come back here and press **Claim**.\n"
+            f"- You can vote every **{VOTE_COOLDOWN_HOURS} hours** on each site, and each site pays its own reward.\n"
+            f"- The first claim of the day pays one **{VOTE_REWARD_CRATE}**, later claims one **{VOTE_REWARD_CRATE_REPEAT}**.\n"
+            f"- The first {VOTE_GEM_CLAIMS_PER_DAY} claims of the day also pay {VOTE_REWARD_GEMS} gems.\n"
+            f"- Your daily streak raises the money: now **+{daily_streak_bonus(lb_daily_streak(uid)):.0%}**.")
 
 RESET_GEM_CAP = 100
 
@@ -20206,8 +20205,7 @@ async def maybe_notify_daily_theme(interaction: discord.Interaction, user_id: st
     mark_user_dirty(user_id)
     foot = "-# You can always find this in `/events`."
     if FEATURE_SEASON and season_phase() == "live":
-        foot = (f"-# {SEASON_PASS['emoji']} **{SEASON_PASS['name']}** — today's season tasks are ready: "
-                f"</season tasks:{COMMAND_ID.get('season', '0')}>\n") + foot
+        foot = f"-# {SEASON_PASS['emoji']} **{SEASON_PASS['name']}**: today's season tasks are in `/season`.\n" + foot
     try:
         await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xF1C40F, "spoiler": False, "components": [
             *_theme_block(user_id), {"type": 14, "divider": False, "spacing": 1}, {"type": 10, "content": foot}]}],
@@ -21724,11 +21722,13 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             if lines:
                 msg = f"{SEASON_PASS['emoji']} **Season tasks claimed!**\n" + "\n".join(lines) + f"\n\n**Total: +{xp_:,} Season XP**"
                 if lv1 > lv0:
-                    msg += f"\n🎉 **Season level {lv1}!** Collect your rewards in `/season view`."
+                    msg += f"\n🎉 **Season level {lv1}!** Press **Claim all** to collect your rewards."
                 await send_ephemeral_v2(interaction, msg, 0x2ECC71)
             else:
                 await send_ephemeral_v2(interaction, f"{emoji('warning')} No finished tasks to claim yet.", 0xE67E22)
             await smart_update_v2(interaction, build_season_tasks(owner_id))
+        elif sub == "noop":
+            return
         elif sub == "info":
             await smart_update_v2(interaction, build_season_info(owner_id))
         elif sub == "top":
@@ -23066,12 +23066,12 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         verified = await check_vote(site, owner_id, since_ts)
         if verified is None:
             await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Couldn't reach {site_name} to check your vote — try again in a minute.",
+                f"{emoji('cross_mark')} Couldn't reach {site_name} to check your vote. Try again in a minute.",
                 0xE74C3C)
             return
         if verified is False:
             await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} We haven't seen your vote yet — vote on {site_name}, then try again.",
+                f"{emoji('cross_mark')} We haven't seen your vote yet. Vote on {site_name} first, then press Claim again.",
                 0xE74C3C)
             return
 
@@ -25867,7 +25867,7 @@ async def achievements_cmd(interaction: discord.Interaction):
     await send_v2_followup(interaction, build_progression_hub(user_id))
 
 # ═══════════════════════════════════════════════════════════════
-# SEASON PASS  ·  /season view · tasks · claim · info · top
+# SEASON PASS  ·  /season (one screen; tasks, rules and the top list are its buttons)
 # ═══════════════════════════════════════════════════════════════
 # Season 1 is the Season of the Newborn (data: game_data.SEASON_PASS). Players earn SEASON XP by finishing season
 # tasks (3 daily + 3 weekly, which count the same things quests count); every 250 XP is a level and every level has a free
@@ -26027,7 +26027,7 @@ def season_progress(user_id: str, stat: str, amount: int = 1, *, absolute: bool 
         if t["progress"] >= t["target"]:
             t["done"], t["claimed"] = True, False
             st["notes"] = (st.get("notes", []) + [f"{SEASON_PASS['emoji']} Season task complete: {t['desc']} · "
-                                                  f"claim **+{t['xp']} Season XP** in </season tasks:{COMMAND_ID.get('season', '0')}>"])[-SEASON_NOTES_MAX:]
+                                                  f"claim **+{t['xp']} Season XP** in `/season`"])[-SEASON_NOTES_MAX:]
     mark_user_dirty(user_id)
 
 
@@ -26098,7 +26098,7 @@ def season_notes_pop(user_id: str) -> list:
         return []
     notes, st["notes"] = st["notes"], []
     mark_user_dirty(user_id)
-    return notes
+    return [re.sub(r"</season tasks:\d+>", "`/season`", n) for n in notes]          # notes saved before /season became one command
 
 
 def season_claimable(user_id: str) -> list:
@@ -26436,24 +26436,21 @@ async def season_fetch_banner() -> None:
 
 def _season_head(user_id: str) -> str:
     st = season_state(user_id)
-    lvl = season_level(st["xp"])
-    per = SEASON_PASS["xp_per_level"]
-    ph_ = season_phase()
+    lvl, per, ph_ = season_level(st["xp"]), SEASON_PASS["xp_per_level"], season_phase()
     if lvl >= SEASON_PASS["levels"]:
         laps, into = season_laps(st["xp"])
-        bar, pct = ui_progress(into, SEASON_PASS["lap_xp"])
+        bar, _pct = ui_progress(into, SEASON_PASS["lap_xp"])
         nxt = next(((n, t) for n, t in SEASON_PASS["lap_titles"].items() if n > laps), None)
-        bar_line = (f"**All {lvl} levels done** 🎉 · ⭐ **{laps}** lap{'s' if laps != 1 else ''}\n"
-                    f"{into:,}/{SEASON_PASS['lap_xp']:,} XP to lap {laps + 1}: a star on your season badge"
-                    + (f" (lap {nxt[0]}: title \"{nxt[1]}\")" if nxt else "") + f"\n{bar} {pct}")
+        bar_line = (f"**All {lvl} levels done!** ⭐ {laps} lap{'s' if laps != 1 else ''}\n"
+                    f"{bar} {into:,}/{SEASON_PASS['lap_xp']:,} XP to lap {laps + 1}"
+                    + (f"\n-# Title at lap {nxt[0]}: \"{nxt[1]}\"" if nxt else ""))
     else:
-        bar, pct = ui_progress(st["xp"] - lvl * per, per)
-        bar_line = f"**Level {lvl}/{SEASON_PASS['levels']}** · {st['xp'] - lvl * per}/{per} XP to level {lvl + 1}\n{bar} {pct}"
-    when = {"live": f"ends <t:{season_end_ts()}:R>", "upcoming": "starts soon",
-            "grace": f"ended — claim your rewards before <t:{season_end_ts() + SEASON_PASS['grace_days'] * 86400}:R>",
-            "over": "is over"}[ph_]
-    return (f"### {SEASON_PASS['emoji']} {SEASON_PASS['name']}\n-# {SEASON_PASS['tagline']} · {when}\n"
-            f"{bar_line}\n-# Total Season XP: **{st['xp']:,}**")
+        bar, _pct = ui_progress(st["xp"] - lvl * per, per)
+        bar_line = f"**Level {lvl}/{SEASON_PASS['levels']}**\n{bar} {st['xp'] - lvl * per}/{per} XP to level {lvl + 1}"
+    when = {"live": f"Ends <t:{season_end_ts()}:R>", "upcoming": f"Starts <t:{int(_season_date('start').timestamp())}:R>",
+            "grace": f"**The season is over.** Claim your rewards before <t:{season_end_ts() + SEASON_PASS['grace_days'] * 86400}:R>",
+            "over": "This season is over."}[ph_]
+    return f"### {SEASON_PASS['emoji']} {SEASON_PASS['name']}\n{bar_line}\n-# {when}"
 
 
 def _season_resolve_page(user_id: str, page: int | None) -> int:
@@ -26468,35 +26465,40 @@ def _season_resolve_page(user_id: str, page: int | None) -> int:
 
 
 def build_season_view(user_id: str, page: int | None = None, image: bool = True) -> list:
-    season_roll(user_id)
+    """/season: your level, what is ready, Claim all and the tasks on top; then the pass itself, five levels a page."""
+    st = season_roll(user_id)
     pages = SEASON_PASS["levels"] // SEASON_PASS["per_page"]
     page = _season_resolve_page(user_id, page)
-    ready = len(season_claimable(user_id))
+    ready, lvl = season_ready(user_id), season_level(st["xp"])
     first = page * SEASON_PASS["per_page"] + 1
     last = first + SEASON_PASS["per_page"] - 1
-    blocks: list = [{"type": 10, "content": _season_head(user_id)}]
+    tasks = st["daily"] + st["weekly"]
+    done = sum(1 for t in tasks if t["done"])
+    head = _season_head(user_id)
+    if ready:
+        head += f"\n{emoji('gift')} **{ready} reward{'s' if ready != 1 else ''} ready.** Press Claim all."
+    elif season_phase() == "live":
+        head += "\nFinish tasks to reach the next level."
     if image:
-        blocks.append({"type": 12, "items": [{"media": {"url": "attachment://season.png"},
-                                              "description": f"Season pass levels {first} to {last}"}]})
+        track = {"type": 12, "items": [{"media": {"url": "attachment://season.png"}, "description": f"Season pass levels {first} to {last}"}]}
     else:                                                   # text fallback (no Pillow / upload failed)
-        rows = []
-        for r in SEASON_REWARDS:
-            if first <= r["level"] <= last:
-                mark = "✅" if r["level"] in season_state(user_id)["claimed"] else "🟢" if r["level"] <= season_level(season_state(user_id)["xp"]) else "⬜"
-                rows.append(f"{mark} **{r['level']}** — {season_reward_text(r, user_id)}")
-        blocks.append({"type": 10, "content": "\n".join(rows)})
-    blocks.append({"type": 10, "content": f"-# Page {page + 1}/{pages} · free track · 🔒 premium track coming soon"})
-    nav = [{"type": 2, "style": 2, "label": "◀", "custom_id": f"season:view:{page - 1}:{user_id}", "disabled": page == 0},
-           {"type": 2, "style": 2, "label": "▶", "custom_id": f"season:view:{page + 1}:{user_id}", "disabled": page >= pages - 1},
-           {"type": 2, "style": 3 if ready else 2, "label": f"Claim ({ready})" if ready else "Claim", "disabled": not ready,
-            "custom_id": f"season:claim:{user_id}"},
-           {"type": 2, "style": 1, "label": "Tasks", "emoji": emoji_partial("quests"), "custom_id": f"season:tasks:{user_id}"},
-           {"type": 2, "style": 2, "label": "Info", "custom_id": f"season:info:{user_id}"}]
+        track = {"type": 10, "content": "\n".join(
+            f"{'✅' if r['level'] in st['claimed'] else '🟢' if r['level'] <= lvl else '⬜'} **{r['level']}** {season_reward_text(r, user_id)}"
+            for r in SEASON_REWARDS if first <= r["level"] <= last)}
+    top = [_mbtn(f"Tasks ({done}/{len(tasks)} done)", f"season:tasks:{user_id}", "quests", 1)] if tasks else []
+    if ready:
+        top.insert(0, _mbtn(f"Claim all ({ready})", f"season:claim:{user_id}", "gift", 3))
+    elif season_phase() == "live":
+        top.insert(0, _mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3))
     return [{"type": 17, "accent_color": 0xB59BFF, "spoiler": False, "components": [
-        *blocks, {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": nav},
-        {"type": 1, "components": [{"type": 2, "style": 2, "label": "Top", "custom_id": f"season:top:{user_id}"},
-                                   {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]},
+        {"type": 10, "content": head},
+        *([{"type": 1, "components": top}] if top else []),
+        track,
+        {"type": 1, "components": [_mbtn("◀", f"season:view:{page - 1}:{user_id}", disabled=page == 0),
+                                   _mbtn(f"Levels {first} to {last}", f"season:noop:{user_id}", disabled=True),
+                                   _mbtn("▶", f"season:view:{page + 1}:{user_id}", disabled=page >= pages - 1)]},
+        {"type": 1, "components": [_mbtn("Top players", f"season:top:{user_id}", "trophy"), _mbtn("How it works", f"season:info:{user_id}"),
+                                   _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
     ]}]
 
 
@@ -26506,61 +26508,54 @@ def _next_monday_ts() -> int:
     return int(nxt.timestamp())
 
 
+def _season_back_btn(user_id: str) -> dict:
+    return _mbtn("◀ Season", f"season:view:{_season_page.get(user_id, 0)}:{user_id}")
+
+
 def build_season_tasks(user_id: str) -> list:
     st = season_roll(user_id)
 
     def line(t):
-        bar, pct = ui_progress(t["progress"], t["target"])
+        bar, _pct = ui_progress(t["progress"], t["target"], width=5)
         waiting = t["done"] and not t.get("claimed", True)
-        mark = "🎁" if waiting else "✅" if t["done"] else "▫️"
-        tail = " · **ready to claim!**" if waiting else " · claimed" if t["done"] else ""
-        return (f"{mark} {t['desc']}\n"
-                f"-# {bar} {t['progress']:,}/{t['target']:,} · **+{t['xp']} Season XP**{tail}")
+        state = "**Done!** Press Claim all" if waiting else "claimed" if t["done"] else f"{bar} {t['progress']:,}/{t['target']:,}"
+        return f"{'🎁' if waiting else '✅' if t['done'] else '▫️'} {t['desc']}\n-# {state} · +{t['xp']} XP"
     daily = "\n".join(line(t) for t in st["daily"]) or "-# Nothing for you today."
     weekly = "\n".join(line(t) for t in st["weekly"]) or "-# Nothing for you this week."
-    notes = "\n".join(f"-# {n}" for n in st.get("notes", [])[-3:])
-    body = (f"### {SEASON_PASS['emoji']} Season Tasks\n"
-            f"-# Finish tasks to earn **Season XP** — every {SEASON_PASS['xp_per_level']} XP is a level with a free reward. "
-            f"You are **{season_level_text(st['xp'])}** ({st['xp']:,} XP).")
-    live = season_phase() == "live"
-    waiting_xp = sum(t["xp"] for t in _season_unclaimed(st))
+    ready = season_ready(user_id)
+    if ready:
+        main = _mbtn(f"Claim all ({ready})", f"season:claim:{user_id}", "gift", 3)
+    else:
+        main = _mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3)
+    head = (f"### {SEASON_PASS['emoji']} Season tasks\nYou are **{season_level_text(st['xp'])}**. "
+            f"Every {SEASON_PASS['xp_per_level']} XP is a level with a free reward.")
+    if season_phase() != "live":
+        head += "\n-# The season isn't running right now, so tasks aren't counting."
     return [{"type": 17, "accent_color": 0xB59BFF, "spoiler": False, "components": [
-        {"type": 10, "content": body},
+        {"type": 10, "content": head},
+        {"type": 1, "components": [main, _season_back_btn(user_id)]},
         {"type": 14, "divider": True, "spacing": 1},
-        {"type": 10, "content": f"### Daily\n-# new ones <t:{next_midnight_ts()}:R>\n{daily}"},
+        {"type": 10, "content": f"**Today** · new ones <t:{next_midnight_ts()}:R>\n{daily}"},
         {"type": 14, "divider": True, "spacing": 1},
-        {"type": 10, "content": f"### Weekly\n-# new ones <t:{_next_monday_ts()}:R>\n{weekly}"},
-        *([{"type": 14, "divider": True, "spacing": 1}, {"type": 10, "content": f"**Just now**\n{notes}"}] if notes else []),
-        *([] if live else [{"type": 10, "content": "-# The season isn't running right now, so tasks aren't counting."}]),
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Season", "custom_id": f"season:view:{_season_page.get(user_id, 0)}:{user_id}"},
-                                   {"type": 2, "style": 3 if waiting_xp else 2, "disabled": not waiting_xp,
-                                    "label": f"Claim tasks (+{waiting_xp} XP)" if waiting_xp else "Claim tasks",
-                                    "custom_id": f"season:taskclaim:{user_id}"},
-                                   {"type": 2, "style": 2, "label": "Info", "custom_id": f"season:info:{user_id}"}]},
+        {"type": 10, "content": f"**This week** · new ones <t:{_next_monday_ts()}:R>\n{weekly}"},
     ]}]
 
 
 def build_season_info(user_id: str) -> list:
     S = SEASON_PASS
-    body = (f"### {S['emoji']} {S['name']} — Season {S['id']}\n*{S['tagline']}*\n\n"
-            f"Hunt as usual and finish **season tasks** for Season XP: each of the **{S['levels']} levels** has a free reward, until "
-            f"<t:{season_end_ts()}:D>.\n"
-            f"After level {S['levels']}, every {S['lap_xp']:,} Season XP is a **lap**: a star on your season badge, and a title at laps "
-            f"{', '.join(str(n) for n in S['lap_titles'])}.\n\n"
-            f"**How to play it**\n"
-            f"- `/season tasks` — 3 daily and 3 weekly tasks (they count what quests count). Finish one, then press **Claim tasks** to get its Season XP.\n"
-            f"- `/season view` — the pass, five levels a page. **Claim** collects everything you've unlocked.\n"
-            f"- `/season top` — who is furthest along.\n"
-            f"- Every {S['xp_per_level']} Season XP is a level. The finish line (level {S['levels']}) gives the **Newborn** badge, the "
-            f"**Newborn Crown** keepsake and the title **Newborn Veteran**.\n\n"
-            f"**Premium track:** coming soon. Everything on the free track is yours either way.\n"
-            f"-# Runs <t:{int(_season_date('start').timestamp())}:D> → <t:{season_end_ts() - 1}:D> (UTC). Rewards can be claimed for "
+    body = (f"### {S['emoji']} {S['name']}: how it works\n*{S['tagline']}*\n"
+            f"- Just hunt. **Tasks** (3 a day, 3 a week) finish while you play and give Season XP.\n"
+            f"- Every {S['xp_per_level']} XP is a level, and each of the **{S['levels']} levels** has a free reward.\n"
+            f"- **Claim all** collects finished tasks and every reward you have unlocked.\n"
+            f"- Level {S['levels']} gives the **Newborn** badge, the **Newborn Crown** keepsake and the title **Newborn Veteran**.\n"
+            f"- After that, every {S['lap_xp']:,} XP is a **lap**: a star on your season badge, and a title at laps "
+            f"{', '.join(str(n) for n in S['lap_titles'])}.\n"
+            f"- **Premium track:** coming soon. Everything on the free track is yours either way.\n"
+            f"-# Runs <t:{int(_season_date('start').timestamp())}:D> to <t:{season_end_ts() - 1}:D> (UTC). You can claim rewards for "
             f"{S['grace_days']} days after it ends.")
     return [{"type": 17, "accent_color": 0xB59BFF, "spoiler": False, "components": [
         {"type": 10, "content": body[:3900]}, {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Season", "custom_id": f"season:view:{_season_page.get(user_id, 0)}:{user_id}"},
-                                   {"type": 2, "style": 1, "label": "Tasks", "custom_id": f"season:tasks:{user_id}"}]},
+        {"type": 1, "components": [_season_back_btn(user_id), _mbtn("Tasks", f"season:tasks:{user_id}", "quests", 1)]},
     ]}]
 
 
@@ -26573,14 +26568,14 @@ def build_season_top(user_id: str) -> list:
         rows.append((st["xp"], uid))
     rows.sort(reverse=True)
     medals = ["🥇", "🥈", "🥉"]
-    lines = [f"{medals[i] if i < 3 else f'`{i + 1}.`'} **{get_username(uid)}** — {season_level_text(xp)} · {xp:,} XP"
+    lines = [f"{medals[i] if i < 3 else f'`{i + 1}.`'} **{get_username(uid)}** · {season_level_text(xp)} · {xp:,} XP"
              for i, (xp, uid) in enumerate(rows[:10])]
     mine = next((i + 1 for i, (_, uid) in enumerate(rows) if uid == user_id), None)
-    body = (f"### {SEASON_PASS['emoji']} Season Top\n" + ("\n".join(lines) if lines else "-# Nobody has earned any Season XP yet — be the first!")
+    body = (f"### {SEASON_PASS['emoji']} Season top players\n" + ("\n".join(lines) if lines else "Nobody has any Season XP yet. Finish a task and be the first!")
             + (f"\n\n-# You are **#{mine}** of {len(rows)}." if mine else ""))
     return [{"type": 17, "accent_color": 0xB59BFF, "spoiler": False, "components": [
         {"type": 10, "content": body}, {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Season", "custom_id": f"season:view:{_season_page.get(user_id, 0)}:{user_id}"}]},
+        {"type": 1, "components": [_season_back_btn(user_id), _mbtn("Tasks", f"season:tasks:{user_id}", "quests", 1)]},
     ]}]
 
 
@@ -26617,75 +26612,34 @@ async def season_show(interaction, user_id: str, page: int | None = None, *, new
 
 
 async def _season_claim_and_show(interaction, user_id: str, *, new: bool) -> None:
+    """Claim all: the XP of finished tasks first (it can reach new levels), then every reward unlocked."""
     async with user_transaction(user_id):
+        done, xp, lv0, lv1 = season_task_claim(user_id)
         lines = season_claim(user_id)
-    if lines:
-        await send_ephemeral_v2(interaction, f"{SEASON_PASS['emoji']} **Season rewards claimed!**\n" + "\n".join(lines), 0x2ECC71)
+    if done or lines:
+        text = f"{SEASON_PASS['emoji']} **Season rewards claimed!**"
+        if done:
+            text += f"\n✅ {len(done)} task{'s' if len(done) != 1 else ''}: **+{xp:,} Season XP**"
+            if lv1 > lv0:
+                text += f"\n🎉 You reached season level **{lv1}**!"
+        await send_ephemeral_v2(interaction, _clip("\n".join([text, *lines]), 3800), 0x2ECC71)
     else:
-        await send_ephemeral_v2(interaction, f"{emoji('warning')} Nothing to claim right now — finish tasks to earn Season XP.", 0xE67E22)
+        await send_ephemeral_v2(interaction, f"{emoji('warning')} Nothing to claim yet. Finish season tasks first.", 0xE67E22)
     await season_show(interaction, user_id, None, new=new)
 
 
-season_group = app_commands.Group(
-    name="season", description="The season pass — levels, tasks and free rewards",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
-)
-
-
-async def _season_cmd_gate(interaction) -> str | None:
+@bot.tree.command(name="season", description="See your season level, tasks and free rewards")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+async def season_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
-    if not user_id:
-        return None
+    if not user_id: return
     if not FEATURE_SEASON:
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} The season pass is switched off right now.", 0xE74C3C)
-        return None
+        return
     init_user(user_id)
-    return user_id
-
-
-@season_group.command(name="view", description="See the season pass: your level and the free rewards, five levels a page")
-@app_commands.describe(page="Which page of the pass (1-5); leave 0 to open on your next reward")
-async def season_view_cmd(interaction: discord.Interaction, page: app_commands.Range[int, 0, 5] = 0):
-    user_id = await _season_cmd_gate(interaction)
-    if not user_id:
-        return
-    await season_show(interaction, user_id, None if not page else page - 1, new=True)
-
-
-@season_group.command(name="tasks", description="Your daily and weekly season tasks — they earn Season XP")
-async def season_tasks_cmd(interaction: discord.Interaction):
-    user_id = await _season_cmd_gate(interaction)
-    if not user_id:
-        return
-    await send_v2_followup(interaction, build_season_tasks(user_id))
-
-
-@season_group.command(name="claim", description="Claim every season reward you've unlocked")
-async def season_claim_cmd(interaction: discord.Interaction):
-    user_id = await _season_cmd_gate(interaction)
-    if not user_id:
-        return
-    await _season_claim_and_show(interaction, user_id, new=True)
-
-
-@season_group.command(name="info", description="What the season is, how Season XP works and what's coming")
-async def season_info_cmd(interaction: discord.Interaction):
-    user_id = await _season_cmd_gate(interaction)
-    if not user_id:
-        return
-    await send_v2_followup(interaction, build_season_info(user_id))
-
-
-@season_group.command(name="top", description="The hunters furthest along this season")
-async def season_top_cmd(interaction: discord.Interaction):
-    user_id = await _season_cmd_gate(interaction)
-    if not user_id:
-        return
-    await send_v2_followup(interaction, build_season_top(user_id))
-
-
-bot.tree.add_command(season_group)
+    _season_page.pop(user_id, None)                          # open on the page your next reward is on
+    await season_show(interaction, user_id, new=True)
 
 
 @bot.tree.command(name="cleardm", description="Delete the bot's old messages from your DMs")
@@ -26912,58 +26866,41 @@ async def check_vote(site: str, user_id: str, since_ts: float) -> bool | None:
 
 def build_vote_components(user_id: str, claimed: bool = False, money_amt: int = 0, crate_name: str = "",
                           gems: int = VOTE_REWARD_GEMS) -> list:
+    """/vote: vote on the website, come back, claim. One row of buttons per site that is ready."""
     sites, ready = vote_sites(), vote_ready_sites(user_id)
-    crate_name = crate_name or vote_crate_for(user_id)
+    head = f"### {emoji('ballot_box')} "
     if claimed:
-        body = (
-            f"### {emoji('ballot_box')} Vote Reward Claimed!\n"
-            f"You received **{CRATE_TIERS[crate_name]['emoji']} 1× {crate_name}**, "
-            f"**◈ {money_amt:,}**, " + (f"**{emoji('gem')} {gems}**, " if gems else "")
-            + f"and **{ITEMS['Scratch Pad']['emoji']} 1× Scratch Pad**!\n"
-            + (f"{vote_streak_line(user_id)}\n")
-            + (f"-# {emoji('star')} You can still vote on **{VOTE_SITES[ready[0]]['name']}** for another reward."
-               if ready else
-               f"-# {emoji('star')} Thanks for the support — each site again in **{VOTE_COOLDOWN_HOURS}h**.")
-        )
+        crate_name = crate_name or vote_crate_for(user_id)
+        body = (f"{head}Thanks for voting!\nYou got {CRATE_TIERS[crate_name]['emoji']} **{crate_name}**, **◈ {money_amt:,}**, "
+                + (f"**{emoji('gem')} {gems}** " if gems else "") + f"and {ITEMS['Scratch Pad']['emoji']} a **Scratch Pad**.")
     elif not sites:
-        body = (
-            f"### {emoji('ballot_box')} Vote for Idle Hunter\n"
-            f"Vote rewards are **paused** — vote checking isn't set up right now, so claims can't be verified.\n"
-            f"-# You can still support the bot with the button below."
-        )
+        body = (f"{head}Vote for Idle Hunter\nVote rewards are **paused** right now, because votes can't be checked.\n"
+                "You can still vote to support the bot.")
+    elif ready:
+        body = (f"{head}Your vote reward is ready\nPress **Vote**, vote on the website, then come back and press **Claim**.\n"
+                f"**You get:** {vote_reward_line(user_id)}")
     else:
-        status = "\n".join(
-            f"· **{VOTE_SITES[s]['name']}** — "
-            + ("ready to claim" if s in ready else f"next <t:{int(vote_next_ts(user_id, s))}:R>")
-            for s in sites)
-        body = f"### {emoji('ballot_box')} Vote for Idle Hunter\n{status}\n"
-        if ready:
-            body += (
-                ("Vote on a site, then come back and claim. **Each site pays its own reward:**\n" if len(sites) > 1
-                 else "Vote, then come back and claim your reward:\n")
-                + f"-# {vote_reward_line(user_id)}\n"
-                f"{vote_streak_line(user_id)}\n"
-                f"-# {emoji('clock')} Once every **{VOTE_COOLDOWN_HOURS}h** per site. First claim each day gives a "
-                f"**{VOTE_REWARD_CRATE}**, later ones a **{VOTE_REWARD_CRATE_REPEAT}**; gems come with the first "
-                f"{VOTE_GEM_CLAIMS_PER_DAY} claims a day."
-            )
-        else:
-            body += f"-# You've claimed your vote reward.\n{vote_streak_line(user_id)}"
-    rows = [{"type": 1, "components": vote_buttons(user_id, s, s in ready)} for s in sites]
-    back = {"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"nav:back:{user_id}"}
-    if rows:
-        rows.append({"type": 1, "components": [back]})
-    else:
-        rows = [{"type": 1, "components": [
-            {"type": 2, "style": 5, "label": "Vote on discordbotlist.com",
-             "emoji": emoji_partial("ballot_box"), "url": VOTE_URL}, back]}]
+        body = f"{head}You have voted\nThank you! Come back later for another reward."
+    waiting = [s for s in sites if s not in ready]
+    if waiting:
+        body += "\n" + "\n".join(f"Next vote on **{VOTE_SITES[s]['name']}** <t:{int(vote_next_ts(user_id, s))}:R>" for s in waiting)
+    if claimed and ready:
+        body += f"\nYou can vote on **{VOTE_SITES[ready[0]]['name']}** too, for another reward."
+    rows = [{"type": 1, "components": vote_buttons(user_id, s, True)} for s in ready]
+    if not sites:
+        rows = [{"type": 1, "components": [{"type": 2, "style": 5, "label": "Vote on discordbotlist.com",
+                                            "emoji": emoji_partial("ballot_box"), "url": VOTE_URL}]}]
+    elif not ready:
+        rows = [{"type": 1, "components": [_next_thing_btn(user_id)]}]
+    foot = [_how_btn("vote", user_id)] if sites else []
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
         *rows,
+        {"type": 1, "components": [*foot, _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
     ]}]
 
-@bot.tree.command(name="vote", description="Vote for Idle Hunter and claim a reward")
+@bot.tree.command(name="vote", description="Vote for the bot and claim a free crate")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def vote_cmd(interaction: discord.Interaction):

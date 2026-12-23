@@ -175,9 +175,11 @@ def test_daily_preview_shows_the_real_multiplier_and_payout():
     d["daily_streak"], d["last_daily_date"] = 49, ""
     txt = json.dumps(app.build_daily_components(U), ensure_ascii=False)
     mult = app.daily_multiplier(1, 2)             # last date empty -> a fresh streak of 1
-    assert f"x{mult:.2f}" in txt and "prestige +20%" in txt
     tier = gd.get_daily_tier(300)
     assert f"{int(tier['money_max'] * mult):,}" in txt
+    how = json.dumps(app.build_howto_components(U, "daily"), ensure_ascii=False)
+    assert "Yours: **+20%**" in how                # the prestige part, and the multiplier of the streak you hold
+    assert f"x{app.daily_multiplier(49, 2):.2f}" in how
 
 
 def _all_tests():

@@ -147,15 +147,17 @@ def test_daily_panel_reminds_you_to_vote():
     d["vote_cd"] = 0
     ready = app.build_daily_components("9")
     blob = json.dumps(ready, ensure_ascii=False)
-    assert "Vote reward ready" in blob and "vote:claim:9" in blob and app.VOTE_URL in blob
-    rows = [c["components"] for c in ready[0]["components"] if c.get("type") == 1]
-    assert all(len(r) <= 5 for r in rows) and sum(1 for r in rows for b in r if b["style"] == 5) == 1
+    assert "vote reward is ready" in blob and "nav:vote:9" in blob
+    vote = json.dumps(app.build_vote_components("9"), ensure_ascii=False)
+    assert "vote:claim:9" in vote and app.VOTE_URL in vote
     d["vote_cd"] = __import__("time").time() + 3600       # already claimed -> just a countdown, no buttons
     waiting = app.build_daily_components("9")
     blob = json.dumps(waiting, ensure_ascii=False)
-    assert "Next vote reward" in blob and "vote:claim" not in blob and app.VOTE_URL not in blob
+    assert "nav:vote" not in blob
+    vote = json.dumps(app.build_vote_components("9"), ensure_ascii=False)
+    assert "Next vote on" in vote and "vote:claim" not in vote and app.VOTE_URL not in vote
     claimed = app.build_daily_components("9", claimed=True, reward_type="money", reward_amt=5, streak=2)
-    assert "Daily Claimed" in json.dumps(claimed, ensure_ascii=False)
+    assert "Daily reward claimed" in json.dumps(claimed, ensure_ascii=False)
 
 
 def test_intro_is_tiny_and_the_tour_lives_in_tutorial():
