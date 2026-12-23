@@ -48,7 +48,9 @@ class _Play(ga._Play):
         d["quests"], d["weekly_quests"] = [], []
         app.RateLimiter._hunt_cooldowns.pop(uid, None)
         todo = list(animals)
-        saved = (app.pick_biome_animal, app.animal_encounter_chance, app.hunters_path_myths_allowed, app.animal_combat_stats)
+        saved = (app.pick_biome_animal, app.animal_encounter_chance, app.hunters_path_myths_allowed, app.animal_combat_stats,
+                 app._capture_lure)
+        app._capture_lure = lambda u, b, rolled: rolled
         app.pick_biome_animal = lambda b: todo.pop(0) if todo else RABBIT
         app.animal_encounter_chance = lambda a: 1.0 if fight and a == animals[0] else 0.0
         app.hunters_path_myths_allowed = lambda u: False
@@ -56,7 +58,8 @@ class _Play(ga._Play):
         try:
             out = self.click(uid, f"hunt:again:{uid}", **k)
         finally:
-            (app.pick_biome_animal, app.animal_encounter_chance, app.hunters_path_myths_allowed, app.animal_combat_stats) = saved
+            (app.pick_biome_animal, app.animal_encounter_chance, app.hunters_path_myths_allowed, app.animal_combat_stats,
+             app._capture_lure) = saved
         return next(t for kind, t in out if kind != "private" or k.get("private"))
 
 
