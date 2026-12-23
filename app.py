@@ -14180,7 +14180,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
     if result.get("region_decor"):
         extra_block += f"\n-# 🏆 **Region complete!** You earned the {result['region_decor']} decoration for your profile."
     if FEATURE_JOIN_IN and _ix_public.get() and d["stats"].get("lifetime_hunts", 0) % 8 == 4:     # about 1 hunt in 8, only where others see it
-        footer_block += "\n-# Anyone can press Hunt to play"
+        footer_block += "\n-# Anyone can press Hunt Again to play"
 
     content = (
         f"{header}\n\n"

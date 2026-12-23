@@ -383,5 +383,10 @@
     "key": "2026-12-23-fixes",
     "title": "Fixes",
     "message": "• **/events** opens on Fridays and Saturdays again.\n• Declining a tribe invite from your mail works.\n• Every title and badge you own can be picked, also if you have more than 25.\n• Money you hide on your profile is now also hidden in **/balance** and your stats.\n• Hiring hunters and using items can't happen twice on a double click.\n• Camp hauls can only be collected when you are not traveling, from every button."
+  },
+  {
+    "key": "2026-12-23-easier-to-join-in",
+    "title": "Easier to join in",
+    "message": "• New here? Press Hunt, Menu or almost any button on a friend's hunt and your own tutorial opens. Only you see it.\n• Your first hunt after that is posted in the channel, so your friends can see you play.\n• When Idle Hunter is added to a server, it says hello once, with a **Start Hunting** button."
   }
 ]

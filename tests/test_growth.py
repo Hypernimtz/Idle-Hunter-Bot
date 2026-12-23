@@ -373,7 +373,7 @@ def test_newcomers_get_the_tutorial_from_any_of_these_buttons():
 
 
 def test_the_join_line_shows_about_one_hunt_in_eight_and_only_in_servers():
-    line = "Anyone can press Hunt to play"
+    line = "Anyone can press Hunt Again to play"
     with _InServer(), _Clicks() as c:
         tr._reset()
         tr._mk_user(A)
