@@ -425,9 +425,9 @@ def test_perk_shop_and_member_menus_fit_a_phone():
         rows = [c["components"] for c in app.build_tribe_components(viewer, "Phones", "shop")[0]["components"] if c["type"] == 1]
         got = [len(r) for r in rows if r[0]["type"] == 2 and r[0]["custom_id"].startswith(("tribe:shop", "tribe:buyitem"))]
         assert got == want, got
-    for page in ("kick_picker", "promote_picker"):
+    for page in ("actions", "leave"):
         sel = next(c["components"][0] for c in app.build_tribe_components(lead, "Phones", page)[0]["components"]
-                   if c["type"] == 1 and c["components"][0]["type"] == 3)
+                   if c["type"] == 1 and c["components"][0]["type"] == 3 and "navsel" not in c["components"][0]["custom_id"])
         assert sel["options"][0]["label"] == "@" + app.data[kid]["username"] and len(sel["options"][0]["description"]) <= 50
     for page in ("territory", "chest"):
         assert len(app.build_tribe_components(lead, "Phones", page)[0]["components"][0]["content"].split("\n")[1]) < 260, page

@@ -233,12 +233,12 @@ def test_challenge_checks():
     chk = lambda a=A, b=B, bet=1000: app._fd_check_challenge(a, b, bet)
     assert chk() == ""
     assert "yourself" in chk(A, A)
-    assert "minimum stake" in chk(bet=100)
+    assert "lowest stake" in chk(bet=100)
     cap = min(app.gamble_max_bet(A), app.gamble_max_bet(B))
-    assert "capped" in chk(bet=cap + 1)
+    assert "highest stake" in chk(bet=cap + 1)
     assert chk(bet=0) == ""                                       # a friendly needs no stake
     app.data[A]["money"] = 10
-    assert "can't cover" in chk(bet=1000)
+    assert "don't have enough" in chk(bet=1000)
     app.data[A]["money"] = 10 ** 6
     app.data[B]["level"] = 2
     assert "level" in chk()
@@ -261,7 +261,7 @@ def test_pair_and_daily_limits_stop_alt_funnelling():
         d = _duel(1000)
         run(app._fd_finish(d, "a"))
     why = app._fd_check_challenge(A, B, 1000)
-    assert "can only duel" in why
+    assert "duels today" in why
     tt._mk_user("7003", level=100, money=10 ** 6)
     assert app._fd_check_challenge(A, "7003", 1000) == ""
     for i in range(app.FD_DAILY_LIMIT):
@@ -341,9 +341,9 @@ def test_the_same_spot_cannot_be_used_two_rounds_running_and_methods_belong_to_t
     _click(B, f"fight:pick:{d['id']}:2")
     assert d["round"] == 2 and d["last"] == {A: 1, B: 2}
     h = _click(A, f"fight:pick:{d['id']}:1")                     # round 2: A is the prey and used spot 1 last time
-    assert any("two rounds running" in m for m in h.ephemerals) and A not in d["picks"]
+    assert any("twice in a row" in m for m in h.ephemerals) and A not in d["picks"]
     h = _click(B, f"fight:pick:{d['id']}:2")                     # B hunts, but searched spot... B hid at 2
-    assert any("two rounds running" in m for m in h.ephemerals)
+    assert any("twice in a row" in m for m in h.ephemerals)
 
 
 def test_timeouts_cancel_pending_challenges_and_forfeit_idle_rounds():
@@ -391,8 +391,6 @@ def test_duels_survive_the_runtime_state_round_trip_and_cards_render():
         assert "Trail Standoff" in blob and len(blob) < 8000
     d["status"] = "active"
     assert f"fight:pick:{d['id']}:3" in json.dumps(app.build_duel_card(d))
-    _ = app.fight_group.commands
-    assert {c.name for c in app.fight_group.commands} == {"challenge", "stats", "leaderboard", "rules"}
 
 
 def test_the_method_buttons_are_short_and_the_card_explains_them():

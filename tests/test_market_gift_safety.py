@@ -145,8 +145,8 @@ def test_the_market_list_is_short_and_its_page_buttons_come_first():
         for page in range(pages):
             app._market_view[B] = {"filter": "all", "page": page}
             comps = app.build_market_components(B)[0]["components"]
-            assert [c["type"] for c in comps[:3]] == [10, 1, 1]                      # header, filter, page buttons, then the list
-            prev, _, nxt = comps[2]["components"][:3]
+            assert [c["type"] for c in comps[:4]] == [10, 1, 1, 1]                   # header, tabs, filter, page buttons, then the list
+            prev, _, nxt = comps[3]["components"][:3]
             assert (prev["disabled"], nxt["disabled"]) == (page == 0, page == pages - 1)
             rows = [c["components"][0]["content"] for c in comps if c["type"] == 9]
             assert all(gd.TROPHY_EFFECTS[t]["desc"] not in r for t in trophies for r in rows)
@@ -250,15 +250,11 @@ def test_unconfirmed_gifts_expire():
     tt._reset()
     tt._mk_user(S, level=300, joined_date="2020-01-01", money=10 ** 9)
     tt._mk_user(B, level=300, joined_date="2020-01-01")
-
-    class _U:
-        id = int(B)
-        mention = "<@x>"
     app.gift_cache.clear()
-    app.build_gift_confirm_components(S, _U(), "money", 100, "hi")
+    app.build_gift_confirm_components(S, B, "money", 100, "hi")
     (gid, g), = app.gift_cache.items()
     g["ts"] -= app.GIFT_CONFIRM_TTL_S + 5
-    app.build_gift_confirm_components(S, _U(), "money", 100, "hi")      # next gift prunes the stale one
+    app.build_gift_confirm_components(S, B, "money", 100, "hi")      # next gift prunes the stale one
     assert gid not in app.gift_cache and len(app.gift_cache) == 1
     cid = f"gift:confirm:{next(iter(app.gift_cache))}"
     app.gift_cache[next(iter(app.gift_cache))]["ts"] -= app.GIFT_CONFIRM_TTL_S + 5

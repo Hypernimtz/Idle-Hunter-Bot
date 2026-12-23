@@ -103,11 +103,13 @@ def test_enter_toggles_and_respects_min_level():
     _users("A", "B")
     app.data["B"]["level"] = 3
     g = _mk(min_level=10)
-    assert run(app.gw_enter(g["id"], "B")) == (False, "You need to be **Level 10+** to take part.")
+    assert run(app.gw_enter(g["id"], "B")) == (False, "You need to be **level 10** to take part.")
     app.data["B"]["level"] = 10
     ok, _ = run(app.gw_enter(g["id"], "B"))
     assert ok and "B" in g["entrants"] and g["id"] in app._gw_dirty
-    ok, msg = run(app.gw_enter(g["id"], "B"))
+    ok, msg = run(app.gw_enter(g["id"], "B"))                       # a double click keeps you in
+    assert ok and "B" in g["entrants"] and "already in" in msg
+    ok, msg = run(app.gw_enter(g["id"], "B", leave=True))
     assert ok and "B" not in g["entrants"] and "left" in msg
 
 
@@ -297,7 +299,8 @@ def test_guess_closest_wins_ties_go_to_the_earlier_guess_and_range_is_enforced()
 def test_guess_secret_is_random_in_range_and_hidden_while_running():
     _reset()
     g = _mk("guess", range=[1, 100], secret=37)
-    assert "37" not in json.dumps(app._gw_card(g), ensure_ascii=False).replace("`", "")
+    card = json.dumps(app._gw_card(g), ensure_ascii=False).replace(g["id"], "").replace(str(int(g["ends_ts"])), "")
+    assert "37" not in card                                      # (the id and the end time may hold those digits by chance)
     seen = {random.randint(1, 100) for _ in range(50)}
     assert len(seen) > 5
 
@@ -449,8 +452,10 @@ def test_buttons_go_through_the_dispatcher():
     with tr.Harness() as h:
         run(tr._click("10", f"gw:enter:{gid}"))
         run(tr._click("11", f"gw:enter:{gid}"))
-        assert set(g["entrants"]) == {"10", "11"} and len(h.ephemerals) == 2
-        run(tr._click("10", f"gw:enter:{gid}"))                      # toggle off
+        assert set(g["entrants"]) == {"10", "11"} and not h.ephemerals
+        run(tr._click("10", f"gw:enter:{gid}"))                      # twice keeps you in
+        assert set(g["entrants"]) == {"10", "11"}
+        run(tr._click("10", f"gw:leave:{gid}"))
         assert set(g["entrants"]) == {"11"}
         run(tr._click("10", "gw:enter:deadbe"))                      # unknown id -> polite refusal
         assert "doesn't exist" in h.ephemerals[-1]

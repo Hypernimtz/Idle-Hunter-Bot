@@ -3621,7 +3621,7 @@ async def _ev3_relay_pass(uid: str, ev: dict, spec: dict, target: str, reassign:
 def _ev3_relay_body(uid: str, ev: dict, spec: dict, st: dict) -> tuple[str, list]:
     tn, td = _ev3_tribe_of(uid)
     if not td:
-        return "-# The relay is a tribe event. **Join or create a tribe** (`/tribe menu`) — two active members is enough.", []
+        return "-# The relay is a tribe event. **Join or create a tribe** (`/tribe`) — two active members is enough.", []
     members = [m for m in _tribe_current_members(td) if m and m != "0"]
     if len(members) < 2:
         return "-# A relay needs at least **two** tribe members — one to run and one to receive the baton.", []
@@ -3707,7 +3707,7 @@ def _ev3_conquest_activity(uid: str, ev: dict, spec: dict, source: str, catches:
 def _ev3_conquest_body(uid: str, ev: dict, spec: dict, st: dict) -> tuple[str, list]:
     tn, td = _ev3_tribe_of(uid)
     if not td:
-        return "-# Conquest is a tribe event. **Join or create a tribe** (`/tribe menu`) — three active hunters can win it.", []
+        return "-# Conquest is a tribe event. **Join or create a tribe** (`/tribe`) — three active hunters can win it.", []
     cs = _conq_state(td, ev)
     lines = []
     for b in _conq_reachable(td):
@@ -5458,7 +5458,7 @@ def _exp_start(tname: str, uid: str, key: str) -> tuple[bool, str]:
         "progress": 0, "goal": 0, "ends_ts": 0, "done": False, "opened_by": str(uid),
     }
     _tribe_log(td, f"{emoji('tribe')} `{get_username(uid)}` opened **{spec['name']}** — vote a route!")
-    return True, f"**{spec['name']}** opened. Everyone vote a route in `/expedition`."
+    return True, f"**{spec['name']}** opened. Everyone, vote a route: `/tribe`, then **Expedition**."
 
 def _exp_vote(tname: str, uid: str, route: str) -> tuple[bool, str]:
     td = tribe_data.get(tname)
@@ -5626,7 +5626,7 @@ def build_expedition_components(user_id: str) -> list:
         rows = []
         rbtns = []
         for rk, r in spec.get("routes", {}).items():
-            lines.append(f"{r['emoji']} **{r['label']}** — {r['desc']}  ·  {tally.get(rk,0)} vote(s)")
+            lines.append(f"{r['emoji']} **{r['label']}** — {r['desc']}  ·  {tally.get(rk, 0)} vote{'' if tally.get(rk, 0) == 1 else 's'}")
             rbtns.append({"type": 2, "style": 2, "label": r["label"], "emoji": emoji_partial(r["emoji"]),
                           "custom_id": f"exped:vote:{rk}:{user_id}"})
         lines.append(f"\n-# Locks when most members vote, or <t:{int(exp['vote_ends_ts'])}:R>.")
@@ -6280,7 +6280,6 @@ _SHOP_ITEM_SHORT = {
 }
 _ach_page:             dict[str, int]  = {}
 _badge_page:           dict[str, int]  = {}
-_tribe_sort:           dict[str, str]  = {}
 gift_cache:            dict[str, dict] = {}
 _update_page:          dict[str, int] = {}  # Track current page per user
 _rules_page:           dict[str, int] = {}
@@ -7502,7 +7501,7 @@ async def smart_update_v2(interaction, components):
 
 async def send_v2_followup(interaction: discord.Interaction, components: list, *, ephemeral: bool = False):
     """Send a v2 container. ACK-aware: initial response (type 4) if the
-    interaction is still unacknowledged, otherwise on the followup route."""
+    interaction is still unacknowledged, otherwise on the followup route (then the new message is returned)."""
     _clean_components(components)
     flags = V2_FLAGS | 64 if ephemeral else V2_FLAGS
     if not interaction.response.is_done():
@@ -7515,7 +7514,7 @@ async def send_v2_followup(interaction: discord.Interaction, components: list, *
         application_id=interaction.application_id,
         token=interaction.token,
     )
-    await interaction.client.http.request(
+    return await interaction.client.http.request(
         route,
         json={"flags": flags, "components": components, "allowed_mentions": {"parse": []}}
     )
@@ -17474,52 +17473,117 @@ def _gtop(content: str, icon: str) -> dict:
     return {"type": 9, "components": [{"type": 10, "content": content}],
             "accessory": {"type": 11, "media": {"url": url}}}
 
+# game -> (label, emoji, code in button ids, where its bet is remembered)
+GAMBLE_INFO = {
+    "coinflip":  ("Coinflip",            "coinflip",     "cf",    "_cf_bet"),
+    "slots":     ("Slots",               "slot_machine", "slots", "_slots_bet"),
+    "blackjack": ("Blackjack",           "spades_ace",   "bj",    "_bj_bet"),
+    "roulette":  ("Roulette",            "red_ball",     "rl",    "_roulette_bet"),
+    "dice":      ("Dice",                "dice",         "dice",  "_dice_bet"),
+    "highlow":   ("High-Low",            "hearts_king",  "hl",    "_hl_bet"),
+    "rps":       ("Rock Paper Scissors", "raised_fist",  "rps",   "_rps_bet"),
+}
+_BET_KEYS = {code: key for _, _, code, key in GAMBLE_INFO.values()}
+
 def build_gamble_menu(user_id: str) -> list:
-    d = data[user_id]
     content = (
         f"### {_gi('dice')}Gamble\n"
-        f"Balance: **◈ {d['money']:,}**\n\n"
-        f"-# Select a game from the dropdown below."
+        f"Balance: **◈ {data[user_id]['money']:,}**\n"
+        f"Your highest bet: **◈ {gamble_max_bet(user_id):,}**\n\n"
+        f"Choose a game. The odds are shown before you play, and they always lean a little to the house."
     )
-    game_options = [
-        {"label": "Coinflip", "emoji": emoji_partial("coinflip"),  "value": "coinflip",
-         "description": "Double or nothing on a coin toss"},
-        {"label": "Slots", "emoji": emoji_partial("slot_machine"), "value": "slots",
-         "description": "Match animals on the reels — pairs and triples win"},
-        {"label": "Blackjack", "emoji": emoji_partial("spades_ace"), "value": "blackjack",
-         "description": "Beat the dealer to 21"},
-        {"label": "Roulette", "emoji": emoji_partial("red_ball"),  "value": "roulette",
-         "description": "Bet on Red, Black or Green"},
-        {"label": "Rock Paper Scissors", "emoji": emoji_partial("raised_fist"), "value": "rps",
-         "description": "Beat the bot hand-to-hand"},
-        {"label": "Dice", "emoji": emoji_partial("dice"),  "value": "dice",
-         "description": "Roll 2 dice — bet Low, Seven or High"},
-        {"label": "High-Low", "emoji": emoji_partial("hearts_king"), "value": "highlow",
-         "description": "Guess if the next card is higher or lower"},
-    ]
+    btns = [{"type": 2, "style": 1, "label": lbl, "emoji": emoji_partial(ico), "custom_id": f"gamble:menu:{g}:{user_id}"}
+            for g, (lbl, ico, _, _) in GAMBLE_INFO.items()]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         _gtop(content, "dice"),
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [{"type": 3,
-            "custom_id": f"gamble:game_select:{user_id}",
-            "placeholder": "🎮 Choose a game...",
-            "min_values": 1, "max_values": 1, "flows": {},
-            "options": game_options,
-        }]},
+        {"type": 1, "components": btns[:3]},
+        {"type": 1, "components": btns[3:6]},
+        {"type": 1, "components": btns[6:]},
         {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "Responsible Gambling", "emoji": emoji_partial('warning'),
+            {"type": 2, "style": 2, "label": "Responsible gambling", "emoji": emoji_partial('warning'),
              "custom_id": f"gamble:warn:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back",
+            {"type": 2, "style": 2, "label": "Menu",
              "custom_id": f"nav:menu:{user_id}"},
         ]},
     ]}]
+
+def _bet_min(code: str) -> int:
+    return _slots_min_bet() if code == "slots" else 1
+
+def _bet_top(user_id: str) -> int:
+    """The most this player can bet right now: the level's limit, or everything they have."""
+    return min(data[user_id].get("money", 0), gamble_max_bet(user_id))
+
+def _bet_ready(user_id: str, code: str) -> bool:
+    return _bet_min(code) <= data[user_id].get(_BET_KEYS[code], 0) <= _bet_top(user_id)
+
+def _set_bet(user_id: str, code: str, amount: int) -> None:
+    data[user_id][_BET_KEYS[code]] = data[user_id]["_last_bet"] = int(amount)
+    mark_user_dirty(user_id)
+
+def _bet_lines(user_id: str, code: str) -> str:
+    """The bet and the balance, plus what to do when that bet can't be played."""
+    d, bet = data[user_id], data[user_id].get(_BET_KEYS[code], 0)
+    line = f"Bet: **◈ {bet:,}** · " if bet else ""
+    line += f"Balance: **◈ {d['money']:,}**"
+    if _bet_top(user_id) < _bet_min(code):
+        return line + f"\n{emoji('warning')} You need at least **◈ {_bet_min(code):,}** to play. Go hunting to earn some."
+    if not bet:
+        return line + "\n**Choose your bet first.**"
+    if not _bet_ready(user_id, code):
+        why = ("Your balance is too low for that bet." if bet > d["money"] else
+               f"That is over your highest bet, ◈ {gamble_max_bet(user_id):,}." if bet > _bet_top(user_id) else
+               f"The lowest bet here is ◈ {_bet_min(code):,}.")
+        return line + f"\n{emoji('warning')} {why} **Choose another one.**"
+    return line
+
+def _bet_steps(low: int, top: int) -> list:
+    """[(amount, button label)]: a tenth, half and all of `top`, smallest first."""
+    def tidy(n: int) -> int:                   # two digits that count, so the button shows the exact bet
+        unit = 10 ** max(0, len(str(n)) - 2)
+        return n // unit * unit
+    picks = {}
+    for amount, name in ((top, "Max"), (tidy(top // 2), ""), (tidy(top // 10), "")):
+        if amount >= low:
+            picks.setdefault(amount, name or f"◈ {_short_num(amount)}")
+    return sorted(picks.items())
+
+def _bet_row(user_id: str, code: str) -> dict:
+    """One tap sets the bet: a tenth, half or all of the most you can bet; or type an amount."""
+    low, top = _bet_min(code), _bet_top(user_id)
+    if top < low:
+        return {"type": 1, "components": [{"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"),
+                                           "custom_id": f"hunt:again:{user_id}"}]}
+    now  = data[user_id].get(_BET_KEYS[code], 0)
+    btns = [{"type": 2, "style": 1 if amount == now else 2, "label": lbl,
+             "custom_id": f"gamble:{code}:q:{amount}:{user_id}"} for amount, lbl in _bet_steps(low, top)]
+    btns.append({"type": 2, "style": 2, "label": "Other bet", "custom_id": f"gamble:{code}:setbet:{user_id}"})
+    return {"type": 1, "components": btns}
+
+def _gamble_screen(user_id: str, code: str, icon: str, title: str, body: str, play: list, *more: dict) -> list:
+    """Every game looks the same: what happened or how it works, your bet, the play buttons, the bet buttons."""
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        _gtop(f"### {title}\n{body}\n\n{_bet_lines(user_id, code)}", icon),
+        {"type": 1, "components": play},
+        _bet_row(user_id, code),
+        {"type": 1, "components": [*more,
+            {"type": 2, "style": 2, "label": "Other games", "custom_id": f"gamble:back:{user_id}"}]},
+    ]}]
+
+def _again(label: str, picked: bool) -> str:
+    return f"Play again: {label}" if picked else label
 
 GAMBLE_GAMES = ("coinflip", "slots", "blackjack", "roulette", "rps", "dice", "highlow")
 
 def gamble_game_panel(user_id: str, game: str) -> list | None:
     """The opening panel for one gambling game (or None for an unknown name).
-    Shared by the /gamble hub dropdown and the per-game /gamble subcommands, so
-    both start every game in exactly the same state."""
+    Shared by the /gamble hub and `/gamble game:`, so
+    both start every game in exactly the same state. A game you never played starts with your last bet."""
+    if game not in GAMBLE_INFO:
+        return None
+    code, last = GAMBLE_INFO[game][2], data[user_id].get("_last_bet", 0)
+    if not data[user_id].get(_BET_KEYS[code]) and _bet_min(code) <= last <= _bet_top(user_id):
+        _set_bet(user_id, code, last)
     if game == "coinflip":
         return build_coinflip_panel(user_id)
     if game == "slots":
@@ -17574,46 +17638,25 @@ def _dice_info() -> str:
     lines = []
     for label, pred, mlt in DICE_BETS.values():
         n = sum(1 for a in range(1, 7) for b in range(1, 7) if pred(a + b))
-        lines.append(f"-# **{label}** — {n}/36 ({n / 36 * 100:.1f}%) · pays **×{mlt}** · return {n / 36 * mlt * 100:.0f}%")
+        lines.append(f"-# {label}: {n / 36 * 100:.1f}% chance, pays ×{mlt}")
     return "\n".join(lines)
 
 def build_dice_panel(user_id: str, state: str = "bet", result: dict = None) -> list:
-    d           = data[user_id]
-    current_bet = d.get("_dice_bet", 0)
-    no_bet      = current_bet == 0
-    bet_line    = f"Bet: **◈ {current_bet:,}**" if current_bet else "Bet: *not set*"
+    pick, title = None, f"{_gi('dice')}Dice"
     if state == "bet":
-        content = (
-            f"### {_gi('dice')}Dice\n{bet_line}\n\n"
-            f"Two dice are rolled. Bet on the total:\n"
-            f"{_dice_info()}"
-        )
+        body = f"Two dice are rolled. Guess the total:\n{_dice_info()}"
     else:
-        d1, d2 = result["dice"]; total = d1 + d2
-        bet    = result["bet"]; won = result["won"]
-        pick   = DICE_BETS[result["pick"]][0]
-        payout = result["payout"]
-        head   = f"{emoji('check_mark')} You won!" if won else f"{emoji('cross_mark')} You lost!"
-        money_line = (f"**+◈ {payout - bet:,}**" if won else f"**-◈ {bet:,}**")
-        content = (
-            f"### {_gi('dice')}Dice — {head}\n"
-            f"{emoji('dice')} **{d1}** + {emoji('dice')} **{d2}** = **{total}**  ·  you bet **{pick}**\n\n"
-            f"{money_line} · Balance: **◈ {d['money']:,}**\n\n{bet_line}\n\n{_dice_info()}"
-        )
-    row_bets = {"type": 1, "components": [
-        {"type": 2, "style": 1, "label": f"{DICE_BETS[k][0]} (×{DICE_BETS[k][2]})",
-         "custom_id": f"gamble:dice:{k}:{user_id}", "disabled": no_bet}
-        for k in ("low", "seven", "high")
-    ]}
-    row_util = {"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "Change Bet", "custom_id": f"gamble:dice:setbet:{user_id}"},
-        {"type": 2, "style": 2, "label": "◀ Back",     "custom_id": f"gamble:back:{user_id}"},
-    ]}
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "dice"),
-        {"type": 14, "divider": True, "spacing": 1},
-        row_bets, row_util,
-    ]}]
+        d1, d2 = result["dice"]
+        pick   = result["pick"]
+        title += f": {emoji('check_mark')} You won!" if result["won"] else f": {emoji('cross_mark')} You lost"
+        body   = (f"## {d1} + {d2} = {d1 + d2}\nYou guessed **{DICE_BETS[pick][0]}**.\n"
+                  + (f"**+◈ {result['payout'] - result['bet']:,}**" if result["won"] else f"**-◈ {result['bet']:,}**")
+                  + f"\n\n{_dice_info()}")
+    ready = _bet_ready(user_id, "dice")
+    return _gamble_screen(user_id, "dice", "dice", title, body, [
+        {"type": 2, "style": 3 if k == pick or not pick else 2, "label": _again({"low": "Low", "seven": "Seven", "high": "High"}[k], k == pick),
+         "custom_id": f"gamble:dice:{k}:{user_id}", "disabled": not ready}
+        for k in ("low", "seven", "high")])
 
 # ── HIGH-LOW ──
 _HL_RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]  # index 0..12 == value 1..13
@@ -17639,134 +17682,57 @@ def _hl_multipliers(n: int) -> tuple[float, float]:
     return m(13 - n), m(n - 1)
 
 def build_highlow_panel(user_id: str, state: str = "draw", result: dict = None) -> list:
-    d           = data[user_id]
-    current_bet = d.get("_hl_bet", 0)
-    no_bet      = current_bet == 0
-    bet_line    = f"Bet: **◈ {current_bet:,}**" if current_bet else "Bet: *not set*"
-
+    d     = data[user_id]
+    title = f"{_gi('hearts_king', '`🔼`')}High-Low"
+    ready = _bet_ready(user_id, "hl")
+    deal  = {"type": 2, "style": 3, "label": "Deal a card", "emoji": emoji_partial("card_back"),
+             "custom_id": f"gamble:hl:draw:{user_id}", "disabled": not ready}
     if state == "result":
-        n = result["n"]; m = result["m"]
-        outcome = result["outcome"]; bet = result["bet"]; payout = result["payout"]
-        guess_lbl = "Higher" if result["guess"] == "hi" else "Lower"
+        outcome, bet = result["outcome"], result["bet"]
         if outcome == "win":
-            head, money = f"{emoji('check_mark')} You won!", f"**+◈ {payout - bet:,}**"
+            title, money = title + f": {emoji('check_mark')} You won!", f"**+◈ {result['payout'] - bet:,}**"
         elif outcome == "push":
-            head, money = f"{emoji('handshake')} Push — same card", f"Bet refunded"
+            title, money = title + f": {emoji('handshake')} Same card", "You get your bet back."
         else:
-            head, money = f"{emoji('cross_mark')} You lost!", f"**-◈ {bet:,}**"
-        content = (
-            f"### {_gi('hearts_king', '`🔼`')}High-Low — {head}\n"
-            f"You guessed **{guess_lbl}**\n"
-            f"**Card → next card**\n"
-            f"## {_hl_card(n, result.get('s', '♠'))}  ➜  {_hl_card(m, result.get('ms', '♠'))}\n\n"
-            f"{money} · Balance: **◈ {d['money']:,}**\n\n{bet_line}"
-        )
-        row_bets = {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Deal again", "emoji": emoji_partial("card_back"),
-             "custom_id": f"gamble:hl:draw:{user_id}", "disabled": no_bet},
-            {"type": 2, "style": 2, "label": "Change Bet",
-             "custom_id": f"gamble:hl:setbet:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"gamble:back:{user_id}"},
-        ]}
-        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            _gtop(content, "hearts_king"),
-            {"type": 14, "divider": True, "spacing": 1},
-            row_bets,
-        ]}]
-
+            title, money = title + f": {emoji('cross_mark')} You lost", f"**-◈ {bet:,}**"
+        body = (f"## {_hl_card(result['n'], result.get('s', '♠'))}  ➜  {_hl_card(result['m'], result.get('ms', '♠'))}\n"
+                f"You guessed **{'higher' if result['guess'] == 'hi' else 'lower'}**.\n{money}")
+        return _gamble_screen(user_id, "hl", "hearts_king", title, body, [dict(deal, label="Play again")])
     n = d.get("_hl_n")
     if state == "guess" and n:
         m_hi, m_lo = _hl_multipliers(n)
-        note = "-# Same card = push (bet refunded). The likelier side pays less."
-        content = (
-            f"### {_gi('hearts_king', '`🔼`')}High-Low\n{bet_line}\n\n"
-            f"**The card is**\n## {_hl_card(n, d.get('_hl_s', '♠'))}\n"
-            f"Will the next card be higher or lower?\n{note}"
-        )
-        row = {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": f"Higher (×{m_hi})", "emoji": emoji_partial("⬆️"),
-             "custom_id": f"gamble:hl:hi:{user_id}"},
-            {"type": 2, "style": 4, "label": f"Lower (×{m_lo})", "emoji": emoji_partial("⬇️"),
-             "custom_id": f"gamble:hl:lo:{user_id}"},
-        ]}
-        row_util = {"type": 1, "components": [
-            {"type": 2, "style": 1, "label": "Re-deal", "emoji": emoji_partial("refresh"), "custom_id": f"gamble:hl:draw:{user_id}"},
-            {"type": 2, "style": 2, "label": "Change Bet", "custom_id": f"gamble:hl:setbet:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back",     "custom_id": f"gamble:back:{user_id}"},
-        ]}
+        content = (f"### {title}\n## {_hl_card(n, d.get('_hl_s', '♠'))}\n"
+                   f"Will the next card be higher or lower?\n-# The likelier side pays less. Same card: you get your bet back.\n\n"
+                   f"{_bet_lines(user_id, 'hl')}")
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
             _gtop(content, "hearts_king"),
-            {"type": 14, "divider": True, "spacing": 1},
-            row, row_util,
-        ]}]
-
-    # state == "draw" — nothing dealt yet
-    content = (
-        f"### {_gi('hearts_king', '`🔼`')}High-Low\n{bet_line}\n\n"
-        f"A card (A–K) is drawn. Guess whether the **next** card is higher or lower.\n"
-        f"-# Longer odds pay more · same card refunds your bet."
-    )
-    row = {"type": 1, "components": [
-        {"type": 2, "style": 3, "label": "Deal", "emoji": emoji_partial("card_back"), "custom_id": f"gamble:hl:draw:{user_id}",
-         "disabled": no_bet},
-        {"type": 2, "style": 2, "label": "Change Bet", "custom_id": f"gamble:hl:setbet:{user_id}"},
-        {"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"gamble:back:{user_id}"},
-    ]}
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "hearts_king"),
-        {"type": 14, "divider": True, "spacing": 1},
-        row,
-    ]}]
+            {"type": 1, "components": [
+                {"type": 2, "style": 3, "label": f"Higher (×{m_hi})", "emoji": emoji_partial("⬆️"),
+                 "custom_id": f"gamble:hl:hi:{user_id}", "disabled": not ready},
+                {"type": 2, "style": 4, "label": f"Lower (×{m_lo})", "emoji": emoji_partial("⬇️"),
+                 "custom_id": f"gamble:hl:lo:{user_id}", "disabled": not ready}]},
+            {"type": 1, "components": [
+                {"type": 2, "style": 2, "label": "New card", "custom_id": f"gamble:hl:draw:{user_id}", "disabled": not ready},
+                {"type": 2, "style": 2, "label": "Other bet", "custom_id": f"gamble:hl:setbet:{user_id}"},
+                {"type": 2, "style": 2, "label": "Other games", "custom_id": f"gamble:back:{user_id}"}]}]}]
+    return _gamble_screen(user_id, "hl", "hearts_king", title,
+        "You see one card. Guess if the next one is higher or lower.\n"
+        "-# The less likely your guess, the more it pays. Same card: you get your bet back.", [deal])
 
 def build_coinflip_panel(user_id: str, state: str = "pick", result: dict = None) -> list:
-    d           = data[user_id]
-    current_bet = d.get("_cf_bet", 0)
-    last_pick   = d.get("_cf_last_pick")
-    no_bet      = current_bet == 0
-    bet_line    = f"Bet: **◈ {current_bet:,}**" if current_bet else "Bet: *not set*"
-    last_line   = (f"-# Last guess: **{'Heads' if last_pick == 'heads' else 'Tails'}**"
-                   if last_pick else "-# Last guess: **None**")
-
+    pick, title = None, f"{_gi('coinflip')}Coinflip"
+    odds = f"-# {COINFLIP_WIN_CHANCE * 100:g}% chance to win, pays ×{COINFLIP_PAYOUT:g}"
     if state == "pick":
-        content = (
-            f"### {_gi('coinflip')}Coinflip\n{last_line}\n{bet_line}\n\n"
-            f"Pick heads or tails — a win pays **{COINFLIP_PAYOUT:g}×** your bet.\n"
-            f"-# Win chance **{COINFLIP_WIN_CHANCE * 100:g}%**\n"
-            f"-# Set a bet first, then pick your side."
-        )
+        body = f"Heads or tails? Guess right and you win.\n{odds}"
     else:
-        won = result["won"]; bet = result["bet"]
-        flip = result["flip"]; pick = result["pick"]
-        flip_lbl = "Heads" if flip == "heads" else "Tails"
-        pick_lbl = "Heads" if pick == "heads" else "Tails"
-        if won:
-            content = (
-                f"### {_gi('coinflip')}Coinflip — {emoji('check_mark')} You won!\n"
-                f"**{flip_lbl}!** You picked **{pick_lbl}** — correct!\n\n"
-                f"**+◈ {result.get('payout', bet * 2) - bet:,}** · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-        else:
-            content = (
-                f"### {_gi('coinflip')}Coinflip — {emoji('cross_mark')} You lost!\n"
-                f"**{flip_lbl}!** You picked **{pick_lbl}** — wrong!\n\n"
-                f"**-◈ {bet:,}** · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "coinflip"),
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [
-            {"type": 2, "style": 1, "label": "Heads",
-             "custom_id": f"gamble:cf:heads:{user_id}", "disabled": no_bet},
-            {"type": 2, "style": 1, "label": "Tails",
-             "custom_id": f"gamble:cf:tails:{user_id}", "disabled": no_bet},
-            {"type": 2, "style": 2, "label": "Change Bet",
-             "custom_id": f"gamble:cf:setbet:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back",
-             "custom_id": f"gamble:back:{user_id}"},
-        ]},
-    ]}]
+        won, bet, pick = result["won"], result["bet"], result["pick"]
+        title += f": {emoji('check_mark')} You won!" if won else f": {emoji('cross_mark')} You lost"
+        body   = (f"It's **{result['flip'].title()}**. You picked **{pick.title()}**.\n"
+                  + (f"**+◈ {result.get('payout', bet * 2) - bet:,}**" if won else f"**-◈ {bet:,}**") + f"\n{odds}")
+    ready = _bet_ready(user_id, "cf")
+    return _gamble_screen(user_id, "cf", "coinflip", title, body, [
+        {"type": 2, "style": 3 if k == pick or not pick else 2, "label": _again(k.title(), k == pick),
+         "custom_id": f"gamble:cf:{k}:{user_id}", "disabled": not ready} for k in ("heads", "tails")])
 
 def _slots_biome(user_id: str) -> str:
     """Which slots table the player has selected. Kept separate from the real
@@ -17832,16 +17798,16 @@ def _pct(p: float) -> str:
 def build_slots_chances_panel(user_id: str) -> list:
     o = _slots_odds()
     lines = [
-        f"{emoji('plus')} **Pair** (2 alike) — {_pct(o['pair_p'])} chance · pays **×{SLOT_PAIR_MULT}**",
-        f"{emoji('sparkles')} **Triple** (3 alike) — {_pct(o['triple_p'])} chance combined:",
+        f"{emoji('plus')} **Pair** (2 alike): {_pct(o['pair_p'])} chance, pays **×{SLOT_PAIR_MULT}**",
+        f"{emoji('sparkles')} **Triple** (3 alike): {_pct(o['triple_p'])} chance in total",
     ]
     for name, p, m in o["triples"]:
-        lines.append(f"-# {animal_emoji(name)}{animal_emoji(name)}{animal_emoji(name)} {name} — {_pct(p)} · ×{m}")
+        lines.append(f"-# {animal_emoji(name)}{animal_emoji(name)}{animal_emoji(name)} {name}: {_pct(p)}, ×{m}")
     content = (
-        f"### {_gi('slot_machine')}Slots — Matching Odds\n"
+        f"### {_gi('slot_machine')}Slots: the odds\n"
         + "\n".join(lines)
-        + f"\n\n-# Three reels of animals. Rarer animals appear less often and pay more. "
-          f"Long-run return ≈ {o['rtp'] * 100:.0f}% of your bets."
+        + f"\n\n-# Rarer animals show up less often and pay more. "
+          f"Over many spins you get back about {o['rtp'] * 100:.0f}% of what you bet."
     )
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         _gtop(content, "slot_machine"),
@@ -17853,225 +17819,84 @@ def build_slots_chances_panel(user_id: str) -> list:
     ]}]
 
 def build_slots_panel(user_id: str, state: str = "bet", result: dict = None) -> list:
-    d           = data[user_id]
-    current_bet = d.get("_slots_bet", 0)
-    no_bet      = current_bet == 0
-    bet_line = f"Bet: **◈ {current_bet:,}**" if current_bet else "Bet: *not set — use Change Bet*"
-    o = _slots_odds()
-    info = (f"-# Pair {_pct(o['pair_p'])} → ×{SLOT_PAIR_MULT} · "
-            f"Triple {_pct(o['triple_p'])} → up to ×{max(m for _, _, m in SLOT_REELS)}")
+    o     = _slots_odds()
+    title = f"{_gi('slot_machine')}Slots"
+    odds  = (f"-# Pair: {_pct(o['pair_p'])} chance, pays ×{SLOT_PAIR_MULT}\n"
+             f"-# Triple: {_pct(o['triple_p'])} chance, pays up to ×{max(m for _, _, m in SLOT_REELS)}")
     if state == "bet":
-        content = (
-            f"### {_gi('slot_machine')}Slots Machine\n"
-            f"Match animals on the reels — a pair or a triple wins.\n"
-            f"{info}\n\n"
-            f"Min bet: **◈ {_slots_min_bet():,}**  No max\n\n{bet_line}"
-        )
+        body = f"Three reels of animals. Two or three alike win.\n{odds}\n-# Lowest bet: ◈ {_slots_min_bet():,}"
     else:
-        reels = result["reels"]; bet = result["bet"]
-        payout = result["payout"]; kind = result["kind"]
-        reel_str = "  ".join(animal_emoji(r) for r in reels)
-        if kind == "triple":
-            outcome = f"{emoji('sparkles')} **Triple! +◈ {payout - bet:,}**"
-        elif kind == "pair":
-            outcome = f"{emoji('check_mark')} **Pair! +◈ {payout - bet:,}**"
-        else:
-            outcome = f"{emoji('cross_mark')} **No match. -◈ {bet:,}**"
-        content = (
-            f"### {_gi('slot_machine')}Slots Machine\n## {reel_str}\n\n"
-            f"{outcome}\nBalance: **◈ {d['money']:,}**\n\n"
-            f"{info}\n{bet_line}"
-        )
+        bet, payout, kind = result["bet"], result["payout"], result["kind"]
+        gain = payout - bet
+        title += f": {emoji('check_mark')} You won!" if kind != "none" else f": {emoji('cross_mark')} No match"
+        body = ("## " + "  ".join(animal_emoji(r) for r in result["reels"]) + "\n"
+                + {"triple": f"{emoji('sparkles')} Triple! ", "pair": "A pair! "}.get(kind, "")
+                + (f"**+◈ {gain:,}**" if gain >= 0 else f"**-◈ {-gain:,}**") + f"\n{odds}")
+    return _gamble_screen(user_id, "slots", "slot_machine", title, body, [
+        {"type": 2, "style": 3, "label": "Spin" if state == "bet" else "Play again", "emoji": emoji_partial("slot_machine"),
+         "custom_id": f"gamble:slots:spin:{user_id}", "disabled": not _bet_ready(user_id, "slots")}],
+        {"type": 2, "style": 2, "label": "All odds", "custom_id": f"gamble:slots:chances:{user_id}"})
+
+def build_roulette_panel(user_id: str, state: str = "bet", result: dict = None) -> list:
+    pick, title = None, f"{_gi('red_ball')}Roulette"
+    ico  = {"red": "red_ball", "black": "circle_black", "green": "green_ball"}
+    odds = "\n".join(f"-# {k.title()}: {ROULETTE_BET_TYPES[k][1]}% chance, pays ×{ROULETTE_BET_TYPES[k][2]}" for k in ROULETTE_COLORS)
+    if state == "bet":
+        body = f"Guess the color the ball lands on.\n{odds}"
+    else:
+        color, pick, bet = result["color"], result["pick"], result["bet"]
+        title += f": {emoji('check_mark')} You won!" if result["won"] else f": {emoji('cross_mark')} You lost"
+        body   = (f"It's {emoji(ico[color])} **{color.title()}**. You picked **{pick.title()}**.\n"
+                  + (f"**+◈ {result['payout'] - bet:,}**" if result["won"] else f"**-◈ {bet:,}**") + f"\n{odds}")
+    ready = _bet_ready(user_id, "rl")
+    return _gamble_screen(user_id, "rl", "red_ball", title, body, [
+        {"type": 2, "style": 3 if k == pick else 1 if not pick else 2, "label": _again(k.title(), k == pick), "emoji": emoji_partial(ico[k]),
+         "custom_id": f"gamble:rl:{k}:{user_id}", "disabled": not ready} for k in ROULETTE_COLORS])
+
+def build_blackjack_panel(user_id: str) -> list:
+    st    = _bj_state.get(user_id)
+    icon  = "badge_blackjack_dealer_gold"
+    title = f"{_gi(icon, '`🃏`')}Blackjack"
+    deal  = {"type": 2, "style": 3, "label": "Deal the cards", "emoji": emoji_partial("card_back"),
+             "custom_id": f"gamble:bj:deal:{user_id}", "disabled": not _bet_ready(user_id, "bj")}
+    if not st:
+        return _gamble_screen(user_id, "bj", icon, title,
+            "Get closer to 21 than the dealer. Go over 21 and you lose your bet.\n"
+            "-# A win pays ×2, 21 with your first two cards pays ×2.5.\n-# The dealer stops at 17.", [deal])
+    mine = f"**Your hand: {_bj_hand_value(st['player'])}**\n## {_bj_hand_str(st['player'])}\n"
+    if st.get("done"):
+        net  = st.get("net", 0)
+        body = (mine + f"**Dealer: {_bj_hand_value(st['dealer'])}**\n## {_bj_hand_str(st['dealer'])}\n"
+                + (f"**+◈ {net:,}**" if net > 0 else f"**-◈ {-net:,}**" if net < 0 else "You get your bet back."))
+        return _gamble_screen(user_id, "bj", icon, f"{title}: {st.get('outcome', '')}", body, [dict(deal, label="Play again")])
+    hid = st.get("hid", "")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "slot_machine"),
-        {"type": 14, "divider": True, "spacing": 1},
+        _gtop(f"### {title}\n{mine}**Dealer**\n## {_bj_hand_str(st['dealer'], hide_second=True)}\n"
+              f"Bet: **◈ {st['bet']:,}** · Balance: **◈ {data[user_id]['money']:,}**\n"
+              f"-# Hit: take a card. Stand: stop and let the dealer play.", icon),
         {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Roll!", "emoji": emoji_partial("slot_machine"),
-             "custom_id": f"gamble:slots:spin:{user_id}", "disabled": no_bet},
-            {"type": 2, "style": 2, "label": "Change Bet",
-             "custom_id": f"gamble:slots:setbet:{user_id}"},
-            {"type": 2, "style": 1, "label": "Odds",
-             "custom_id": f"gamble:slots:chances:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back",
-             "custom_id": f"gamble:back:{user_id}"},
+            {"type": 2, "style": 3, "label": "Hit",   "custom_id": f"gamble:bj:hit:{hid}:{user_id}"},
+            {"type": 2, "style": 1, "label": "Stand", "custom_id": f"gamble:bj:stand:{hid}:{user_id}"},
         ]},
     ]}]
 
-def build_roulette_panel(user_id: str, state: str = "bet", result: dict = None) -> list:
-    d           = data[user_id]
-    current_bet = d.get("_roulette_bet", 0)
-    last_pick   = d.get("_roulette_pick")
-    no_bet      = current_bet == 0
-    bet_line    = f"Bet: **◈ {current_bet:,}**" if current_bet else "Bet: *not set*"
-    last_line   = (f"-# Last bet: **{ROULETTE_BET_TYPES[last_pick][0]}**"
-                   if last_pick else "-# Last bet: **None**")
-    _rl_style = {"red": 4, "black": 2, "green": 3}
-    row_colors = {"type": 1, "components": [
-        {"type": 2, "style": _rl_style[k],
-         "label": f"{ROULETTE_BET_TYPES[k][0]} (×{ROULETTE_BET_TYPES[k][2]})",
-         "custom_id": f"gamble:rl:{k}:{user_id}", "disabled": no_bet}
-        for k in ROULETTE_COLORS
-    ]}
-    row_util = {"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "Change Bet", "custom_id": f"gamble:rl:setbet:{user_id}"},
-        {"type": 2, "style": 2, "label": "◀ Back",     "custom_id": f"gamble:back:{user_id}"},
-    ]}
-    _odds = "  ·  ".join(
-        f"{ROULETTE_BET_TYPES[k][0]} {ROULETTE_BET_TYPES[k][1]}% → ×{ROULETTE_BET_TYPES[k][2]}"
-        for k in ROULETTE_COLORS
-    )
-    if state == "bet":
-        content = (
-            f"### {_gi('red_ball')}Roulette\n{last_line}\n{bet_line}\n\n"
-            f"Pick where the ball lands:\n"
-            f"-# {_odds}"
-        )
-    else:
-        color = result["color"]; pick = result["pick"]
-        bet = result["bet"]; won = result["won"]; payout = result["payout"]
-        color_ico = {"red": emoji('red_ball'), "black": emoji('circle_black'), "green": emoji('green_ball')}.get(color, emoji('circle_white'))
-        pick_lbl  = ROULETTE_BET_TYPES.get(pick, (pick,))[0]
-        if won:
-            content = (
-                f"### {_gi('red_ball')}Roulette — {emoji('check_mark')} You won!\n"
-                f"Result: **{color_ico} {color.title()}** — You bet **{pick_lbl}**\n\n"
-                f"**+◈ {payout - bet:,}** · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-        else:
-            content = (
-                f"### {_gi('red_ball')}Roulette — {emoji('cross_mark')} You lost!\n"
-                f"Result: **{color_ico} {color.title()}** — You bet **{pick_lbl}**\n\n"
-                f"**-◈ {bet:,}** · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "red_ball"),
-        {"type": 14, "divider": True, "spacing": 1},
-        row_colors, row_util,
-    ]}]
-
-def build_blackjack_panel(user_id: str) -> list:
-    st = _bj_state.get(user_id)
-    d  = data[user_id]
-    _std = d.get("_bj_bet", 0)
-    bj_bet_line = f"Bet: **\u25c8 {_std:,}**" if _std else "Bet: *not set \u2014 use Change Bet*"
-    if not st:
-        content = (
-            f"### {_gi('badge_blackjack_dealer_gold', '`🃏`')}Blackjack\nBalance: **◈ {d['money']:,}**\n\n"
-            f"Get closer to 21 than the dealer without busting.\n"
-            f"**Bust = lose your entire bet.**\n\n"
-            f"{bj_bet_line}\n"
-            f"-# Dealer stands on 17 · Blackjack pays ×2.5"
-        )
-        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            _gtop(content, "badge_blackjack_dealer_gold"),
-            {"type": 14, "divider": True, "spacing": 1},
-            {"type": 1, "components": [
-                {"type": 2, "style": 3, "label": "Deal" if _std else "Place Bet & Deal", "emoji": emoji_partial("card_back"),
-                 "custom_id": f"gamble:bj:deal:{user_id}"},
-                {"type": 2, "style": 2, "label": "Change Bet",
-                 "custom_id": f"gamble:bj:setbet:{user_id}"},
-                {"type": 2, "style": 2, "label": "◀ Back",
-                 "custom_id": f"gamble:back:{user_id}"},
-            ]},
-        ]}]
-    player_val = _bj_hand_value(st["player"])
-    dealer_val = _bj_hand_value(st["dealer"])
-    bet        = st["bet"]
-    done       = st.get("done", False)
-    if not done:
-        content = (
-            f"### {_gi('badge_blackjack_dealer_gold', '`🃏`')}Blackjack · Bet: **◈ {bet:,}**\n\n"
-            f"**Your hand** — **{player_val}**\n## {_bj_hand_str(st['player'])}\n"
-            f"**Dealer**\n## {_bj_hand_str(st['dealer'], hide_second=True)}\n"
-            f"-# Balance: **◈ {d['money']:,}**"
-        )
-        _hid = st.get("hid", "")
-        action_row = {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Hit",   "custom_id": f"gamble:bj:hit:{_hid}:{user_id}"},
-            {"type": 2, "style": 1, "label": "Stand", "custom_id": f"gamble:bj:stand:{_hid}:{user_id}"},
-        ]}
-    else:
-        outcome = st.get("outcome", "")
-        net     = st.get("net", 0)
-        sign    = "+" if net >= 0 else ""
-        content = (
-            f"### {_gi('badge_blackjack_dealer_gold', '`🃏`')}Blackjack · {outcome}\n\n"
-            f"**Your hand** — **{player_val}**\n## {_bj_hand_str(st['player'])}\n"
-            f"**Dealer** — **{dealer_val}**\n## {_bj_hand_str(st['dealer'])}\n\n"
-            f"**{sign}◈ {net:,}** · Balance: **◈ {d['money']:,}**"
-        )
-        action_row = {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": f"Play Again (\u25c8 {_std:,})" if _std else "Play Again", "emoji": emoji_partial("card_back"),
-             "custom_id": f"gamble:bj:deal:{user_id}"},
-            {"type": 2, "style": 2, "label": "Change Bet",
-             "custom_id": f"gamble:bj:setbet:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back",
-             "custom_id": f"gamble:back:{user_id}"},
-        ]}
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "badge_blackjack_dealer_gold"),
-        {"type": 14, "divider": True, "spacing": 1},
-        action_row,
-    ]}]
-
 def build_rps_panel(user_id: str, state: str = "pick", result: dict = None) -> list:
-    d           = data[user_id]
-    current_bet = d.get("_rps_bet", 0)
-    last_pick   = d.get("_rps_last_pick")
-    no_bet      = current_bet == 0
-    bet_line    = f"Bet: **◈ {current_bet:,}**" if current_bet else "Bet: *not set*"
-    last_line   = (f"-# Last pick: **{RPS_CHOICES.get(last_pick,'?')} {last_pick.title()}**"
-                   if last_pick else "-# Last pick: **None**")
-    row_picks = {"type": 1, "components": [
-        {"type": 2, "style": 1, "label": "Rock", "emoji": emoji_partial("raised_fist"),
-         "custom_id": f"gamble:rps:rock:{user_id}",     "disabled": no_bet},
-        {"type": 2, "style": 1, "label": "Paper", "emoji": emoji_partial("raised_hand_with_fingers_splayed"),
-         "custom_id": f"gamble:rps:paper:{user_id}",    "disabled": no_bet},
-        {"type": 2, "style": 1, "label": "Scissors", "emoji": emoji_partial("victory_hand"),
-         "custom_id": f"gamble:rps:scissors:{user_id}", "disabled": no_bet},
-    ]}
-    row_util = {"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "Change Bet", "custom_id": f"gamble:rps:setbet:{user_id}"},
-        {"type": 2, "style": 2, "label": "◀ Back",     "custom_id": f"gamble:back:{user_id}"},
-    ]}
+    pick, title = None, f"{_gi('raised_fist', '`✊`')}Rock Paper Scissors"
+    odds = f"-# Win {RPS_ODDS[0]}% (pays ×{RPS_PAYOUT:g}), tie {RPS_ODDS[1]}% (bet back), loss {RPS_ODDS[2]}%"
     if state == "pick":
-        content = (
-            f"### {_gi('raised_fist', '`✊`')}Rock Paper Scissors\n{last_line}\n{bet_line}\n\n"
-            f"Beat the bot to win **{RPS_PAYOUT:g}×** your bet!\n"
-            f"-# Win **{RPS_ODDS[0]}%** · Tie **{RPS_ODDS[1]}%** (bet refunded) · Loss **{RPS_ODDS[2]}%**"
-        )
+        body = f"Beat the bot to win.\n{odds}"
     else:
-        pick = result["pick"]; bot_pick = result["bot_pick"]
-        bet  = result["bet"];  outcome  = result["outcome"]
-        p_ico = RPS_CHOICES.get(pick, "?"); b_ico = RPS_CHOICES.get(bot_pick, "?")
-        if outcome == "win":
-            content = (
-                f"### {_gi('raised_fist', '`✊`')}RPS — {emoji('check_mark')} You won!\n"
-                f"You: **{p_ico} {pick.title()}** vs Bot: **{b_ico} {bot_pick.title()}**\n\n"
-                f"**+◈ {result.get('payout', bet * 2) - bet:,}** · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-        elif outcome == "tie":
-            content = (
-                f"### {_gi('raised_fist', '`✊`')}RPS — {emoji('handshake')} Tie!\n"
-                f"You: **{p_ico} {pick.title()}** vs Bot: **{b_ico} {bot_pick.title()}**\n\n"
-                f"Bet refunded · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-        else:
-            content = (
-                f"### {_gi('raised_fist', '`✊`')}RPS — {emoji('cross_mark')} You lost!\n"
-                f"You: **{p_ico} {pick.title()}** vs Bot: **{b_ico} {bot_pick.title()}**\n\n"
-                f"**-◈ {bet:,}** · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "raised_fist"),
-        {"type": 14, "divider": True, "spacing": 1},
-        row_picks, row_util,
-    ]}]
+        pick, bot_pick, bet, outcome = result["pick"], result["bot_pick"], result["bet"], result["outcome"]
+        title += {"win": f": {emoji('check_mark')} You won!", "tie": f": {emoji('handshake')} Tie"}.get(
+            outcome, f": {emoji('cross_mark')} You lost")
+        body = (f"You: {RPS_CHOICES[pick]} **{pick.title()}** · Bot: {RPS_CHOICES[bot_pick]} **{bot_pick.title()}**\n"
+                + {"win": f"**+◈ {result.get('payout', bet * 2) - bet:,}**", "tie": "You get your bet back."}.get(outcome, f"**-◈ {bet:,}**")
+                + f"\n{odds}")
+    ready = _bet_ready(user_id, "rps")
+    return _gamble_screen(user_id, "rps", "raised_fist", title, body, [
+        {"type": 2, "style": 3 if k == pick or not pick else 2, "label": _again(k.title(), k == pick), "emoji": emoji_partial(e),
+         "custom_id": f"gamble:rps:{k}:{user_id}", "disabled": not ready}
+        for k, e in (("rock", "raised_fist"), ("paper", "raised_hand_with_fingers_splayed"), ("scissors", "victory_hand"))])
 
 # ─────────────────────────────────────────────
 # HELP PANEL
@@ -18201,6 +18026,7 @@ def build_mail_components(user_id: str, tab: str = "", mark_read: bool = True, p
         rows = []
         for g in gifts[page * _GIFTS_PER_PAGE:(page + 1) * _GIFTS_PER_PAGE]:
             msg = " ".join(str(g.get("message") or "").split())
+            msg = "" if msg == "No message." else msg          # what older gifts without a message say
             rows.append(f"{'' if g.get('read', False) else new}**{g.get('sender_name', 'Someone')}** sent you **{g.get('amt_str', 'a gift')}** "
                         f"<t:{int(g.get('ts', 0))}:R>" + (f"\n-# {_clip(msg, 200)}" if msg else ""))
             if mark_read and not g.get("read", False):
@@ -18265,46 +18091,84 @@ def build_ban_components(user_id: str) -> list:
 # GIFT PANELS
 # ─────────────────────────────────────────────
 
-def build_gift_confirm_components(sender_id: str, recipient: discord.User,
+GIFT_MESSAGE_MAX = 300
+
+def _gift_amt(fmt: str, amount: int) -> str:
+    return f"◈ {amount:,}" if fmt == "money" else f"{emoji('gem')} {amount:,} gem{'' if amount == 1 else 's'}"
+
+def _gift_quote(message: str) -> str:
+    message = (message or "").strip()
+    return "\n\n> " + message.replace("\n", "\n> ") if message and message != "No message." else ""
+
+def _gift_top(sender_id: str, recipient_id: str, fmt: str) -> int:
+    """The most this player can still give this hunter today (0 = nothing: too new, a limit, or no money)."""
+    if _gift_block(sender_id, recipient_id, fmt, 0):
+        return 0
+    s, r = data[sender_id], data[recipient_id]
+    if fmt == "money":
+        sent, scap, rcap = _gift_day(s, "money_gift_day", {"sent": 0}), _gift_money_cap(sender_id), _gift_money_cap(recipient_id)
+    else:
+        sent, scap, rcap = _gift_day(s, "gem_gift_day", {"sent": 0}), GIFT_GEMS_DAILY_CAP, GIFT_GEMS_DAILY_CAP
+    got = _gift_day(r, "gift_recv_day", {"money": 0, "gems": 0}).get(fmt, 0)
+    return max(0, min(int(s[fmt]), scap - sent.get("sent", 0), rcap - got))
+
+def build_gift_new_components(sender_id: str, recipient_id: str, note: str = "") -> list:
+    """/gift with only a name: money or gems. The button opens the form for the amount."""
+    d    = data[sender_id]
+    tops = {f: _gift_top(sender_id, recipient_id, f) for f in ("money", "gems")}
+    text = (f"### {emoji('gift')} A gift for {get_username(recipient_id)}\n" + (f"{note}\n\n" if note else "")
+            + f"You have **◈ {d['money']:,}** and **{_gift_amt('gems', int(d['gems']))}**.\n")
+    why = _gift_block(sender_id, recipient_id, "money", 1)
+    if why and not any(tops.values()):
+        text += f"{emoji('warning')} {why}" if why not in note else ""
+    else:
+        text += f"You can give this hunter up to **◈ {tops['money']:,}** and **{_gift_amt('gems', tops['gems'])}** today."
+    return [{"type": 17, "accent_color": _accent(sender_id), "spoiler": False, "components": [
+        {"type": 10, "content": text},
+        {"type": 1, "components": [
+            {"type": 2, "style": 3 if f == "money" else 1, "label": f"Give {f}", "disabled": not tops[f],
+             "emoji": emoji_partial("money_bag" if f == "money" else "gem"), "custom_id": f"gift:new:{f}:{recipient_id}:{sender_id}"}
+            for f in ("money", "gems")] + [
+            {"type": 2, "style": 2, "label": "Menu", "custom_id": f"nav:menu:{sender_id}"}]},
+    ]}]
+
+def build_gift_confirm_components(sender_id: str, recipient_id: str,
                                    format: str, parsed: int, message: str) -> list:
     gift_id = secrets.token_hex(4)
-    amt_str = f"◈ {parsed:,}" if format == "money" else f"{emoji('gem')} {parsed:,}"
     gift_cache[gift_id] = {
-        "sender_id": sender_id, "recipient_id": recipient.id,
+        "sender_id": sender_id, "recipient_id": recipient_id,
         "format": format, "parsed": parsed, "message": message, "ts": time.time(),
     }
     for _gid in [g for g, v in gift_cache.items() if time.time() - v.get("ts", 0) > GIFT_CONFIRM_TTL_S]:
         gift_cache.pop(_gid, None)       # prune stale confirmations
     content = (
-        f"### {emoji('gift')} Confirm Gift\n"
-        f"Send **{amt_str}** to {recipient.mention}?\n\n"
-        f"> {message}\n\n"
-        f"-# This action cannot be undone."
+        f"### {emoji('gift')} Send this gift?\n"
+        f"**{_gift_amt(format, parsed)}** to <@{recipient_id}>{_gift_quote(message)}\n\n"
+        f"-# You can't take a gift back."
     )
     return [{"type": 17, "accent_color": _accent(sender_id), "spoiler": False, "components": [
         {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Confirm", "emoji": emoji_partial('check_mark'),
+            {"type": 2, "style": 3, "label": "Send gift", "emoji": emoji_partial('check_mark'),
              "custom_id": f"gift:confirm:{gift_id}"},
-            {"type": 2, "style": 4, "label": "Cancel", "emoji": emoji_partial('cross_mark'),
+            {"type": 2, "style": 2, "label": "Change",
+             "custom_id": f"gift:new:{format}:{recipient_id}:{sender_id}"},
+            {"type": 2, "style": 4, "label": "Cancel",
              "custom_id": f"gift:cancel:{gift_id}"},
         ]},
     ]}]
 
-def build_gift_sent_components(sender_id: str, recipient: discord.User,
+def build_gift_sent_components(sender_id: str, recipient_id: str,
                                 amt_str: str, bal_str: str, sent_message: str) -> list:
     content = (
-        f"### {emoji('gift')} Gift Sent!\n"
-        f"**{recipient.mention}** received **{amt_str}**!\n"
-        f"Your balance: **{bal_str}**\n\n"
-        f"> {sent_message}"
+        f"### {emoji('gift')} Gift sent!\n"
+        f"<@{recipient_id}> got **{amt_str}**.{_gift_quote(sent_message)}\n\n"
+        f"You have **{bal_str}** left."
     )
     return [{"type": 17, "accent_color": _accent(sender_id), "spoiler": False, "components": [
         {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "◀ Menu",
+            {"type": 2, "style": 2, "label": "Menu",
              "custom_id": f"nav:menu:{sender_id}"},
         ]},
     ]}]
@@ -18393,7 +18257,7 @@ def _build_tribe_teamwork_page(user_id: str, tribe_name: str, td: dict, page: st
                       + (f" · {nxt[0] - my_cp:,} to {nxt[1]}" if nxt else " · top tier reached")]
         lines += tier_lines
         lines += ["", f"**Tribe milestones this week:** {len(ms)} "
-                      f"({'every chest +' + str(steps) + ' rung' + ('s' if steps != 1 else '') if steps else '2 lift every chest a rung, 4 lift it two'})"]
+                      f"({'every chest is ' + str(steps) + ' crate' + ('s' if steps != 1 else '') + ' better' if steps else '2 make every chest one crate better, 4 make it two better'})"]
         possible = ["a weekly contract", "the tribe boss", "an expedition", "an outpost",
                     f"{TRIBE_CHEST_PARTY_HUNTS} party hunts"]
         lines += [f"-# {m}" for m in ms] or [f"-# Not yet — try: {', '.join(possible)}."]
@@ -18404,16 +18268,66 @@ def _build_tribe_teamwork_page(user_id: str, tribe_name: str, td: dict, page: st
         if last:
             mine = next((r for r in last["rows"] if r["uid"] == user_id), None)
             got = f"**{mine['tier']}** → {mine['crate']}" if mine and mine["crate"] else "no chest"
-            lines += ["", f"**Last week ({last['tag']}):** {got} · {len(last['milestones'])} milestone(s)"]
+            lines += ["", f"**Last week ({last['tag']}):** {got} · {len(last['milestones'])} milestone{'' if len(last['milestones']) == 1 else 's'}"]
         if td.get("payouts"):
-            lines.append(f"-# {emoji('refresh')} {len(td['payouts'])} reward(s) are being delivered to crate inventories.")
+            lines.append(f"-# {emoji('refresh')} Rewards still on their way to members: {len(td['payouts'])}.")
     return [{"type": 17, "accent_color": acc, "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)[:3900]}, {"type": 14, "divider": True, "spacing": 1},
         nav_row, util_row]}]
 
 
+def _tribe_can_manage(mine: str | None, theirs: str | None) -> bool:
+    """May someone with role `mine` kick / ban a `theirs`? The leader anyone else, an officer members and recruits."""
+    return theirs in {"leader": ("officer", "member", "recruit"), "officer": ("member", "recruit")}.get(mine, ())
+
+
+def _tribe_pager(cid: str, page: int, pages: int) -> dict:
+    """◀ 2/3 ▶ — `cid` holds a %d for the page number."""
+    return {"type": 1, "components": [
+        {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": cid % max(0, page - 1), "disabled": page == 0},
+        {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": "tribe:noop", "disabled": True},
+        {"type": 2, "style": 2, "label": "Next ▶", "custom_id": cid % (page + 1), "disabled": page >= pages - 1}]}
+
+
+def _tribe_pick_rows(who: list, select_id: str, page_id: str, page: int, placeholder: str) -> list:
+    """A select of members by name (25 at a time, with page buttons past that)."""
+    if not who:
+        return []
+    pages = -(-len(who) // 25)
+    page  = max(0, min(page, pages - 1))
+    rows  = [{"type": 1, "components": [{"type": 3, "custom_id": select_id, "placeholder": placeholder,
+        "min_values": 1, "max_values": 1, "flows": {},
+        "options": [{"label": _clip(f"@{get_username(u)}", 90), "value": u,
+                     "description": f"{r.title()} · Level {data.get(u, {}).get('level', 1):,}"}
+                    for u, r in who[page * 25:(page + 1) * 25]]}]}]
+    return rows + ([_tribe_pager(page_id, page, pages)] if pages > 1 else [])
+
+
 def build_tribe_components(user_id: str, tribe_name: str,
-                            page: str = "main", sort_mode: str = "rank") -> list:
+                            page: str = "main", sort_mode: str = "rank", note: str = "") -> list:
+    """One page of your tribe. Every page but the overview starts with its title and the jump menu, so moving on never
+    needs a scroll. `note` is the answer to the last click, shown on top."""
+    panel = _build_tribe_page(user_id, tribe_name, page, sort_mode)
+    rows  = panel[0]["components"]
+    first = rows[0]
+    if page != "main" and first["type"] == 10:
+        first["content"] = first["content"].replace(f"{tribe_name} — ", "", 1)
+        lines = first["content"].split("\n")
+        cut   = 2 if len(lines) > 1 and lines[1].startswith("-# ") else 1
+        rest  = "\n".join(lines[cut:]).strip("\n")
+        jump  = [r for r in rows if r["type"] == 1 and r["components"][0].get("custom_id", "").startswith("tribe:navsel:")]
+        if jump:
+            body = [r for r in rows[1:] if r not in jump]
+            if not rest and body and body[0]["type"] == 14:
+                body = body[1:]
+            rows[:] = [{"type": 10, "content": "\n".join(lines[:cut])}, *jump,
+                       *([{"type": 10, "content": rest}] if rest else []), *body]
+    if note:
+        rows.insert(0, {"type": 10, "content": note})
+    return panel
+
+
+def _build_tribe_page(user_id: str, tribe_name: str, page: str = "main", sort_mode: str = "rank") -> list:
     page, _, _sub = page.partition("-")                  # "roles-2" = page 3 of the Roles list
     sub_page   = int(_sub) if _sub.isdigit() else 0
     td         = tribe_data[tribe_name]
@@ -18424,22 +18338,13 @@ def build_tribe_components(user_id: str, tribe_name: str,
     lvl        = td.get("level", 1)
     to_next    = tribe_xp_to_next(lvl)
 
-    def _member_list(limit: int = 15) -> str:
-        all_m = list(roster)
-        if sort_mode == "level":
-            all_m.sort(key=lambda x: data.get(x[0], {}).get("level", 0), reverse=True)
-        return "\n".join(
-            f"{_TRIBE_ROLE_ICON.get(r, '`🧑`')} `{get_username(uid)}`{featured_badge_suffix(uid)} — Lv. **{data.get(uid,{}).get('level','?')}**"
-            for uid, r in all_m[:limit]
-        ) + (f"\n-# …and {len(all_m) - limit} more" if len(all_m) > limit else "")
-
     total_m = len(roster)
 
     _TRIBE_TABS = [
         ("main",      "Overview",      "tribe",         "Level, roster and perks"),
-        ("contrib",   "Contributions", "tribe_members", "Weekly & lifetime XP by member"),
+        ("contrib",   "Contributions", "trophy", "Weekly & lifetime XP by member"),
         ("contracts", "Contracts",     "list",          "This week's shared goals"),
-        ("roles",     "Roles",         "tribe_leader",  "Leader, officers, members, recruits"),
+        ("roles",     "Members",       "tribe_members",  "Leader, officers, members, recruits"),
         ("log",       "Activity Log",  "clock",         "Recent tribe events"),
         ("treasury",  "Treasury",      "🏦",            "Pooled funds & upgrade votes"),
         ("party",     "Hunting Party", "target",        "Hunt together for a tracking edge"),
@@ -18448,12 +18353,18 @@ def build_tribe_components(user_id: str, tribe_name: str,
         ("boss",      "Tribe Boss",    "🐉",            "This week's shared boss fight"),
         ("emblem",    "Emblems",       "🎨",            "Tribe emblem & banner colour"),
         ("shop",      "Perk Shop",     "shop",          "Spend gems on tribe boosts"),
-        ("actions",   "Actions",       "tribe_set_desc","Invite, kick, promote, leave…"),
+        ("actions",   "Manage" if is_leader or is_officer else "Leave", "tribe_set_desc",
+                      "Invite, promote, kick, leave…" if is_leader or is_officer else "Leave this tribe"),
+        *([("expedition", "Expedition", "crossed_swords", "A trip the whole tribe fills together")] if FEATURE_EXPEDITIONS else []),
+        *([("goal", "Server goal", "earth", "This server's weekly hunting goal")] if FEATURE_SERVER_GOALS else []),
+        ("find",      "Other tribes",  "🔎",            "Look up any tribe"),
     ]
     _tab_labels = {p: lbl for p, lbl, *_ in _TRIBE_TABS}
+    if page in ("invite", "banlist", "member") and not (is_leader or is_officer):
+        page = "actions"
 
     def _nav_row() -> dict:
-        cur = page if page in _tab_labels else "main"
+        cur = page if page in _tab_labels else "actions" if page in ("invite", "banlist", "member", "leave") else "main"
         return {"type": 1, "components": [{"type": 3,
             "custom_id": f"tribe:navsel:{user_id}",
             "placeholder": f"{_tab_labels.get(cur, 'Tribe')} — jump to…",
@@ -18465,18 +18376,14 @@ def build_tribe_components(user_id: str, tribe_name: str,
             ]}]}
 
     def _util_row() -> dict:
-        sort_lbl = "Sort: Level" if sort_mode == "rank" else "Sort: Rank"
-        return {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": sort_lbl, "custom_id": f"tribe:sort:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"nav:menu:{user_id}"},
-        ]}
+        return ui_footer(user_id, back=f"tribe:nav:main:{user_id}", back_label="◀ Tribe")
 
     if page == "main":
         # Redesigned 2026-09-15: the roster used to be dumped straight onto
         # Overview as up to 15 text lines. It now lives behind the Members
         # button (the existing "roles" tab); Overview is just the dashboard —
         # level, size, weekly contract progress, and your own contribution.
-        desc_line = f"\n`📝` *{td['description']}*" if td.get("description") else ""
+        desc_line = f"\n`📝` *{_clip(td['description'], 100)}*" if td.get("description") else ""
         xp_bar, xp_pct = ui_progress(td["xp"], to_next) if lvl < TRIBE_LEVEL_CAP else ("", "")
         _emb = _tribe_emblem(td)
         header = ui_header(emoji('tribe'), f"{_emb + ' ' if _emb else ''}{tribe_name.upper()}",
@@ -18500,7 +18407,7 @@ def build_tribe_components(user_id: str, tribe_name: str,
             cts = td["week"]["contracts"]
             avg_pct = sum(min(1.0, c["progress"] / c["target"]) if c["target"] else 1.0
                           for c in cts) / len(cts)
-            lines.append(f"{ph('🔥')} Weekly Contract: **{avg_pct * 100:.0f}%**")
+            lines.append(f"{ph('🔥')} Weekly contracts: **{avg_pct * 100:.0f}%**")
 
         if lvl >= TRIBE_UNLOCK_TREASURY:
             _tr = td["treasury"]
@@ -18540,6 +18447,9 @@ def build_tribe_components(user_id: str, tribe_name: str,
         if is_leader or is_officer:
             row2.append({"type": 2, "style": 2, "label": "Manage", "emoji": emoji_partial('settings'),
                          "custom_id": f"tribe:nav:actions:{user_id}"})
+        else:
+            row2.append({"type": 2, "style": 2, "label": "Leave", "emoji": emoji_partial('tribe_leave'),
+                         "custom_id": f"tribe:nav:leave:{user_id}"})
         nav_btn_rows.append({"type": 1, "components": row2})
 
         _rows_main = [
@@ -18585,10 +18495,10 @@ def build_tribe_components(user_id: str, tribe_name: str,
                 _nav_row(), _util_row(),
             ]}]
         lines = [f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Weekly Contracts",
-                 f"-# Week {td['week']['tag']} · scaling group **{td['week']['scale_group']}**"]
+                 f"-# New ones <t:{_week_end_ts()}:R> · sized for **{td['week']['scale_group']}** active hunters."]
         for i, ct in enumerate(td["week"]["contracts"]):
             spec = next(s for s in TRIBE_CONTRACTS if s["kind"] == ct["kind"])
-            tick = f"{emoji('check_mark')}" if ct["done"] else _progress_bar(ct["progress"], ct["target"])
+            tick = f"{emoji('check_mark')}" if ct["done"] else " ".join(ui_progress(ct["progress"], ct["target"]))
             lines.append(
                 f"\n**{ct['label']}** — +{TRIBE_XP_CONTRACT[i]} tribe XP\n"
                 f"-# {spec['desc'].format(target=ct['target'])}\n"
@@ -18610,12 +18520,12 @@ def build_tribe_components(user_id: str, tribe_name: str,
         def _grp(title, uids, extra=lambda u: ""):
             if not uids:
                 return ""
-            body = "\n".join(f"-# `{get_username(u)}`{extra(u)}" for u in uids)
+            body = "\n".join(f"-# `{get_username(u)}` · Lv. {data.get(u, {}).get('level', 1):,}{extra(u)}" for u in uids)
             return f"\n**{title}**\n{body}\n"
         def _prob(u):
             since = td.get("member_since", {}).get(u, now)
             done  = int(since) + TRIBE_RECRUIT_PROBATION_H * 3600
-            return f" — full member <t:{done}:R>" if done > now else " — promoting soon"
+            return f" — full member <t:{done}:R>" if done > now else " — full member soon"
         rest   = [(u, "member") for u in groups["member"]] + [(u, "recruit") for u in groups["recruit"]]
         pages  = max(1, -(-len(rest) // TRIBE_LIST_PER_PAGE))
         pg     = max(0, min(sub_page, pages - 1))
@@ -18626,7 +18536,7 @@ def build_tribe_components(user_id: str, tribe_name: str,
             + _grp(f"{emoji('seedling')} Recruits", [u for u, r in shown if r == "recruit"], _prob)
         ).replace("\n\n", "\n").strip()
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content": f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Roles\n"
+            {"type": 10, "content": f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Members ({total_m}/{td['max_members']})\n"
                                     f"-# Recruits become full Members after {TRIBE_RECRUIT_PROBATION_H}h."},
             _nav_row(),
             *([{"type": 1, "components": [
@@ -18647,23 +18557,6 @@ def build_tribe_components(user_id: str, tribe_name: str,
             _nav_row(), _util_row(),
         ]}]
 
-    elif page == "members":
-        content  = (
-            f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Members\n"
-            f"{TRIBE_EMOJIS['members']} **{total_m}/{td['max_members']}**\n\n{_member_list()}"
-        )
-        sort_lbl = "Sort: Level" if sort_mode == "rank" else "Sort: Rank"
-        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content": content},
-            {"type": 14, "divider": True, "spacing": 1},
-            {"type": 1, "components": [
-                {"type": 2, "style": 2, "label": sort_lbl,
-                 "custom_id": f"tribe:sort:{user_id}"},
-                {"type": 2, "style": 2, "label": "◀ Back",
-                 "custom_id": f"tribe:nav:main:{user_id}"},
-            ]},
-        ]}]
-
     elif page == "treasury":
         acc = _tribe_accent(user_id, td)
         head = f"### `🏦` {tribe_name} — Treasury"
@@ -18680,7 +18573,8 @@ def build_tribe_components(user_id: str, tribe_name: str,
         need = _treasury_need(len(voters))
         lines = [head,
                  "-# Members pool ◈ and 💎 here. Funds can only be spent on tribe upgrades — never withdrawn.",
-                 "", f"◈ **{tr['money']:,}** · {emoji('gem')} **{tr['gems']:,}**", "", "**Upgrades**"]
+                 "", f"◈ **{tr['money']:,}** · {emoji('gem')} **{tr['gems']:,}**"]
+        top_lines, lines = lines, ["**Upgrades**"]        # your buttons come first, the long lists after them
         for k, sp in TRIBE_TREASURY_UPGRADES.items():
             why = _upgrade_blocked(td, k)
             cur = _upgrade_state(td, k)
@@ -18698,7 +18592,7 @@ def build_tribe_components(user_id: str, tribe_name: str,
             yes = [u for u in pr["yes"] if u in voters]
             no  = [u for u in pr["no"] if u in voters]
             sp  = TRIBE_TREASURY_UPGRADES.get(pr["key"], {})
-            lines += ["", "**`🗳️` Open proposal**",
+            top_lines += ["", "**`🗳️` Open proposal**",
                       f"{_prop_summary(td, pr)} · {_cost_str(sp.get('currency', 'money'), _upgrade_cost(td, pr['key']))}",
                       f"-# By <@{pr['by']}> · **{len(yes)}** yes / **{len(no)}** no · needs **{need}** yes of {len(voters)} voters"
                       f" · closes <t:{pr['ends_ts']}:R>"]
@@ -18722,8 +18616,7 @@ def build_tribe_components(user_id: str, tribe_name: str,
         if pr and (user_id == pr["by"] or role == "leader"):
             btns.append({"type": 2, "style": 2, "label": "Cancel Proposal",
                          "custom_id": f"tribe:cancelprop:{user_id}"})
-        rows = [{"type": 10, "content": "\n".join(lines)}, {"type": 14, "divider": True, "spacing": 1},
-                {"type": 1, "components": btns}]
+        rows = [{"type": 10, "content": "\n".join(top_lines)}, {"type": 1, "components": btns}]
         if not pr and role in ("leader", "officer"):
             opts = []
             for k, sp in TRIBE_TREASURY_UPGRADES.items():
@@ -18738,7 +18631,8 @@ def build_tribe_components(user_id: str, tribe_name: str,
                 rows.append({"type": 1, "components": [{"type": 3,
                     "custom_id": f"tribe:propose:{user_id}", "placeholder": "Propose an upgrade (members vote)…",
                     "min_values": 1, "max_values": 1, "flows": {}, "options": opts[:25]}]})
-        rows += [_nav_row(), _util_row()]
+        rows += [{"type": 14, "divider": True, "spacing": 1}, {"type": 10, "content": "\n".join(lines)},
+                 _nav_row(), _util_row()]
         return [{"type": 17, "accent_color": acc, "spoiler": False, "components": rows}]
 
     elif page in ("party", "territory", "chest"):
@@ -18821,8 +18715,8 @@ def build_tribe_components(user_id: str, tribe_name: str,
             return f" · **MAX {MAX_TRIBE_BOOST}%**" if td.get(key, 0) >= MAX_TRIBE_BOOST else f" — 50 {emoji('gem')}"
         war_horn_price = ITEM_TRIBE_SHOP["War Horn"]["price"]
         content = (
-            f"### {emoji('shop')} Tribe Shop — {tribe_name}\n"
-            f"{emoji('gem')} Your Gems: **{data[user_id]['gems']}**\n\n"
+            f"### {emoji('shop')} {tribe_name} — Perk Shop\n"
+            f"{emoji('gem')} Your gems: **{data[user_id]['gems']:,}**\n\n"
             f"{TRIBE_EMOJIS['luck_boost']} Luck Boost: **{td['luck_boost']}%**{_bl('luck_boost')}\n"
             f"{TRIBE_EMOJIS['sell_boost']} Sell Boost: **{td['sell_price_boost']}%**{_bl('sell_price_boost')}\n"
             f"{TRIBE_EMOJIS['xp_boost']} XP Boost: **{td['xp_boost']}%**{_bl('xp_boost')}\n"
@@ -18859,93 +18753,112 @@ def build_tribe_components(user_id: str, tribe_name: str,
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": rows}]
 
     elif page == "actions":
-        content     = (
-            f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Actions\n"
-            f"-# Select an action from the dropdown below."
-        )
-        action_opts = [{"label": "Leave Tribe", "emoji": emoji_partial("tribe_leave"), "value": "leave",
-                        "description": "Leave your current tribe."}]
-        if is_leader or is_officer:
-            action_opts += [
-                {"label": "Invite Player",   "emoji": emoji_partial("tribe_invite"),   "value": "invite",   "description": "Send a tribe invite."},
-                {"label": "Kick Member",     "emoji": emoji_partial("tribe_kick"),     "value": "kick",     "description": "Remove a member."},
-                {"label": "Ban List",        "emoji": emoji_partial("tribe_ban"),      "value": "banlist",  "description": "View and manage bans."},
-                {"label": "Set Description", "emoji": emoji_partial("tribe_set_desc"), "value": "set_desc", "description": "Set tribe description."},
-            ]
-        if is_leader:
-            action_opts += [
-                {"label": "Promote Member",      "emoji": emoji_partial("tribe_promote"),  "value": "promote",  "description": "Promote to officer."},
-                {"label": "Demote Officer",      "emoji": emoji_partial("tribe_demote"),   "value": "demote",   "description": "Demote to member."},
-                {"label": "Transfer Leadership", "emoji": emoji_partial("tribe_transfer"), "value": "transfer", "description": "Transfer leader role."},
-            ]
-        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content": content},
-            {"type": 14, "divider": True, "spacing": 1},
-            {"type": 1, "components": [{"type": 3,
-                "custom_id": f"tribe:action_select:{user_id}",
-                "placeholder": "Select an action...",
-                "min_values": 1, "max_values": 1, "flows": {}, "options": action_opts,
-            }]},
-            _nav_row(), _util_row(),
-        ]}]
+        boss_ = is_leader or is_officer
+        rows  = [{"type": 10, "content": f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — {'Manage' if boss_ else 'Leave'}\n"
+                  + ("-# Invite hunters, or pick a member to promote, demote, kick or ban." if boss_
+                     else "-# Only the leader and officers can change the tribe.")},
+                 _nav_row()]
+        leave = {"type": 2, "style": 4, "label": "Leave tribe", "emoji": emoji_partial("tribe_leave"),
+                 "custom_id": f"tribe:nav:leave:{user_id}"}
+        if boss_:
+            rows.append({"type": 1, "components": [
+                {"type": 2, "style": 3, "label": "Invite a player", "emoji": emoji_partial("tribe_invite"),
+                 "custom_id": f"tribe:nav:invite:{user_id}"},
+                {"type": 2, "style": 2, "label": "Description", "emoji": emoji_partial("tribe_set_desc"),
+                 "custom_id": f"tribe:action:set_desc:{user_id}"}]})
+            mine = tribe_role_of(user_id, tribe_name)
+            rows += _tribe_pick_rows([(u, r) for u, r in roster if u != user_id and _tribe_can_manage(mine, r)],
+                                     f"tribe:mempick:{user_id}", f"tribe:nav:actions-%d:{user_id}", sub_page,
+                                     "Choose a member…") or [{"type": 10, "content": "-# No members to manage yet."}]
+            rows.append({"type": 1, "components": [
+                {"type": 2, "style": 2, "label": f"Banned players ({len(td.get('banned', []))})",
+                 "emoji": emoji_partial("tribe_ban"), "custom_id": f"tribe:nav:banlist:{user_id}"}, leave]})
+        else:
+            rows.append({"type": 1, "components": [leave]})
+        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": rows + [_util_row()]}]
 
-    elif page in ("kick_picker", "promote_picker", "demote_picker", "transfer_picker"):
-        role_map  = {
-            "kick_picker":     (td["roles"]["officer"] + td["roles"]["members"] + td["roles"].get("recruits", []), "kick", "Kick Member"),
-            "promote_picker":  (td["roles"]["members"],                          "promote",  "Promote Member"),
-            "demote_picker":   (td["roles"]["officer"],                          "demote",   "Demote Officer"),
-            "transfer_picker": (td["roles"]["officer"],                          "transfer", "Transfer Leadership"),
-        }
-        targets, action_key, title = role_map[page]
-        if not targets:
+    elif page == "invite":
+        back = {"type": 2, "style": 2, "label": "◀ Manage", "custom_id": f"tribe:nav:actions:{user_id}"}
+        if total_m >= td["max_members"]:
+            rows = [{"type": 10, "content": f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Invite a player\n"
+                     f"Your tribe is full (**{total_m}/{td['max_members']}**). Buy a member slot first, or make room."},
+                    {"type": 1, "components": [{"type": 2, "style": 3, "label": "Buy a slot", "emoji": emoji_partial("shop"),
+                                                "custom_id": f"tribe:nav:shop:{user_id}"}, back]}]
+        else:
+            rows = [{"type": 10, "content": f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Invite a player\n"
+                     f"Choose someone who already plays Idle Hunter. They get a message and join with one tap.\n"
+                     f"-# {total_m}/{td['max_members']} places taken."},
+                    {"type": 1, "components": [{"type": 5, "custom_id": f"tribe:invitepick:{user_id}",
+                                                "placeholder": "Choose a player…", "min_values": 1, "max_values": 1}]},
+                    {"type": 1, "components": [{"type": 2, "style": 2, "label": "Use a user ID",
+                                                "custom_id": f"tribe:action:invite:{user_id}"}, back]}]
+        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": rows}]
+
+    elif page == "member":
+        target, my_role, their = _sub, tribe_role_of(user_id, tribe_name), tribe_role_of(_sub, tribe_name)
+        back = {"type": 2, "style": 2, "label": "◀ Manage", "custom_id": f"tribe:nav:actions:{user_id}"}
+        if target == user_id or not _tribe_can_manage(my_role, their):
             return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-                {"type": 10, "content": f"### {title}\n-# No eligible members."},
-                {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Back",
-                    "custom_id": f"tribe:nav:actions:{user_id}"}]},
-            ]}]
-        opts = [
-            {"label": f"@{data.get(uid,{}).get('username', uid)}",
-             "value": uid, "description": f"Level {data.get(uid,{}).get('level','?')} · ID {uid}"}
-            for uid in targets[:25]
-        ]
+                {"type": 10, "content": f"### {tribe_name} — Member\nYou can't manage that player."},
+                {"type": 1, "components": [back]}]}]
+        since = int(td.get("member_since", {}).get(target) or 0)
+        body  = (f"### {tribe_name} — {get_username(target)}\n"
+                 f"{_TRIBE_ROLE_ICON.get(their, '`🧑`')} {their.title()} · Level {data.get(target, {}).get('level', 1):,}\n"
+                 f"{USER_EMOJIS['xp']} Tribe XP: **{td['week']['contrib'].get(target, 0):,}** this week · "
+                 f"**{td['contrib_lifetime'].get(target, 0):,}** in total"
+                 + (f"\n-# Joined <t:{since}:R>" if since else ""))
+        def _act(label, act, style, icon, ask=True):
+            return {"type": 2, "style": style, "label": label, "emoji": emoji_partial(icon),
+                    "custom_id": f"tribe:{'memask' if ask else 'memdo'}:{act}:{target}:{user_id}"}
+        ups = []
+        if is_leader and their == "member":
+            ups.append(_act("Make officer", "promote", 3, "tribe_promote", False))
+        if is_leader and their == "officer":
+            ups += [_act("Make leader", "transfer", 1, "tribe_transfer"), _act("Make member", "demote", 2, "tribe_demote", False)]
+        if is_leader and their == "recruit":
+            body += f"\n-# A recruit can become an officer after their first {TRIBE_RECRUIT_PROBATION_H} hours."
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content": f"### {title}\n-# Select a member."},
-            {"type": 14, "divider": True, "spacing": 1},
-            {"type": 1, "components": [{"type": 3,
-                "custom_id": f"tribe:{action_key}_confirm:{user_id}",
-                "placeholder": f"{action_key.title()}…", "min_values": 1, "max_values": 1,
-                "flows": {}, "options": opts,
-            }]},
-            {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Back",
-                "custom_id": f"tribe:nav:actions:{user_id}"}]},
-        ]}]
+            {"type": 10, "content": body},
+            *([{"type": 1, "components": ups}] if ups else []),
+            {"type": 1, "components": [_act("Kick", "kick", 4, "tribe_kick"), _act("Ban", "ban", 4, "tribe_ban"), back]}]}]
+
+    elif page == "leave":
+        last = is_leader and total_m == 1
+        rows = [{"type": 10, "content": f"### Leave {tribe_name}?\n"
+                 + (f"You are the last member, so **{tribe_name}** will be **deleted**, with its level and treasury." if last
+                    else "You lead this tribe. First choose who leads it next." if is_leader
+                    else "You lose its boosts and need a new invite to come back.")
+                 + f"\n-# After leaving you can't join a tribe for {TRIBE_REJOIN_COOLDOWN_H} hours."}]
+        stay = {"type": 2, "style": 2, "label": "Stay", "custom_id": f"tribe:nav:main:{user_id}"}
+        if is_leader and not last:
+            rows += _tribe_pick_rows([(u, r) for u, r in roster if u != user_id], f"tribe:leavesel:{user_id}",
+                                     f"tribe:nav:leave-%d:{user_id}", sub_page, "Choose the new leader…")
+            rows.append({"type": 1, "components": [stay]})
+        else:
+            rows.append({"type": 1, "components": [
+                {"type": 2, "style": 4, "label": "Delete tribe" if last else "Leave tribe",
+                 "emoji": emoji_partial("tribe_leave"), "custom_id": f"tribe:leavego:-:{user_id}"}, stay]})
+        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": rows}]
 
     elif page == "banlist":
-        banned   = td.get("banned", [])
-        members  = td["roles"]["officer"] + td["roles"]["members"]
-        ban_text = "\n".join(f"{TRIBE_EMOJIS['ban']} <@{u}>" for u in banned) or "*(none)*"
-        ban_opts = ([{"label": f"Ban {u}", "value": f"ban:{u}",
-                      "description": f"Level {data.get(u,{}).get('level','?')}"}
-                     for u in members] or [{"label": "No bannable members", "value": "none"}])
-        unban_opts = ([{"label": f"Unban {u}", "value": f"unban:{u}"} for u in banned] or
-                      [{"label": "No banned players", "value": "none"}])
-        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content":
-             f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Ban List\n\n**Banned:**\n{ban_text}"},
-            {"type": 14, "divider": True, "spacing": 1},
-            {"type": 1, "components": [{"type": 3,
-                "custom_id": f"tribe:ban_action:{user_id}",
-                "placeholder": "Ban a member...", "min_values": 1, "max_values": 1,
-                "flows": {}, "options": ban_opts[:25]}]},
-            {"type": 1, "components": [{"type": 3,
-                "custom_id": f"tribe:unban_action:{user_id}",
-                "placeholder": "Unban a player...", "min_values": 1, "max_values": 1,
-                "flows": {}, "options": unban_opts[:25]}]},
-            {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Back",
-                "custom_id": f"tribe:nav:actions:{user_id}"}]},
-        ]}]
+        banned = [str(u) for u in td.get("banned", [])]
+        pages  = max(1, -(-len(banned) // 25))
+        pg     = max(0, min(sub_page, pages - 1))
+        rows   = [{"type": 10, "content": f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Banned players\n"
+                   + ("Pick a player to unban them, so they can be invited again." if banned
+                      else "Nobody is banned. To ban a member, open **Manage** and choose them.")}]
+        if banned:
+            rows.append({"type": 1, "components": [{"type": 3, "custom_id": f"tribe:unban_action:{user_id}",
+                "placeholder": "Unban a player…", "min_values": 1, "max_values": 1, "flows": {},
+                "options": [{"label": _clip(f"@{get_username(u)}", 90), "value": f"unban:{u}", "description": f"ID {u}"}
+                            for u in banned[pg * 25:(pg + 1) * 25]]}]})
+        if pages > 1:
+            rows.append(_tribe_pager(f"tribe:nav:banlist-%d:{user_id}", pg, pages))
+        rows.append({"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Manage",
+                                                "custom_id": f"tribe:nav:actions:{user_id}"}]})
+        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": rows}]
 
-    return build_tribe_components(user_id, tribe_name, "main", sort_mode)
+    return _build_tribe_page(user_id, tribe_name, "main", sort_mode)
 
 # ─────────────────────────────────────────────
 # LEADERBOARD PANELS
@@ -19114,6 +19027,8 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
                                      scope: str = "global", stat: str = "Level",
                                      page: int = 0, period: str = "all") -> list:
     PS     = 10
+    if guild is None:
+        scope = "global"           # a private chat has no server list
     medals = {0: f"{emoji('first_place_medal')}", 1: f"{emoji('second_place_medal')}", 2: f"{emoji('third_place_medal')}"}
     current_only = mode == "hunter" and stat in LB_CURRENT_ONLY
     if current_only:
@@ -19129,6 +19044,7 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
                              stat, period, _lb_period_tag(period)), _rank_hunters)
         ranked = [u for u in ranked if u in data and _lb_eligible(u)]      # an account deleted since caching
         total  = len(ranked)
+        page   = max(0, min(page, (total - 1) // PS))
         items  = ranked[page * PS:(page + 1) * PS]
         lines  = []
         for i, uid in enumerate(items):
@@ -19141,13 +19057,13 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
             fb = featured_badge_suffix(uid)
             lines.append(f"{medals.get(pos, f'**#{pos+1}**')} `{_lb_name(get_username(uid))}`{fb} — {val_str}{you}")
         vpos   = next((i for i, u in enumerate(ranked) if u == user_id), None)
-        footer = f"-# Your rank: **#{vpos+1}**" if vpos is not None else "-# Not ranked."
-        scope_label  = f"{guild.name} Server" if scope == "server" and guild else "Global"
+        footer = f"-# Your rank: **#{vpos+1:,}**" if vpos is not None else "-# Not ranked."
+        scope_label  = _clip(guild.name, 40) if scope == "server" and guild else "Global"
         period_label = "Current" if current_only else LB_PERIOD_LABELS.get(period, "All-Time")
         content = (
             f"### {emoji('leaderboard')} {scope_label} Leaderboard — {stat} ({period_label})\n\n"
-            + "\n".join(lines)
-            + f"\n\n{footer} · Page **{page+1}/{max(1,(total+PS-1)//PS)}**"
+            + ("\n".join(lines) or "Nobody is on this list yet.")
+            + f"\n\n{footer} · Page **{page+1:,}/{max(1,(total+PS-1)//PS):,}**"
         )
     else:
         def _rank_tribes():
@@ -19163,23 +19079,24 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
         ranked  = [t for t in _lb_cached(("t", scope, getattr(guild, "id", None) if scope == "server" else None),
                                          _rank_tribes) if t in tribe_data]   # drop tribes disbanded since caching
         total   = len(ranked)
+        page    = max(0, min(page, (total - 1) // PS))
         items   = ranked[page * PS:(page + 1) * PS]
         vtribe  = data.get(user_id, {}).get("tribe")
         lines   = []
         for i, tname in enumerate(items):
             pos = page * PS + i
             lv  = tribe_data[tname].get("level", 1)
-            cnt = 1 + len(tribe_data[tname]["roles"]["officer"]) + len(tribe_data[tname]["roles"]["members"])
+            cnt = 1 + sum(len(tribe_data[tname]["roles"].get(r, [])) for r in ("officer", "members", "recruits"))
             you = " ← your tribe" if tname == vtribe else ""
             _emb = _tribe_emblem(tribe_data[tname])
-            lines.append(f"{medals.get(pos, f'**#{pos+1}**')} {_emb + ' ' if _emb else ''}**{_lb_name(tname)}** — Lv. {lv} · {cnt} members{you}")
+            lines.append(f"{medals.get(pos, f'**#{pos+1}**')} {_emb + ' ' if _emb else ''}**{_lb_name(tname)}** — Lv. {lv:,} · {cnt:,} member{'' if cnt == 1 else 's'}{you}")
         vpos   = next((i for i, t in enumerate(ranked) if t == vtribe), None)
-        footer = f"-# Tribe rank: **#{vpos+1}**" if vpos is not None else "-# Not ranked."
-        scope_label = f"{guild.name} Server" if scope == "server" and guild else "Global"
+        footer = f"-# Your tribe's rank: **#{vpos+1:,}**" if vpos is not None else "-# You're not in a tribe on this list."
+        scope_label = _clip(guild.name, 40) if scope == "server" and guild else "Global"
         content = (
             f"### {emoji('leaderboard')} {scope_label} Tribe Leaderboard\n\n"
-            + "\n".join(lines)
-            + f"\n\n{footer} · Page **{page+1}/{max(1,(total+PS-1)//PS)}**"
+            + ("\n".join(lines) or "Nobody is on this list yet.")
+            + f"\n\n{footer} · Page **{page+1:,}/{max(1,(total+PS-1)//PS):,}**"
         )
 
     # Page arrows sit right under the list (not buried at the bottom) and are grey.
@@ -19192,7 +19109,7 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
          "custom_id": f"lb:next:{user_id}", "disabled": (page >= total_pages - 1)},
         {"type": 2, "style": 1, "label": "Global" if scope == "server" else "Server",
          "emoji": emoji_partial("globe_with_meridians" if scope == "server" else "home"),
-         "custom_id": f"lb:scope:{user_id}"},
+         "custom_id": f"lb:scope:{user_id}", "disabled": guild is None},
         {"type": 2, "style": 1, "label": "Tribes" if mode == "hunter" else "Hunters",
          "emoji": emoji_partial("tribe" if mode == "hunter" else "profile"),
          "custom_id": f"lb:mode:{'tribe' if mode == 'hunter' else 'hunter'}:{user_id}"},
@@ -19673,6 +19590,8 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
         await smart_update_v2(interaction, build_update_components(user_id, "all", 0))
     elif panel == "lottery":
         await smart_update_v2(interaction, build_lottery_components(user_id))
+    elif panel == "fight":
+        await smart_update_v2(interaction, build_fight_hub(user_id))
     elif panel == "gamble":
         await smart_update_v2(interaction, build_gamble_menu(user_id))
     elif panel == "leaderboard":
@@ -19681,11 +19600,7 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
         await smart_update_v2(interaction, build_leaderboard_v2_components(
             user_id, interaction.guild, "hunter", "global", "Level", 0, "all"))
     elif panel == "tribe":
-        tribe_nm = data[user_id].get("tribe")
-        if tribe_nm and tribe_nm in tribe_data:
-            await smart_update_v2(interaction, build_tribe_components(user_id, tribe_nm, "main"))
-        else:
-            await smart_update_v2(interaction, build_no_tribe_components(user_id))
+        await smart_update_v2(interaction, build_tribe_home(user_id))
     elif panel == "profile":
         await smart_update_v2(interaction, build_profile_components(user_id, dn, active_panel="main"))
     elif panel == "progression":
@@ -20557,14 +20472,22 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
         return True
     if a == "tribe" and b in ("action", "action_select"):
         sub = (values[0] if (b == "action_select" and values) else c)
-        return sub in ("invite", "set_desc", "leave")
+        return sub == "set_desc" or (b == "action" and sub == "invite")
+    if a == "tfind" and b == "search":
+        return True
+    if a == "market" and b in ("form", "some"):
+        return True
+    if a == "fight" and b == "custom":
+        return True
+    if a == "gift" and b == "new":
+        return True
     if a == "tribe" and b == "deposit":
         return True
     if a == "profile" and b == "bio":
         return True
     if a == "gw":
         return True       # the click's own ephemeral answer, or a modal
-    if a == "gamble" and c in ("setbet", "deal"):
+    if a == "gamble" and (c == "setbet" or c == "deal" and not (data.get(parts[-1]) or {}).get("_bj_bet")):
         return True
     if a == "suggestion" and b in ("agree", "neutral", "disagree"):
         return True
@@ -20697,6 +20620,8 @@ _CROSS_USER_PANELS = {
     "guide":          lambda uid, it: build_collection_components(uid),
     "collection":     lambda uid, it: build_collection_components(uid),
     "exped":          lambda uid, it: build_expedition_components(uid),
+    "tribe":          lambda uid, it: build_tribe_home(uid),
+    "tfind":          lambda uid, it: build_tribe_find_components(uid),
     "mail":           lambda uid, it: build_mail_components(uid),
     "lb":             lambda uid, it: build_leaderboard_v2_components(uid, it.guild),
     "rules":          lambda uid, it: build_rules_components(uid, 0),
@@ -20780,7 +20705,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
     # ── /fight — TRAIL STANDOFF (public buttons, no baked-in owner) ──
     if parts[0] == "fight":
-        await _fight_component(interaction, parts)
+        await _fight_component(interaction, parts, values)
         return
 
     # ── PUBLIC ANNOUNCEMENT BUTTONS ───────────
@@ -22917,7 +22842,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
         _ok = _busy = False
         if _fd_staked(owner_id):
-            await send_ephemeral_v2(interaction, f"{emoji('warning')} You have a Trail Standoff (`/fight`) running — "
+            await send_ephemeral_v2(interaction, f"{emoji('warning')} You have a Trail Standoff (`/fight`) running: "
                                                  f"finish it before you prestige.", 0xE74C3C)
             return
         async with user_transaction(owner_id):
@@ -23051,6 +22976,16 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         return
 
     # ── GIFT CONFIRM ──────────────────────────
+    if parts[0] == "gift" and parts[1] == "new":              # gift:new:<money|gems>:<to>:<uid>
+        fmt, to, owner_id = parts[2], parts[3], parts[4]
+        if str(interaction.user.id) != owner_id:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+        elif to in data and fmt in ("money", "gems"):
+            await interaction.response.send_modal(GiftModal(owner_id, to, fmt))
+        else:
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That player hasn't started Idle Hunter yet.", 0xE74C3C)
+        return
+
     if parts[0] == "gift":
         action  = parts[1]
         gift_id = parts[2]
@@ -23060,7 +22995,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             gift_cache.pop(gift_id, None)
             gdata = None
         if not gdata:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} This gift confirmation expired.", 0xE74C3C)
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} This gift was already sent, or it has expired. Use `/gift` for a new one.", 0xE74C3C)
             return
 
         owner_id = str(gdata["sender_id"])
@@ -23081,7 +23016,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             init_user(recipient_id)
             
             # Define these BEFORE using them
-            amt_str = f"◈ {parsed:,}" if fmt == "money" else f"{emoji('gem')} {parsed:,}"
+            amt_str = _gift_amt(fmt, parsed)
             icon = "◈" if fmt == "money" else emoji("gem")
 
             # Pre-check without locks (fast path for obvious failures)
@@ -23137,9 +23072,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     }
                     data[recipient_id].setdefault("gift_mails", []).insert(0, gift_entry)
                     data[recipient_id]["gift_mails"] = data[recipient_id]["gift_mails"][:20]
-                    _gift_what = f"◈ {parsed:,}" if fmt == "money" else f"{emoji('gem')} {parsed:,} gems"
-                    notify_player(recipient_id, f"{emoji('gift')} **{interaction.user.display_name}** sent you **{_gift_what}**"
-                                                + (f" — _{message[:120]}_" if message else "") + " (it's in `/mail` too).")
+                    notify_player(recipient_id, f"{emoji('gift')} **{interaction.user.display_name}** sent you **{amt_str}**"
+                                                + (f": _{' '.join(message.split())[:120]}_" if message else "") + " (it's in `/mail` too).")
                     data[recipient_id]["gift_mail_notice_seen"] = str(gift_entry["ts"])      # no second "new mail" card
 
             if already:
@@ -23152,7 +23086,6 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 return
 
             try:
-                recipient_user = await bot.fetch_user(int(recipient_id))
                 try:
                     route = Route("POST", "/users/@me/channels")
                     dm_ch = await bot.http.request(route, json={"recipient_id": recipient_id})
@@ -23166,8 +23099,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                             "type": 17, "accent_color": 0x2ECC71, "spoiler": False,
                             "components": [{"type": 10, "content":
                                 f"### {emoji('gift')} You received a gift!\n"
-                                f"**{interaction.user.display_name}** sent you **{amt_str}**!\n\n"
-                                f"> {message}\n\n"
+                                f"**{interaction.user.display_name}** sent you **{amt_str}**!{_gift_quote(message)}\n\n"
                                 f"-# Use </mail:{COMMAND_ID.get('mail','0')}> to view your gift mail."
                             }]
                         }],
@@ -23177,7 +23109,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     pass
                 await smart_update_v2(
                     interaction,
-                    build_gift_sent_components(owner_id, recipient_user, amt_str, bal_str, message),
+                    build_gift_sent_components(owner_id, recipient_id, amt_str, bal_str, message),
                 )
             except Exception:
                 await send_ephemeral_v2(interaction, f"{emoji('check_mark')} Gift sent! ({amt_str})", 0x2ECC71)
@@ -23206,33 +23138,64 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         tribe_nm = data[owner_id].get("tribe")
-        if not tribe_nm or tribe_nm not in tribe_data:
-            await send_ephemeral_v2(interaction, "You're not in a tribe.", 0xE74C3C)
+        if not tribe_nm or tribe_nm not in tribe_data:          # an old panel of a tribe you're no longer in
+            await smart_update_v2(interaction, build_no_tribe_components(owner_id))
             return
-        sort = _tribe_sort.get(owner_id, "rank")
+        sort = "rank"
 
-        # Modals before defer
+        async def _show(page: str = "main", note: str = ""):
+            await smart_update_v2(interaction, build_tribe_home(owner_id, page, note))
+
+        # Forms open before anything else answers the click
         if action in ("action_select", "action"):
-            sub = (values[0] if action == "action_select"
+            sub = ((values[0] if values else None) if action == "action_select"
                    else (parts[2] if len(parts) > 2 else None))
-
-            if sub == "invite":
+            if sub == "invite" and action == "action":
                 await interaction.response.send_modal(TribeInviteModal(owner_id, tribe_nm))
                 return
-
             if sub == "set_desc":
                 await interaction.response.send_modal(TribeSetDescModal(owner_id, tribe_nm))
                 return
+            # The old Actions menu (still on messages in chat) lands on the page that does it now.
+            await _show({"leave": "leave", "invite": "invite", "banlist": "banlist"}.get(sub, "actions"))
+            return
 
-            if sub == "leave":
-                td_l    = tribe_data[tribe_nm]
-                total_m = len(tribe_roster(tribe_nm))
-                is_ldr  = td_l["roles"]["leader"] == owner_id
-                if is_ldr and total_m > 1:
-                    await interaction.response.send_modal(TribeLeaveLeaderModal(owner_id, tribe_nm))
-                    return
-                # Non-modal leave falls through to defer below
+        if action == "invitepick":
+            ok, msg = await _tribe_do_invite(owner_id, tribe_nm, values[0] if values else "", interaction.user.display_name)
+            await _show("invite", msg)
+            return
 
+        if action == "mempick":
+            await _show(f"member-{values[0]}" if values else "actions")
+            return
+
+        if action == "memask" and len(parts) > 4 and parts[2] in _TRIBE_ASK:
+            await smart_update_v2(interaction, _tribe_ask_components(owner_id, tribe_nm, parts[2], parts[3]))
+            return
+
+        if action == "memdo" and len(parts) > 4:
+            ok, msg = await _tribe_member_action(owner_id, tribe_nm, parts[2], parts[3])
+            await _show(f"member-{parts[3]}" if ok and parts[2] in ("promote", "demote") else "actions", msg)
+            return
+
+        if action == "leavesel":
+            nl = values[0] if values else ""
+            if tribe_role_of(nl, tribe_nm) in (None, "leader"):
+                await _show("leave")
+                return
+            await smart_update_v2(interaction, [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
+                {"type": 10, "content": f"### Leave {tribe_nm}?\n`{get_username(nl)}` becomes the leader.\n"
+                                        f"-# After leaving you can't join a tribe for {TRIBE_REJOIN_COOLDOWN_H} hours."},
+                {"type": 1, "components": [
+                    {"type": 2, "style": 4, "label": "Leave tribe", "emoji": emoji_partial("tribe_leave"),
+                     "custom_id": f"tribe:leavego:{nl}:{owner_id}"},
+                    {"type": 2, "style": 2, "label": "Stay", "custom_id": f"tribe:nav:main:{owner_id}"}]}]}])
+            return
+
+        if action == "leavego":
+            ok, msg = await _tribe_leave(owner_id, tribe_nm, parts[2] if len(parts) > 3 and parts[2] != "-" else None)
+            await _show("main" if ok else "leave", msg)
+            return
 
         if action == "deposit":
             if tribe_data[tribe_nm].get("level", 1) < TRIBE_UNLOCK_TREASURY:
@@ -23272,13 +23235,18 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
         if action == "navsel":
             page = values[0] if values else "main"
-            await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, page, sort))
+            if page == "find":
+                await smart_update_v2(interaction, build_tribe_find_components(owner_id))
+            elif page == "expedition":
+                await smart_update_v2(interaction, build_expedition_components(owner_id))
+            elif page == "goal":
+                await smart_update_v2(interaction, await build_server_goal_components(owner_id, interaction.guild))
+            else:
+                await _show(page)
             return
 
-        if action == "sort":
-            new_sort = "level" if sort == "rank" else "rank"
-            _tribe_sort[owner_id] = new_sort
-            await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, "main", new_sort))
+        if action == "sort":                          # the old Sort button: the member list is where levels are now
+            await _show("roles")
             return
 
         if action == "contract_reroll":
@@ -23352,190 +23320,15 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             )
             return
 
-        if action == "ban_action":
-            if not await _tribe_perm(interaction, owner_id, tribe_nm): return
-            val = values[0] if values else "none"
-            if val != "none":
-                a, target = val.split(":", 1)
-                if a == "ban":
-                    async with user_tribe_transaction(owner_id, tribe_nm):
-                        if tribe_role_of(owner_id, tribe_nm) not in ("leader", "officer"):
-                            pass
-                        else:
-                            td_r = tribe_data[tribe_nm]
-                            _kicker = tribe_role_of(owner_id, tribe_nm)
-                            if target == td_r["roles"].get("leader") or target == owner_id:
-                                pass  # can't ban the leader or yourself
-                            elif _kicker == "officer" and tribe_role_of(target, tribe_nm) in ("officer", "leader"):
-                                pass  # officers can't ban other officers (same rule as kick)
-                            else:
-                                _tribe_remove_member(td_r, target, note="was banned from")
-                                if target in data:
-                                    data[target]["tribe"] = None
-                                    data[target]["tribe_left_ts"] = time.time()
-                                    mark_user_dirty(target)
-                                blist = td_r.setdefault("banned", [])
-                                if target not in blist:
-                                    blist.append(target)
-            await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, "banlist", sort))
+        # Selects of the old Actions menu, still on messages in chat. (Unban is on the Banned players page.)
+        _old = {"ban_action": "ban", "unban_action": "unban", "kick_confirm": "kick", "promote_confirm": "promote",
+                "demote_confirm": "demote", "transfer_confirm": "transfer"}.get(action)
+        if _old:
+            target = (values[0] if values else "").split(":")[-1]
+            ok, msg = (await _tribe_member_action(owner_id, tribe_nm, _old, target)) if target.isdigit() else (False, "")
+            await _show("banlist" if _old in ("ban", "unban") else "actions", msg)
             return
-
-        if action == "unban_action":
-            if not await _tribe_perm(interaction, owner_id, tribe_nm): return
-            val = values[0] if values else "none"
-            if val != "none":
-                a, target = val.split(":", 1)
-                if a == "unban":
-                    async with user_tribe_transaction(owner_id, tribe_nm):
-                        if tribe_role_of(owner_id, tribe_nm) in ("leader", "officer"):
-                            blist = tribe_data[tribe_nm].get("banned", [])
-                            if target in blist:
-                                blist.remove(target)
-            await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, "banlist", sort))
-            return
-
-        if action == "action_select":
-            sub = values[0] if values else None
-            if not sub:
-                return
-
-            # invite, set_desc, leave (modal) already handled above
-            if sub == "kick":
-                await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, "kick_picker", sort))
-                return
-
-            if sub == "banlist":
-                await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, "banlist", sort))
-                return
-
-            if sub == "promote":
-                await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, "promote_picker", sort))
-                return
-
-            if sub == "demote":
-                await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, "demote_picker", sort))
-                return
-
-            if sub == "transfer":
-                await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, "transfer_picker", sort))
-                return
-
-            if sub == "leave":
-                # Same rules as the panel button and /tribe leave: recruits count
-                # as members, the rejoin cooldown is stamped, and the roster is
-                # cleaned through _tribe_remove_member.
-                td_l = tribe_data[tribe_nm]
-                _left = False
-                async with user_tribe_transaction(owner_id, tribe_nm):
-                    total_m = len(tribe_roster(tribe_nm))
-                    is_ldr  = td_l["roles"]["leader"] == owner_id
-                    if is_ldr and total_m > 1:
-                        pass   # leader with members must hand off first (modal path)
-                    else:
-                        if is_ldr:
-                            tribe_data.pop(tribe_nm, None)
-                        else:
-                            _tribe_remove_member(td_l, owner_id, note="left")
-                        data[owner_id]["tribe"] = None
-                        data[owner_id]["tribe_left_ts"] = time.time()
-                        _left = True
-                if not _left:
-                    await send_ephemeral_v2(interaction,
-                        f"{emoji('cross_mark')} You lead this tribe. Transfer leadership first.", 0xE74C3C)
-                    return
-                await smart_update_v2(interaction, build_menu_components(owner_id, interaction.user.display_name))
-                return
-
-            return
-
-        if action == "kick_confirm":
-            if not await _tribe_perm(interaction, owner_id, tribe_nm): return
-            target = values[0] if values else None
-            if target:
-                async with user_tribe_transaction(owner_id, tribe_nm):
-                    td_r      = tribe_data[tribe_nm]
-                    kicker    = tribe_role_of(owner_id, tribe_nm)
-                    target_rl = tribe_role_of(target, tribe_nm)
-                    # officers may only remove members / recruits; leader removes anyone
-                    can = (kicker == "leader" and target_rl in ("officer", "member", "recruit")) or \
-                          (kicker == "officer" and target_rl in ("member", "recruit"))
-                    if can and target != td_r["roles"].get("leader") and target != owner_id:
-                        _tribe_remove_member(td_r, target, note="was kicked from")
-                        if target in data:
-                            data[target]["tribe"]     = None
-                            data[target]["tribe_inv"] = None
-                            data[target]["tribe_left_ts"] = time.time()
-                            mark_user_dirty(target)
-            await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, "actions", sort))
-            return
-
-        if action == "promote_confirm":
-            if not await _tribe_perm(interaction, owner_id, tribe_nm, ("leader",)): return
-            target = values[0] if values else None
-            if target:
-                async with user_tribe_transaction(owner_id, tribe_nm):
-                    if tribe_role_of(owner_id, tribe_nm) == "leader":
-                        td_r = tribe_data[tribe_nm]
-                        if target in td_r["roles"]["members"]:
-                            td_r["roles"]["members"].remove(target)
-                            td_r["roles"]["officer"].append(target)
-            await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, "actions", sort))
-            return
-
-        if action == "demote_confirm":
-            if not await _tribe_perm(interaction, owner_id, tribe_nm, ("leader",)): return
-            target = values[0] if values else None
-            if target:
-                async with user_tribe_transaction(owner_id, tribe_nm):
-                    if tribe_role_of(owner_id, tribe_nm) == "leader":
-                        td_r = tribe_data[tribe_nm]
-                        if target in td_r["roles"]["officer"]:
-                            td_r["roles"]["officer"].remove(target)
-                            td_r["roles"]["members"].append(target)
-            await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, "actions", sort))
-            return
-
-        if action == "transfer_confirm":
-            if not await _tribe_perm(interaction, owner_id, tribe_nm, ("leader",)): return
-            target = values[0] if values else None
-            if target:
-                async with user_tribe_transaction(owner_id, tribe_nm):
-                    if tribe_role_of(owner_id, tribe_nm) == "leader":
-                        td_r = tribe_data[tribe_nm]
-                        # Only a current officer can be handed leadership; a stale
-                        # picker must not crown someone who has since left.
-                        if target in td_r["roles"]["officer"]:
-                            td_r["roles"]["officer"].remove(target)
-                            td_r["roles"]["leader"] = target
-                            if owner_id not in td_r["roles"]["officer"]:
-                                td_r["roles"]["officer"].append(owner_id)
-            await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, "main", sort))
-            return
-
-        if action == "action":
-            sub = parts[2]
-            # invite, set_desc, leave (modal) already handled above
-            if sub == "banlist":
-                await smart_update_v2(interaction, build_tribe_components(owner_id, tribe_nm, "banlist", sort))
-                return
-            if sub == "leave":
-                td_l    = tribe_data[tribe_nm]
-                total_m = len(tribe_roster(tribe_nm))
-                is_ldr  = td_l["roles"]["leader"] == owner_id
-                if is_ldr and total_m > 1:
-                    await send_ephemeral_v2(interaction,
-                        f"{emoji('cross_mark')} You lead this tribe. Use `/tribe leave new_leader:@someone` or transfer leadership first.",
-                        0xE74C3C)
-                    return
-                async with user_tribe_transaction(owner_id, tribe_nm):
-                    if is_ldr and total_m == 1:
-                        tribe_data.pop(tribe_nm, None)
-                    else:
-                        _tribe_remove_member(td_l, owner_id, note="left")
-                    data[owner_id]["tribe"] = None
-                    data[owner_id]["tribe_left_ts"] = time.time()
-                await smart_update_v2(interaction, build_menu_components(owner_id, interaction.user.display_name))
-                return
+        return
 
     # ── TRIBE INVITE ACCEPT/DECLINE (DM) ──────
     if cid.startswith("tribe_invite_accept:") or cid.startswith("tribe_invite_decline:"):
@@ -23544,47 +23337,55 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
         if action_str.endswith("accept"):
-            if data[owner_id].get("tribe"):
-                await send_ephemeral_v2(interaction, "Already in a tribe.", 0xE74C3C)
-                return
-            if tribe_nm not in tribe_data:
-                await send_ephemeral_v2(interaction, "Tribe no longer exists.", 0xE74C3C)
-                return
-            td_a  = tribe_data[tribe_nm]
-            _ensure_tribe_fields(td_a)
-            if len(tribe_roster(tribe_nm)) >= td_a["max_members"]:
-                await send_ephemeral_v2(interaction, "Tribe is full.", 0xE74C3C)
-                return
-            _ok, _wait = _tribe_rejoin_ok(owner_id)
-            if not _ok:
-                await send_ephemeral_v2(interaction,
-                    f"{emoji('cross_mark')} You left a tribe recently — you can join again <t:{int(time.time()+_wait)}:R>.", 0xE74C3C)
-                return
-            _err = None
             async with user_tribe_transaction(owner_id, tribe_nm):
-                if tribe_nm not in tribe_data or data[owner_id].get("tribe"):
-                    _err = "That invite is no longer valid."
+                td_a = tribe_data.get(tribe_nm)
+                _ok, _wait = _tribe_rejoin_ok(owner_id)
+                _err = None
+                if data[owner_id].get("tribe") in tribe_data:
+                    _err = "You're already in a tribe."
+                elif not td_a:
+                    _err = "That tribe is gone."
                 elif owner_id not in td_a.get("invites", []) or data[owner_id].get("tribe_inv") != tribe_nm:
                     _err = "That invite is no longer valid."
                 elif _tribe_is_banned(td_a, owner_id):
                     _err = "You are banned from that tribe."
-                elif len(tribe_roster(tribe_nm)) >= td_a["max_members"]:
-                    _err = "Tribe is full."
+                elif len(tribe_roster(tribe_nm)) >= _ensure_tribe_fields(td_a)["max_members"]:
+                    _err = "That tribe is full right now."
+                elif not _ok:
+                    _err = f"You left a tribe recently. You can join again <t:{int(time.time() + _wait)}:R>."
                 else:
                     _tribe_join_recruit(td_a, owner_id)
                     td_a["invites"].remove(owner_id)
                     data[owner_id]["tribe"]     = tribe_nm
                     data[owner_id]["tribe_inv"] = None
-            if _err:
-                await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {_err}", 0xE74C3C)
-                return
-            await send_ephemeral_v2(interaction, f"{emoji('check_mark')} Joined **{tribe_nm}** as a Recruit!", 0x2ECC71)
+            await smart_update_v2(interaction, build_tribe_home(owner_id, "main",
+                f"{emoji('cross_mark')} {_err}" if _err else
+                f"{emoji('check_mark')} Welcome to **{tribe_nm}**! You start as a recruit."))
         else:
-            if tribe_nm in tribe_data and owner_id in tribe_data[tribe_nm].get("invites", []):
-                tribe_data[tribe_nm]["invites"].remove(owner_id)
-            data[owner_id]["tribe_inv"] = None
-            
-            await send_ephemeral_v2(interaction, "Invite declined.", 0xE74C3C)
+            async with user_tribe_transaction(owner_id, tribe_nm):
+                if tribe_nm in tribe_data and owner_id in tribe_data[tribe_nm].get("invites", []):
+                    tribe_data[tribe_nm]["invites"].remove(owner_id)
+                if data[owner_id].get("tribe_inv") == tribe_nm:
+                    data[owner_id]["tribe_inv"] = None
+            await smart_update_v2(interaction, build_tribe_home(owner_id, "main", f"Invite to **{tribe_nm}** declined."))
+        return
+
+    # ── FIND A TRIBE / SERVER GOAL ────────────
+    if parts[0] in ("tfind", "sgoal"):
+        owner_id = parts[-1]
+        if str(interaction.user.id) != owner_id:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+            return
+        init_user(owner_id)
+        if parts[0] == "sgoal":
+            await smart_update_v2(interaction, await build_server_goal_components(owner_id, interaction.guild))
+        elif parts[1] == "search":
+            await interaction.response.send_modal(TribeSearchModal(owner_id))
+        else:
+            if parts[1] == "all":
+                _tribe_find.pop(owner_id, None)
+            await smart_update_v2(interaction, build_tribe_find_components(
+                owner_id, int(parts[2]) if parts[1] == "page" and parts[2].isdigit() else 0))
         return
 
     # ── BAN APPEAL ────────────────────────────
@@ -23801,7 +23602,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         init_user(owner_id)
 
         no_cd_subs  = {"back", "game_select", "menu", "warn"}
-        no_cd_subs2 = {"setbet", "chances"}   # (bj "setbet" is action=parts[2] too)   # views / config, not a wager
+        no_cd_subs2 = {"setbet", "chances", "q"}   # (bj "setbet" is action=parts[2] too)   # views / config, not a wager
         _sub2      = parts[2] if len(parts) > 2 else ""
         _is_wager  = parts[1] not in no_cd_subs and _sub2 not in no_cd_subs2
         if _is_wager:
@@ -23821,8 +23622,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 mark_user_dirty(owner_id)
 
         # A bet stored before a level reset (or a cap change) must not slip past the cap.
-        _bet_keys = {"cf": "_cf_bet", "rl": "_roulette_bet", "rps": "_rps_bet",
-                     "dice": "_dice_bet", "hl": "_hl_bet", "slots": "_slots_bet", "bj": "_bj_bet"}
+        _bet_keys = _BET_KEYS
         # (Blackjack's hit / stand play on with a stake that passed the cap when it was dealt.)
         if _is_wager and parts[1] in _bet_keys and not (parts[1] == "bj" and _sub2 != "deal"):
             _cap = gamble_max_bet(owner_id)
@@ -23833,6 +23633,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
         if parts[1] == "back":
             await smart_update_v2(interaction, build_gamble_menu(owner_id))
+            return
+
+        if _sub2 == "q" and parts[1] in _BET_KEYS:                        # a bet amount button: gamble:<game>:q:<amount>:<uid>
+            await _gamble_new_bet(interaction, owner_id, parts[1], int(parts[3]))
             return
 
         if parts[1] == "warn":
@@ -23888,7 +23692,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if parts[1] == "slots":
             sub = parts[2]
             if sub == "setbet":
-                await interaction.response.send_modal(SetBetModal(owner_id, "slots", _slots_min_bet()))
+                await interaction.response.send_modal(SetBetModal(owner_id, "slots"))
                 return
             if sub == "chances":
                 await smart_update_v2(interaction, build_slots_chances_panel(owner_id))
@@ -24091,7 +23895,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     await send_ephemeral_v2(interaction,
                         f"{emoji('cross_mark')} Finish your current hand first.", 0xE74C3C)
                     return
-                await interaction.response.send_modal(BlackjackBetModal(owner_id))
+                await interaction.response.send_modal(SetBetModal(owner_id, "bj"))
                 return
             if action == "deal":
                 cur = _bj_state.get(owner_id)
@@ -24100,7 +23904,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     return
                 bet = data[owner_id].get("_bj_bet", 0)
                 if not bet:
-                    await interaction.response.send_modal(BlackjackBetModal(owner_id))   # first time: ask once
+                    await interaction.response.send_modal(SetBetModal(owner_id, "bj"))   # first time: ask once
                     return
                 await _bj_deal(interaction, owner_id, bet)
                 return
@@ -24138,7 +23942,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                             )
                         elif p_val == d_val:
                             add_money(owner_id, bet, "blackjack: tie")
-                            st.update({"done": True, "outcome": f"{emoji('handshake')} Push!", "net": 0})
+                            st.update({"done": True, "outcome": f"{emoji('handshake')} Same total", "net": 0})
                         else:
                             st.update({"done": True, "outcome": f"{emoji('cross_mark')} Dealer wins.", "net": -bet})
             await smart_update_v2(interaction, build_blackjack_panel(owner_id))
@@ -24581,51 +24385,40 @@ class _V2Modal(discord.ui.Modal):
             pass
 
 
-class SetBetModal(_V2Modal, title="Set Your Bet"):
-    bet_input = discord.ui.TextInput(
-        label="Bet amount (◈)",
-        placeholder="e.g. 1000, 50K, 1M",
-        required=True,
-        max_length=20,
-    )
+async def _gamble_new_bet(interaction: discord.Interaction, user_id: str, code: str, amount: int | None) -> None:
+    """Remember a new bet and show the game with it. The game itself checks the bet again when it is played."""
+    cur, low, cap = _bj_state.get(user_id), _bet_min(code), gamble_max_bet(user_id)
+    if code == "bj" and cur and not cur.get("done"):
+        why = f"{emoji('cross_mark')} Finish your current hand first."
+    elif not amount or amount <= 0:
+        why = f"{emoji('cross_mark')} That's not an amount. Try `5000`, `50K` or `1M`."
+    elif amount < low:
+        why = f"{emoji('cross_mark')} The lowest bet here is ◈ {low:,}."
+    elif amount > cap:
+        why = _bet_cap_msg(cap, data[user_id].get("level", 1))
+    elif amount > data[user_id]["money"]:
+        why = f"{emoji('cross_mark')} You only have ◈ {data[user_id]['money']:,}."
+    else:
+        _set_bet(user_id, code, amount)
+        why = ""
+    if why:
+        await send_ephemeral_v2(interaction, why, 0xE74C3C)
+        return
+    await smart_update_v2(interaction, gamble_game_panel(user_id, next(g for g, i in GAMBLE_INFO.items() if i[2] == code)))
 
-    def __init__(self, user_id: str, game: str, min_bet: int = 1, max_bet: int = 0):
+
+class SetBetModal(_V2Modal, title="Choose your bet"):
+    def __init__(self, user_id: str, game: str):
         super().__init__()
-        self.user_id = str(user_id)
-        self.game    = game
-        self.min_bet = min_bet
-        # Every table is capped by the player's level (slots tables can be lower).
-        self.max_bet = gamble_max_bet(self.user_id)
-        self.bet_input.placeholder = (f"Min: ◈{min_bet:,} · " if min_bet else "") + f"Max: ◈{self.max_bet:,}"
+        self.user_id, self.game = str(user_id), game
+        self.bet_input = discord.ui.TextInput(label=f"From ◈ {_bet_min(game):,} to ◈ {max(_bet_min(game), _bet_top(self.user_id)):,}"[:45],
+                                              placeholder="e.g. 5000, 50K, 1M", max_length=20)
+        self.add_item(self.bet_input)
 
     async def on_submit(self, interaction: discord.Interaction):
         if not await _modal_gate(interaction, self.user_id):
             return
-        parsed = parse_amount(self.bet_input.value)
-        if not parsed or parsed <= 0:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Invalid amount.", 0xE74C3C)
-            return
-        if parsed > data[self.user_id]["money"]:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Not enough ◈.", 0xE74C3C)
-            return
-        if self.min_bet and parsed < self.min_bet:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Minimum bet is ◈ {self.min_bet:,}.", 0xE74C3C)
-            return
-        if self.max_bet and parsed > self.max_bet:
-            await send_ephemeral_v2(interaction, _bet_cap_msg(self.max_bet, data[self.user_id].get("level", 1)), 0xE74C3C)
-            return
-        key_map = {"cf": "_cf_bet", "slots": "_slots_bet", "rl": "_roulette_bet",
-                   "rps": "_rps_bet", "dice": "_dice_bet", "hl": "_hl_bet"}
-        data[self.user_id][key_map[self.game]] = parsed
-        builders = {
-            "cf":    lambda: build_coinflip_panel(self.user_id),
-            "slots": lambda: build_slots_panel(self.user_id),
-            "rl":    lambda: build_roulette_panel(self.user_id),
-            "rps":   lambda: build_rps_panel(self.user_id),
-            "dice":  lambda: build_dice_panel(self.user_id),
-            "hl":    lambda: build_highlow_panel(self.user_id),
-        }
-        await smart_update_v2(interaction, builders[self.game]())
+        await _gamble_new_bet(interaction, self.user_id, self.game, parse_amount(self.bet_input.value))
 
 class CrateBuyModal(_V2Modal, title="Buy Crates"):
     qty_input = discord.ui.TextInput(
@@ -24808,7 +24601,7 @@ class AmmoBuyModal(_V2Modal, title="Buy Ammo"):
 
 class TribeInviteModal(_V2Modal, title="Invite a Player"):
     uid_input = discord.ui.TextInput(
-        label="User ID",
+        label="Their Discord user ID",
         placeholder="123456789012345678",
         required=True,
         max_length=100,
@@ -24827,7 +24620,7 @@ class TribeInviteModal(_V2Modal, title="Invite a Player"):
             raw = raw.replace("<@", "").replace("!", "").replace(">", "").strip()
         ok, msg = await _tribe_do_invite(
             self.user_id, self.tribe_name, raw, interaction.user.display_name)
-        await send_ephemeral_v2(interaction, msg, 0x2ECC71 if ok else 0xE74C3C)
+        await smart_update_v2(interaction, build_tribe_home(self.user_id, "invite", msg))
 
 class TribeDepositModal(_V2Modal, title="Deposit to Treasury"):
     money_input = discord.ui.TextInput(
@@ -24858,9 +24651,8 @@ class TribeDepositModal(_V2Modal, title="Deposit to Treasury"):
         if not ok:
             await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {msg}", 0xE74C3C)
             return
-        sort = _tribe_sort.get(self.user_id, "rank")
-        tname = data[self.user_id].get("tribe") or self.tribe_name
-        await smart_update_v2(interaction, build_tribe_components(self.user_id, tname, "treasury", sort))
+        what = " and ".join(([f"◈ {money:,}"] if money else []) + ([f"{emoji('gem')} {gems:,}"] if gems else []))
+        await smart_update_v2(interaction, build_tribe_home(self.user_id, "treasury", f"{emoji('check_mark')} You put in {what}."))
 
 class TribeSetDescModal(_V2Modal, title="Set Tribe Description"):
     desc_input = discord.ui.TextInput(
@@ -24886,53 +24678,27 @@ class TribeSetDescModal(_V2Modal, title="Set Tribe Description"):
         async with user_tribe_transaction(self.user_id, self.tribe_name):
             if tribe_role_of(self.user_id, self.tribe_name) in ("leader", "officer"):
                 tribe_data[self.tribe_name]["description"] = self.desc_input.value
-        sort = _tribe_sort.get(self.user_id, "rank")
-        await smart_update_v2(interaction, build_tribe_components(self.user_id, self.tribe_name, "actions", sort))
+        await smart_update_v2(interaction, build_tribe_home(self.user_id, "main", f"{emoji('check_mark')} Description saved."))
 
-class TribeLeaveLeaderModal(_V2Modal, title="Assign New Leader Before Leaving"):
-    uid_input = discord.ui.TextInput(
-        label="New Leader User ID",
-        placeholder="123456789012345678",
-        required=True,
-        max_length=20,
-    )
+class TribeSearchModal(_V2Modal, title="Search tribes"):
+    name_input = discord.ui.TextInput(label="Tribe name", placeholder="A part of the name is enough", required=True, max_length=32)
 
-    def __init__(self, user_id, tribe_name):
+    def __init__(self, user_id):
         super().__init__()
-        self.user_id    = str(user_id)
-        self.tribe_name = tribe_name
+        self.user_id = str(user_id)
 
     async def on_submit(self, interaction: discord.Interaction):
         if not await _modal_gate(interaction, self.user_id):
             return
-        if tribe_role_of(self.user_id, self.tribe_name) != "leader":
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Only the leader can transfer leadership.", 0xE74C3C)
-            return
-        target = self.uid_input.value.strip()
-        td     = tribe_data.get(self.tribe_name)
-        if not td:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Tribe no longer exists.", 0xE74C3C)
-            return
-        all_ids = td["roles"]["officer"] + td["roles"]["members"] + td["roles"].get("recruits", [])
-        if target not in all_ids:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That user is not a tribe member.", 0xE74C3C)
-            return
-        async with user_tribe_transaction(self.user_id, self.tribe_name):
-            if tribe_role_of(self.user_id, self.tribe_name) == "leader":
-                _ensure_tribe_fields(td)
-                _tribe_remove_member(td, target, note="was promoted to leader in")
-                _tribe_remove_member(td, self.user_id, note="stepped down and left")
-                td["roles"]["leader"]       = target
-                td["member_since"][target]  = int(time.time())
-                data[self.user_id]["tribe"] = None
-                data[self.user_id]["tribe_left_ts"] = time.time()
-        await smart_update_v2(interaction, build_menu_components(self.user_id, interaction.user.display_name))
+        _tribe_find[self.user_id] = self.name_input.value.strip()
+        await smart_update_v2(interaction, build_tribe_find_components(self.user_id))
 
 class TribeCreateModal(_V2Modal, title="Create a Tribe"):
     name_input = discord.ui.TextInput(
-        label="Tribe Name",
-        placeholder="Enter your tribe name...",
+        label="Tribe name",
+        placeholder="2 to 32 characters",
         required=True,
+        min_length=2,
         max_length=32,
     )
     desc_input = discord.ui.TextInput(
@@ -24951,8 +24717,8 @@ class TribeCreateModal(_V2Modal, title="Create a Tribe"):
         if not await _modal_gate(interaction, self.user_id):
             return
         name = self.name_input.value.strip()
-        if not name:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Enter a tribe name.", 0xE74C3C)
+        if not 2 <= len(name) <= 32:
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} A tribe name has 2 to 32 characters.", 0xE74C3C)
             return
         created = False
         err     = f"{emoji('cross_mark')} Could not create tribe."
@@ -24961,7 +24727,7 @@ class TribeCreateModal(_V2Modal, title="Create a Tribe"):
             if data[self.user_id].get("tribe"):
                 err = f"{emoji('cross_mark')} You're already in a tribe."
             elif name in tribe_data:
-                err = f"{emoji('cross_mark')} Tribe name taken."
+                err = f"{emoji('cross_mark')} That name is taken. Press **Create a tribe** again and pick another."
             else:
                 init_tribe(name, self.user_id)
                 tribe_data[name]["description"] = self.desc_input.value.strip()
@@ -24969,7 +24735,8 @@ class TribeCreateModal(_V2Modal, title="Create a Tribe"):
         if not created:
             await send_ephemeral_v2(interaction, err, 0xE74C3C)
             return
-        await smart_update_v2(interaction, build_tribe_components(self.user_id, name, "main"))
+        await smart_update_v2(interaction, build_tribe_home(self.user_id, "main",
+            f"{emoji('check_mark')} **{name}** is yours! Next: **Manage**, then invite your friends."))
 
 class BanAppealModal(_V2Modal, title="Submit a Ban Appeal"):
     reason_input = discord.ui.TextInput(
@@ -25039,7 +24806,7 @@ class BanAppealModal(_V2Modal, title="Submit a Ban Appeal"):
 
 async def _bj_deal(interaction: discord.Interaction, user_id: str, bet: int) -> None:
     """Deal a blackjack hand for `bet` (already validated as a positive int).
-    Shared by the Deal / Play Again buttons, which reuse the stored standard bet."""
+    Shared by the Deal and Play again buttons, which reuse the remembered bet."""
     cur = _bj_state.get(user_id)
     if cur and not cur.get("done"):
         await send_ephemeral_v2(interaction,
@@ -25086,7 +24853,7 @@ async def _bj_deal(interaction: discord.Interaction, user_id: str, bet: int) -> 
             if st and st.get("hid") == hid and not st.get("done"):
                 if p_bj and d_bj:
                     add_money(user_id, bet, "blackjack: push (both 21)")
-                    st.update({"done": True, "outcome": f"{emoji('handshake')} Push — both blackjack", "net": 0})
+                    st.update({"done": True, "outcome": f"{emoji('handshake')} Both have blackjack", "net": 0})
                 elif p_bj:
                     payout = gamble_cap_payout(user_id, bet, int(bet * 2.5))
                     add_money(user_id, payout, "blackjack: 21")
@@ -25098,40 +24865,6 @@ async def _bj_deal(interaction: discord.Interaction, user_id: str, bet: int) -> 
                     st.update({"done": True, "outcome": f"{emoji('cross_mark')} Dealer blackjack", "net": -bet})
 
     await smart_update_v2(interaction, build_blackjack_panel(user_id))
-
-class BlackjackBetModal(_V2Modal, title="Blackjack — Set Your Bet"):
-    bet_input = discord.ui.TextInput(
-        label="Bet amount (◈)",
-        placeholder="e.g. 1000, 50K, 1M",
-        required=True,
-        max_length=20,
-    )
-
-    def __init__(self, user_id: str):
-        super().__init__()
-        self.user_id = str(user_id)
-        self.bet_input.placeholder = "e.g. 1000, 50K, 1M"
-
-    async def on_submit(self, interaction: discord.Interaction):
-        if not await _modal_gate(interaction, self.user_id):
-            return
-        parsed = parse_amount(self.bet_input.value)
-        if not parsed or parsed <= 0:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Invalid amount.", 0xE74C3C)
-            return
-
-        cur = _bj_state.get(self.user_id)
-        if cur and not cur.get("done"):
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Finish your current hand first.", 0xE74C3C)
-            return
-        _cap = gamble_max_bet(self.user_id)
-        if parsed > _cap:
-            await send_ephemeral_v2(interaction, _bet_cap_msg(_cap, data[self.user_id].get("level", 1)), 0xE74C3C)
-            return
-        # Standard bet: remembered, so Deal / Play Again never ask again.
-        data[self.user_id]["_bj_bet"] = parsed
-        await smart_update_v2(interaction, build_blackjack_panel(self.user_id))
 
 _VERDICT_LABELS = {"agree": f"{emoji('check_mark')} Agreed", "neutral": "`➖` Neutral", "disagree": f"{emoji('cross_mark')} Disagreed"}
 _VERDICT_COLORS = {"agree": 0x2ECC71,   "neutral": 0x95A5A6,    "disagree": 0xE74C3C}
@@ -26468,46 +26201,6 @@ async def guide_cmd(interaction: discord.Interaction):
     await send_v2_followup(interaction, build_collection_components(user_id))
     await check_everything(interaction, user_id)
 
-@bot.tree.command(name="expedition", description="Your tribe's expedition — vote a route, fill the bar together")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-async def expedition_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    await send_v2_followup(interaction, build_expedition_components(user_id))
-    await check_everything(interaction, user_id)
-
-@bot.tree.command(name="servergoal", description="This server's weekly community hunting goal")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-async def servergoal_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    if interaction.guild is None:
-        await send_ephemeral_v2(interaction, "-# Run this in a server to see its goal.", 0xE67E22)
-        return
-    if not FEATURE_SERVER_GOALS:
-        await send_ephemeral_v2(interaction, "-# Server goals aren't active right now.", 0xE67E22)
-        return
-    st = await guild_goal_state(interaction.guild)
-    line = build_guild_goal_line(st) or "-# No goal yet — hunt to kick it off."
-    try:
-        me = await backend.guild_goal_contributors(str(interaction.guild.id),
-                                                   _week_tag(), 1)
-        mine = dict(me).get(str(user_id), 0)
-    except Exception:
-        mine = 0
-    body = (f"### {emoji('earth')} {interaction.guild.name} — Weekly Goal\n{line}\n\n"
-            f"-# Your catches this week: **{mine}**")
-    await send_v2_followup(interaction, [{"type": 17, "accent_color": _accent(user_id),
-        "spoiler": False, "components": [
-            {"type": 10, "content": body},
-            {"type": 14, "divider": True, "spacing": 1},
-            {"type": 1, "components": [
-                {"type": 2, "style": 3, "label": "Hunt", "custom_id": f"hunt:again:{user_id}"},
-                {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]},
-        ]}])
-
 @bot.tree.command(name="color", description="Change your color for containers")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
@@ -26696,50 +26389,126 @@ async def quests_cmd(interaction: discord.Interaction):
 # /tribe  — command group
 # ─────────────────────────────────────────────
 
-def build_no_tribe_components(user_id: str) -> list:
-    """What a tribeless player sees when they open Tribe — what a tribe is, and
-    the ways in (accept an invite from Mail, or found one)."""
-    tribe_inv = data[user_id].get("tribe_inv")
-    invite_line = ""
-    if tribe_inv and tribe_inv in tribe_data:
-        invite_line = (f"\n\n{emoji('mail')} **You have a pending invite to {tribe_inv}!** "
-                       f"Open **Mail** to accept it.")
-    body = (
-        f"### {TRIBE_EMOJIS['tribe']} You're not in a tribe yet\n"
-        "Tribes are hunting crews: shared **XP / sell / luck boosts**, weekly contracts, "
-        "expeditions and a tribe leaderboard.\n\n"
-        "**How to join one**\n"
-        f"{emoji('mail')} Get **invited** by a tribe leader or officer — the invite lands in your **Mail**.\n"
-        f"{TRIBE_EMOJIS['tribe']} Or **create your own** with the button below "
-        f"(or </tribe create:{COMMAND_ID.get('tribe','0')}>) and invite friends."
-        f"{invite_line}"
-    )
-    row = [{"type": 2, "style": 3, "label": "Create Tribe", "emoji": emoji_partial('tribe'),
-            "custom_id": f"tribe_create:{user_id}"}]
-    if invite_line:
-        row.append({"type": 2, "style": 1, "label": "Open Mail", "emoji": emoji_partial('mail'),
-                    "custom_id": f"nav:mail:{user_id}"})
+def build_no_tribe_components(user_id: str, note: str = "") -> list:
+    """/tribe without a tribe: accept an open invite, start your own, or look around."""
+    inv = data[user_id].get("tribe_inv")
+    td  = tribe_data.get(inv) if inv else None
+    if td:
+        _ensure_tribe_fields(td)
+        body = (f"### {TRIBE_EMOJIS['invite']} {inv} wants you!\n"
+                f"You have an **invite** to join this tribe.\n"
+                f"-# Level {td['level']} · {len(tribe_roster(inv))}/{td['max_members']} members · "
+                f"led by `{get_username(td['roles']['leader'])}`")
+        rows = [{"type": 1, "components": [
+            {"type": 2, "style": 3, "label": "Join", "emoji": emoji_partial('check_mark'),
+             "custom_id": f"tribe_invite_accept:{user_id}:{inv}"},
+            {"type": 2, "style": 4, "label": "Decline", "emoji": emoji_partial('cross_mark'),
+             "custom_id": f"tribe_invite_decline:{user_id}:{inv}"},
+            {"type": 2, "style": 2, "label": "View", "custom_id": f"tribeinfo:main:{_tribe_ref(inv)}:{user_id}"}]}]
+    else:
+        body = (f"### {TRIBE_EMOJIS['tribe']} You're not in a tribe yet\n"
+                "A tribe is a crew of hunters. You share **Luck, Sell and XP boosts**, weekly goals, a boss and a chest.\n\n"
+                "**Create** your own and invite friends, or find a tribe and ask its leader for an **invite**.")
+        rows = []
+    ok, wait = _tribe_rejoin_ok(user_id)
+    if not ok:
+        body += f"\n-# You left a tribe recently. You can join one again <t:{int(time.time() + wait)}:R>."
+    rows.append({"type": 1, "components": [
+        {"type": 2, "style": 2 if td else 3, "label": "Create a tribe", "emoji": emoji_partial('tribe'),
+         "custom_id": f"tribe_create:{user_id}"},
+        {"type": 2, "style": 2 if td else 1, "label": "Find a tribe", "emoji": {"name": "🔎"}, "custom_id": f"tfind:page:0:{user_id}"}]})
+    foot = ui_footer(user_id)
+    if FEATURE_SERVER_GOALS:
+        foot["components"].insert(0, {"type": 2, "style": 2, "label": "Server goal", "emoji": emoji_partial('earth'),
+                                      "custom_id": f"sgoal:view:{user_id}"})
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": body},
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": row},
-        ui_footer(user_id),
-    ]}]
+        *([{"type": 10, "content": note}] if note else []), {"type": 10, "content": body}, *rows, foot]}]
+
+
+def build_tribe_home(user_id: str, page: str = "main", note: str = "") -> list:
+    """Your tribe, or the way into one: whatever /tribe should show this player right now."""
+    name = data[user_id].get("tribe")
+    if name and name in tribe_data:
+        return build_tribe_components(user_id, name, page, note=note)
+    return build_no_tribe_components(user_id, note)
+
+
+_TRIBE_FIND_PAGE = 5
+_tribe_find: dict[str, str] = {}      # viewer uid -> what they searched for
+
+
+def _tribe_search(text: str = "") -> list[str]:
+    """Tribe names holding `text`: the ones with room first, then the highest level."""
+    t = (text or "").strip().lower()
+    def key(n):
+        td = tribe_data[n]
+        return (len(tribe_roster(n)) >= td.get("max_members", 10), -td.get("level", 1), -td.get("xp", 0), n)
+    return sorted((n for n in tribe_data if t in n.lower() and tribe_roster(n)), key=key)
+
+
+def build_tribe_find_components(user_id: str, page: int = 0) -> list:
+    """Every tribe, five at a time, or the ones matching the last search."""
+    q     = _tribe_find.get(user_id, "")
+    names = _tribe_search(q)
+    pages = max(1, -(-len(names) // _TRIBE_FIND_PAGE))
+    page  = max(0, min(page, pages - 1))
+    head  = f"### {{}} Tribes ({len(names):,})\n".format("🔎")
+    head += (f"-# Matching “{q}”." if q else "-# You join by invite: open a tribe and ask its leader or an officer.")
+    nav   = [{"type": 2, "style": 1, "label": "Search", "emoji": {"name": "🔎"}, "custom_id": f"tfind:search:{user_id}"}]
+    if q:
+        nav.append({"type": 2, "style": 2, "label": "Show all", "custom_id": f"tfind:all:{user_id}"})
+    if pages > 1:
+        nav += [{"type": 2, "style": 2, "label": "◀", "custom_id": f"tfind:page:{page - 1}:{user_id}", "disabled": page == 0},
+                {"type": 2, "style": 2, "label": "▶", "custom_id": f"tfind:page:{page + 1}:{user_id}", "disabled": page >= pages - 1}]
+    comps = [{"type": 10, "content": head}, {"type": 1, "components": nav}]
+    for n in names[page * _TRIBE_FIND_PAGE:(page + 1) * _TRIBE_FIND_PAGE]:
+        td, size = tribe_data[n], len(tribe_roster(n))
+        cap = td.get("max_members", 10)
+        em  = _tribe_emblem(td)
+        comps.append({"type": 9, "components": [{"type": 10, "content":
+            f"{em + ' ' if em else ''}**{n}** · Level {td.get('level', 1)}\n"
+            f"-# {'Full' if size >= cap else 'Has room'} ({size}/{cap}) · led by `{get_username(td['roles']['leader'])}`"}],
+            "accessory": {"type": 2, "style": 2, "label": "View", "custom_id": f"tribeinfo:main:{_tribe_ref(n)}:{user_id}"}})
+    if not names:
+        comps.append({"type": 10, "content": "No tribe has that name. Try fewer letters." if q else "There are no tribes yet. Create the first one!"})
+    elif pages > 1:
+        comps.append({"type": 10, "content": f"-# Page {page + 1} of {pages}"})
+    comps.append(ui_footer(user_id, back=f"nav:tribe:{user_id}", back_label="◀ My tribe" if data[user_id].get("tribe") else "◀ Back"))
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+
+
+async def build_server_goal_components(user_id: str, guild) -> list:
+    """This server's weekly hunting goal and your part in it."""
+    rows = [{"type": 1, "components": [
+        {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial('bow'), "custom_id": f"hunt:again:{user_id}"},
+        {"type": 2, "style": 2, "label": "Refresh", "emoji": emoji_partial('refresh'), "custom_id": f"sgoal:view:{user_id}"}]},
+        ui_footer(user_id, back=f"nav:tribe:{user_id}", back_label="◀ Tribe")]
+    if not FEATURE_SERVER_GOALS:
+        body, rows = f"### {emoji('earth')} Server goal\nServer goals are switched off right now.", rows[1:]
+    elif guild is None:
+        body, rows = f"### {emoji('earth')} Server goal\nEvery server has its own weekly goal. Open this **in a server** to see it.", rows[1:]
+    else:
+        line = build_guild_goal_line(await guild_goal_state(guild)) or "No goal yet this week. The first hunt starts it."
+        try:
+            mine = dict(await backend.guild_goal_contributors(str(guild.id), _week_tag(), 1)).get(str(user_id), 0)
+        except Exception:
+            mine = 0
+        body = (f"### {emoji('earth')} {guild.name} — Weekly goal\n{line}\n\n"
+                f"Your catches this week: **{mine:,}**\n-# Every animal anyone here catches counts.")
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False,
+             "components": [{"type": 10, "content": body}, *rows]}]
+
 
 async def _tribe_menu_send(interaction: discord.Interaction, user_id: str):
     """Render the tribe panel (or the 'no tribe' prompt) on a deferred interaction."""
-    tribe_nm  = data[user_id].get("tribe")
-    if not tribe_nm or tribe_nm not in tribe_data:
-        await send_v2_followup(interaction, build_no_tribe_components(user_id))
-        return
-    await send_v2_followup(interaction, build_tribe_components(user_id, tribe_nm, "main"))
+    await send_v2_followup(interaction, build_tribe_home(user_id))
 
 TRIBE_LIST_PER_PAGE = 10
 
 
 def _tribe_member_line(uid: str, role: str) -> str:
     return (f"{_TRIBE_ROLE_ICON.get(role, '`🧑`')} `{get_username(uid)}`{featured_badge_suffix(uid)} — "
-            f"Lv. {data.get(uid, {}).get('level', '?')}")
+            f"Lv. {data.get(uid, {}).get('level', 1):,}")
 
 
 def _tribe_ref(tribe_name: str) -> str:
@@ -26748,7 +26517,7 @@ def _tribe_ref(tribe_name: str) -> str:
 
 
 def build_tribe_info_components(user_id: str, tribe_name: str, page: int | None = None) -> list:
-    """/tribe info: the tribe at a glance with its top five; with `page`, the whole roster ten at a time."""
+    """Any tribe from the outside: at a glance with its top five; with `page`, the whole roster ten at a time."""
     td = tribe_data[tribe_name]
     _ensure_tribe_fields(td)
     roster = tribe_roster(tribe_name)
@@ -26780,158 +26549,186 @@ def build_tribe_info_components(user_id: str, tribe_name: str, page: int | None 
             "**Highest levels**\n" + "\n".join(_tribe_member_line(uid, role) for uid, role in top))
         comps = [
             {"type": 10, "content": title},
-            {"type": 1, "components": [_b(f"Members ({len(roster)}/{td['max_members']})", 0)]},
+            {"type": 1, "components": [_b(f"Members ({len(roster)}/{td['max_members']})", 0),
+                                       {"type": 2, "style": 2, "label": "All tribes", "emoji": {"name": "🔎"},
+                                        "custom_id": f"tfind:page:0:{user_id}"},
+                                       {"type": 2, "style": 2, "label": "My tribe" if data.get(user_id, {}).get("tribe") else "◀ Back",
+                                        "custom_id": f"nav:tribe:{user_id}"}]},
             {"type": 10, "content": body},
         ]
+        if not data.get(user_id, {}).get("tribe"):          # the way in: tap the name to open their profile and message them
+            comps.append({"type": 10, "content": "-# This tribe is full right now." if len(roster) >= td["max_members"] else
+                          f"Want in? Ask <@{td['roles']['leader']}> or an officer for an invite."})
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+
+def _tribe_invite_block(inviter_id: str, tribe_name: str, target_id: str) -> str | None:
+    """Why this invite can't go out right now, or None. Read again inside the transaction."""
+    if target_id == inviter_id:
+        return "You can't invite yourself."
+    td = tribe_data.get(tribe_name)
+    if not td:
+        return "That tribe is gone."
+    if tribe_role_of(inviter_id, tribe_name) not in ("leader", "officer"):
+        return "Only the leader or officers can invite."
+    if target_id not in data:
+        return "That player hasn't started Idle Hunter yet. Ask them to use `/hunt` once, then invite them."
+    _ensure_tribe_fields(td)
+    if _tribe_is_banned(td, target_id):
+        return "That player is banned from your tribe. Unban them first."
+    if data[target_id].get("tribe") in tribe_data:
+        return "That player is already in a tribe."
+    if data[target_id].get("tribe_inv") in tribe_data:
+        return "That player already has a pending invite."
+    if len(tribe_roster(tribe_name)) >= td["max_members"]:
+        return "Your tribe is full."
+    ok, wait = _tribe_rejoin_ok(target_id)
+    if not ok:
+        return f"That player left a tribe recently. Invite them again <t:{int(time.time() + wait)}:R>."
+    return None
+
 
 async def _tribe_do_invite(inviter_id: str, tribe_name: str,
                            target_id: str, inviter_name: str) -> tuple[bool, str]:
-    """Shared invite flow used by both /tribe invite and the panel's invite modal."""
+    """Send a tribe invite (user picker or typed user ID). Returns (ok, message)."""
     inviter_id, target_id = str(inviter_id), str(target_id)
     if not target_id.isdigit():
-        return False, f"{emoji('cross_mark')} Invalid user ID."
-    if target_id == inviter_id:
-        return False, f"{emoji('cross_mark')} You can't invite yourself."
-    if tribe_name not in tribe_data:
-        return False, f"{emoji('cross_mark')} Tribe not found."
-    td = tribe_data[tribe_name]
-    if td["roles"]["leader"] != inviter_id and inviter_id not in td["roles"].get("officer", []):
-        return False, f"{emoji('cross_mark')} Only the leader or officers can invite."
-    if target_id not in data:
-        return False, f"{emoji('cross_mark')} That player hasn't started Idle Hunter yet."
-    _ensure_tribe_fields(td)
-    if _tribe_is_banned(td, target_id):
-        return False, f"{emoji('cross_mark')} That player is banned from your tribe. Unban them first."
-    if data[target_id].get("tribe"):
-        return False, f"{emoji('cross_mark')} That player is already in a tribe."
-    if data[target_id].get("tribe_inv"):
-        return False, f"{emoji('cross_mark')} That player already has a pending invite."
-    if len(tribe_roster(tribe_name)) >= td["max_members"]:
-        return False, f"{emoji('cross_mark')} Your tribe is full."
-    _ok, _wait = _tribe_rejoin_ok(target_id)
-    if not _ok:
-        return False, f"{emoji('cross_mark')} That player left a tribe recently — invite them again <t:{int(time.time()+_wait)}:R>."
-    td.setdefault("invites", []).append(target_id)
-    async with user_tribe_transaction(inviter_id, tribe_name):
-        data[target_id]["tribe_inv"]      = tribe_name
-        data[target_id]["tribe_inv_read"] = False
+        return False, f"{emoji('cross_mark')} That isn't a user ID."
+    why = _tribe_invite_block(inviter_id, tribe_name, target_id)
+    if not why:
+        async with user_tribe_transaction(inviter_id, tribe_name):
+            why = _tribe_invite_block(inviter_id, tribe_name, target_id)      # anything may have changed while we waited
+            if not why:
+                inv = tribe_data[tribe_name].setdefault("invites", [])
+                if target_id not in inv:
+                    inv.append(target_id)
+                data[target_id]["tribe_inv"]      = tribe_name
+                data[target_id]["tribe_inv_read"] = False
+                mark_user_dirty(target_id)
+    if why:
+        return False, f"{emoji('cross_mark')} {why}"
     bot.loop.create_task(_dm_user_v2(
         target_id,
         [{"type": 17, "accent_color": _accent(inviter_id), "spoiler": False,
-          "components": [{"type": 10, "content":
-              f"### {TRIBE_EMOJIS['invite']} Tribe Invite\n"
-              f"You've been invited to **{tribe_name}** by **{inviter_name}**!\n\n"
-              f"-# Use </mail:{COMMAND_ID.get('mail','0')}> to accept or decline."
-          }]}],
+          "components": [
+              {"type": 10, "content":
+                  f"### {TRIBE_EMOJIS['invite']} Tribe invite\n"
+                  f"**{inviter_name}** invited you to join **{tribe_name}**!\n"
+                  f"-# You can also answer later with </tribe:{COMMAND_ID.get('tribe', '0')}>."},
+              {"type": 1, "components": [
+                  {"type": 2, "style": 3, "label": "Join", "custom_id": f"tribe_invite_accept:{target_id}:{tribe_name}"},
+                  {"type": 2, "style": 4, "label": "Decline", "custom_id": f"tribe_invite_decline:{target_id}:{tribe_name}"}]}]}],
         "Tribe invite",
     ))
     return True, f"{emoji('check_mark')} Invite sent to <@{target_id}>."
 
-tribe_group = app_commands.Group(
-    name="tribe",
-    description="Create, view and manage your tribe",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
-)
 
-@tribe_group.command(name="menu", description="View your tribe and its options")
-async def tribe_menu_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    await _tribe_menu_send(interaction, user_id)
-
-@tribe_group.command(name="create", description="Create a new tribe")
-@app_commands.describe(name="Tribe name (2–32 characters)", description="Optional description")
-async def tribe_create_cmd(interaction: discord.Interaction, name: str, description: str = ""):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    if data[user_id].get("tribe"):
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You're already in a tribe.", 0xE74C3C)
-        return
-    if data[user_id].get("tribe_inv"):
-        await send_ephemeral_v2(interaction,
-            f"{emoji('cross_mark')} Resolve your pending invite first — </mail:{COMMAND_ID.get('mail','0')}>.", 0xF1C40F)
-        return
-    name = name.strip()
-    if not 2 <= len(name) <= 32:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Tribe name must be 2–32 characters.", 0xE74C3C)
-        return
-    if name in tribe_data:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That tribe name is already taken.", 0xE74C3C)
-        return
-    init_tribe(name, user_id)
-    tribe_data[name]["description"] = description.strip()[:200] or None
-    await send_v2_followup(interaction, build_tribe_components(user_id, name, "main"))
-
-@tribe_group.command(name="invite", description="Invite a player to your tribe")
-@app_commands.describe(user="The player to invite")
-async def tribe_invite_cmd(interaction: discord.Interaction, user: discord.User):
-    inviter_id = await _common_init(interaction)
-    if not inviter_id: return
-    tribe_nm = data[inviter_id].get("tribe")
-    if not tribe_nm or tribe_nm not in tribe_data:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You're not in a tribe.", 0xE74C3C)
-        return
-    ok, msg = await _tribe_do_invite(inviter_id, tribe_nm, str(user.id), interaction.user.display_name)
-    await send_ephemeral_v2(interaction, msg, 0x2ECC71 if ok else 0xE74C3C)
-
-@tribe_group.command(name="leave", description="Leave your current tribe")
-@app_commands.describe(new_leader="Who becomes leader — required if you lead a tribe with other members")
-async def tribe_leave_cmd(interaction: discord.Interaction, new_leader: discord.User = None):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    tribe_nm = data[user_id].get("tribe")
-    if not tribe_nm or tribe_nm not in tribe_data:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You're not in a tribe.", 0xE74C3C)
-        return
-    td      = tribe_data[tribe_nm]
-    _ensure_tribe_fields(td)
-    total_m = len(tribe_roster(tribe_nm))
-    is_ldr  = td["roles"]["leader"] == user_id
-
-    if is_ldr and total_m > 1:
-        if new_leader is None:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} You lead this tribe. Re-run `/tribe leave` with `new_leader` set to an existing "
-                "member, or hand it off from `/tribe menu` → Actions.", 0xE74C3C)
-            return
-        nl = str(new_leader.id)
-        if nl not in (td["roles"]["officer"] + td["roles"]["members"] + td["roles"].get("recruits", [])):
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That player isn't in your tribe.", 0xE74C3C)
-            return
-        async with user_tribe_transaction(user_id, tribe_nm):
-            _tribe_remove_member(td, nl, note="was promoted to leader in")
-            _tribe_remove_member(td, user_id, note="stepped down and left")
-            td["roles"]["leader"]  = nl
-            td["member_since"][nl] = int(time.time())
-            data[user_id]["tribe"] = None
-            data[user_id]["tribe_left_ts"] = time.time()
-        await send_ephemeral_v2(interaction,
-            f"{emoji('check_mark')} You left **{tribe_nm}**. <@{nl}> is now the leader.", 0x2ECC71)
-        return
-
-    async with user_tribe_transaction(user_id, tribe_nm):
-        if is_ldr and total_m == 1:
-            tribe_data.pop(tribe_nm, None)
-        else:
+async def _tribe_leave(user_id: str, tribe_name: str, new_leader: str | None = None) -> tuple[bool, str]:
+    """Leave (the last member deletes the tribe; a leader with members must name the next one). Returns (ok, message)."""
+    async with user_tribe_transaction(user_id, tribe_name):
+        td = tribe_data.get(tribe_name)
+        if not td or data[user_id].get("tribe") != tribe_name:
+            return False, f"{emoji('cross_mark')} You're not in that tribe any more."
+        _ensure_tribe_fields(td)
+        msg = f"{emoji('check_mark')} You left **{tribe_name}**."
+        if tribe_role_of(user_id, tribe_name) != "leader":
             _tribe_remove_member(td, user_id, note="left")
-        data[user_id]["tribe"] = None
+        elif len(tribe_roster(tribe_name)) == 1:
+            tribe_data.pop(tribe_name, None)
+            msg = f"{emoji('check_mark')} You left, and **{tribe_name}** is gone."
+        elif not new_leader:
+            return False, f"{emoji('cross_mark')} You lead this tribe. Choose who leads it next."
+        elif tribe_role_of(new_leader, tribe_name) in (None, "leader"):
+            return False, f"{emoji('cross_mark')} That player isn't in your tribe any more. Choose someone else."
+        else:
+            _tribe_remove_member(td, new_leader, note="was promoted to leader in")
+            _tribe_remove_member(td, user_id, note="stepped down and left")
+            td["roles"]["leader"]         = new_leader
+            td["member_since"][new_leader] = int(time.time())
+            msg += f" <@{new_leader}> is the leader now."
+        data[user_id]["tribe"]         = None
         data[user_id]["tribe_left_ts"] = time.time()
-    await send_ephemeral_v2(interaction, f"{emoji('check_mark')} You left **{tribe_nm}**.", 0x2ECC71)
+    return True, msg
 
-@tribe_group.command(name="info", description="View info about a tribe")
-@app_commands.describe(name="Tribe name (defaults to your own tribe)")
-async def tribe_info_cmd(interaction: discord.Interaction, name: str = None):
+
+async def _tribe_member_action(user_id: str, tribe_name: str, act: str, target: str) -> tuple[bool, str]:
+    """promote / demote / transfer (leader only), kick / ban / unban (leader or officer). Roles are read under the lock."""
+    async with user_tribe_transaction(user_id, tribe_name):
+        td = tribe_data.get(tribe_name)
+        mine, theirs = tribe_role_of(user_id, tribe_name), tribe_role_of(target, tribe_name)
+        who = f"`{get_username(target)}`"
+        if not td or mine not in ("leader", "officer") or (act in ("promote", "demote", "transfer") and mine != "leader"):
+            return False, f"{emoji('cross_mark')} You no longer have permission to do that in this tribe."
+        roles = td["roles"]
+        if act == "promote" and target in roles["members"]:
+            roles["members"].remove(target)
+            roles["officer"].append(target)
+            return True, f"{emoji('check_mark')} {who} is an officer now."
+        if act == "demote" and target in roles["officer"]:
+            roles["officer"].remove(target)
+            roles["members"].append(target)
+            return True, f"{emoji('check_mark')} {who} is a member again."
+        if act == "transfer" and target in roles["officer"]:         # only an officer can be handed the tribe
+            roles["officer"].remove(target)
+            roles["leader"] = target
+            if user_id not in roles["officer"]:
+                roles["officer"].append(user_id)
+            return True, f"{emoji('check_mark')} {who} leads the tribe now. You are an officer."
+        if act == "unban" and target in td.get("banned", []):
+            td["banned"].remove(target)
+            return True, f"{emoji('check_mark')} {who} can be invited again."
+        if act in ("kick", "ban") and target != user_id and _tribe_can_manage(mine, theirs):
+            _tribe_remove_member(td, target, note="was kicked from" if act == "kick" else "was banned from")
+            if target in data:
+                data[target]["tribe"] = None
+                if act == "kick":
+                    data[target]["tribe_inv"] = None
+                data[target]["tribe_left_ts"] = time.time()
+                mark_user_dirty(target)
+            if act == "ban" and target not in td.setdefault("banned", []):
+                td["banned"].append(target)
+            return True, f"{emoji('check_mark')} {who} was {'kicked' if act == 'kick' else 'banned'}."
+    return False, f"{emoji('cross_mark')} That can't be done any more. The member list just changed."
+
+
+_TRIBE_ASK = {"kick": ("Kick", "They have to be invited again to come back."),
+              "ban": ("Ban", "They can't be invited until you unban them."),
+              "transfer": ("Make leader", "You become an officer. Only the new leader can undo this.")}
+
+
+def _tribe_ask_components(user_id: str, tribe_name: str, act: str, target: str) -> list:
+    label, why = _TRIBE_ASK[act]
+    q = f"Make `{get_username(target)}` the leader of {tribe_name}?" if act == "transfer" else f"{label} `{get_username(target)}`?"
+    return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
+        {"type": 10, "content": f"### {q}\n{why}"},
+        {"type": 1, "components": [
+            {"type": 2, "style": 4, "label": label, "custom_id": f"tribe:memdo:{act}:{target}:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"tribe:nav:member-{target}:{user_id}"}]}]}]
+
+
+@bot.tree.command(name="tribe", description="Your tribe: members, goals and boosts, or find one to join")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+@app_commands.describe(name="Look up another tribe (leave empty for yours)")
+async def tribe_cmd(interaction: discord.Interaction, name: str = ""):
     user_id = await _common_init(interaction)
     if not user_id: return
-    target = name or data[user_id].get("tribe")
-    if not target or target not in tribe_data:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Tribe not found.", 0xE74C3C)
+    want = name.strip()
+    if not want:
+        await _tribe_menu_send(interaction, user_id)
         return
-    await send_v2_followup(interaction, build_tribe_info_components(user_id, target))
+    hit = want if want in tribe_data else next((n for n in tribe_data if n.lower() == want.lower()), None)
+    if hit is None:
+        found = _tribe_search(want)
+        hit = found[0] if len(found) == 1 else None
+    if hit:
+        await send_v2_followup(interaction, build_tribe_info_components(user_id, hit))
+        return
+    _tribe_find[user_id] = want[:32]
+    await send_v2_followup(interaction, build_tribe_find_components(user_id))
 
-bot.tree.add_command(tribe_group)
+@tribe_cmd.autocomplete("name")
+async def _tribe_name_autocomplete(interaction: discord.Interaction, current: str):
+    return [app_commands.Choice(name=n[:100], value=n[:100]) for n in _tribe_search(current)[:25]]
 
 # ─────────────────────────────────────────────
 # /market  — player market: crates + trophies, paid in ◈ (2026-09-27)
@@ -27025,7 +26822,39 @@ def _market_sellable(user_id: str) -> list[tuple[str, str, int]]:
             if c > 0 and ITEMS.get(n, {}).get("tradable")]
     return out
 
-async def market_create_listing(user_id: str, item: str, qty: int, price: int) -> tuple[bool, str]:
+def _market_draft(user_id: str, item: str, kind: str, qty: int = 1) -> dict:
+    """The listing `qty` of an item would become, without taking anything out of the bag."""
+    lst = {"seller": user_id, "kind": kind, "item": item, "qty": qty}
+    if kind == "crate":                        # the crates with the lowest level are sold first (take_crate_levels)
+        _stamp_bag(user_id, "crate")
+        lv, left = {}, qty
+        for k, n in sorted((data[user_id].get("crate_lv") or {}).get(item, {}).items(), key=lambda kv: int(kv[0])):
+            if left > 0 and n > 0:
+                lv[k] = min(n, left)
+                left -= lv[k]
+        lst["lv"] = lv or {str(data[user_id].get("level", 1)): qty}
+    return lst
+
+
+def _market_cheapest(item: str, kind: str, skip_seller: str = "") -> int | None:
+    return next((l["price"] for l in _market_live(kind) if l["item"] == item and l["seller"] != skip_seller), None)
+
+
+def _market_suggest(draft: dict) -> int:
+    """A sensible price each: what other hunters ask for it now, else what one is worth. Never above the highest price,
+    never under half its worth, and a round number."""
+    cap   = market_price_cap(draft)
+    worth = max(1, cap // MARKET_PRICE_CAP_X)
+    other = _market_cheapest(draft["item"], draft["kind"], draft["seller"])
+    p     = min(cap, max(other, worth // 2, 1)) if other else worth
+    unit  = 10 ** max(0, len(str(p)) - 3)
+    return max(1, p // unit * unit)
+
+
+async def market_create_listing(user_id: str, item: str, qty: int, price: int,
+                                had: int | None = None) -> tuple[bool, str]:
+    """`had`: how many the seller owned when the button was drawn, so a double click lists once."""
+    seen_have = had
     name, kind = _market_canon(item)
     if not name:
         return False, "You can only sell **crates**, **Mythical trophies**, or tradable **items** on the market."
@@ -27039,9 +26868,11 @@ async def market_create_listing(user_id: str, item: str, qty: int, price: int) -
     listing = None
     async with user_transaction(user_id):
         if sum(1 for l in _market.values() if l["seller"] == user_id) >= MARKET_MAX_LISTINGS:
-            return False, f"You already have **{MARKET_MAX_LISTINGS}** listings — cancel one in `/market listings`."
+            return False, f"You already have **{MARKET_MAX_LISTINGS}** listings. Cancel one in **My listings** first."
         inv  = _market_inv(user_id, kind)
         have = int(inv.get(name, 0))
+        if seen_have is not None and have != seen_have:
+            return False, f"You have **{have}× {name}** now. Check the amount and list again."
         if have < qty:
             return False, f"You only have **{have}× {name}**."
         had    = dict((data[user_id].get("crate_lv") or {}).get(name, {}))
@@ -27077,14 +26908,15 @@ async def market_create_listing(user_id: str, item: str, qty: int, price: int) -
     analytics(user_id, "market_list", item=name, qty=qty, price=price)
     return True, listing["id"]
 
-async def market_buy(buyer_id: str, listing_id: str, qty: int | None) -> tuple[bool, str]:
-    """Buy `qty` (None = all remaining) from a listing. Returns (ok, message)."""
+async def market_buy(buyer_id: str, listing_id: str, qty: int | None, left_was: int | None = None) -> tuple[bool, str]:
+    """Buy `qty` (None = all remaining) from a listing. Returns (ok, message). `left_was`: how many were for sale when
+    the button was drawn, so a double click (or someone buying in between) never buys more than you agreed to."""
     lst = _market.get(listing_id)
     if not lst or lst["expires_ts"] <= time.time() or lst.get("pending"):
         return False, "That listing is gone — someone beat you to it, or it expired."
     seller = lst["seller"]
     if seller == buyer_id:
-        return False, "That's your own listing — cancel it in `/market listings` instead."
+        return False, "That's your own listing. Cancel it in **My listings** instead."
     block = _market_account_block(buyer_id, selling=False)
     if block:
         return False, block
@@ -27102,6 +26934,8 @@ async def market_buy(buyer_id: str, listing_id: str, qty: int | None) -> tuple[b
         if _market_overpriced(lst):         # listed before there was a highest price
             return False, (f"That listing asks more than the highest price for **{lst['item']}** "
                            f"(**◈ {market_price_cap(lst):,}** each), so it can't be bought.")
+        if left_was is not None and lst["qty"] != left_was:
+            return False, f"That listing just changed: **{lst['qty']}× {lst['item']}** left. Open it again to buy."
         n     = lst["qty"] if qty is None else max(1, min(int(qty), lst["qty"]))
         if lst["kind"] == "item":
             room = ITEM_STACK_CAP - int(data[buyer_id].get("items", {}).get(lst["item"], 0))
@@ -27208,6 +27042,18 @@ def _market_cancel_for_reset(user_id: str) -> None:
             pass
 
 # ── panels ──────────────────────────────────────────────────────
+def _market_tabs(user_id: str, tab: str) -> dict:
+    n = sum(1 for l in _market.values() if l["seller"] == user_id)
+    return {"type": 1, "components": [
+        {"type": 2, "style": 1 if t == tab else 2, "label": lbl, "custom_id": f"market:tab:{t}:{user_id}"}
+        for t, lbl in (("browse", "Browse"), ("sell", "Sell"), ("mine", f"My listings ({n})"))]}
+
+
+def _market_ref(item: str) -> str:
+    """A short stand-in for an item's name inside a button id."""
+    return hashlib.sha1(item.encode()).hexdigest()[:8]
+
+
 def build_market_components(user_id: str, note: str = "") -> list:
     st   = _market_view.setdefault(user_id, {"filter": "all", "page": 0})
     kind = st.get("filter", "all")
@@ -27216,27 +27062,28 @@ def build_market_components(user_id: str, note: str = "") -> list:
     page  = max(0, min(st.get("page", 0), pages - 1))
     st["page"] = page
     head = (f"### {emoji('shop')} Market · ◈ {data[user_id]['money']:,}\n"
-            f"-# Sold by other hunters · {int(MARKET_TAX * 100)}% of every sale is burned")
+            f"-# Sold by other hunters, cheapest first.")
     if note:
         head += f"\n\n{note}"
     comps: list = [
         {"type": 10, "content": head},
+        _market_tabs(user_id, "browse"),
         {"type": 1, "components": [{"type": 3, "custom_id": f"market:filter:{user_id}",
             "placeholder": "Show…", "min_values": 1, "max_values": 1,
             "options": [{"label": lbl, "value": k, "default": k == kind} for k, lbl in _MARKET_FILTERS.items()]}]},
-        {"type": 1, "components": [
+    ]
+    if pages > 1:
+        comps.append({"type": 1, "components": [
             {"type": 2, "style": 2, "label": "◀", "custom_id": f"market:page:{page - 1}:{user_id}", "disabled": page == 0},
             {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"market:noop:{user_id}", "disabled": True},
-            {"type": 2, "style": 2, "label": "▶", "custom_id": f"market:page:{page + 1}:{user_id}", "disabled": page >= pages - 1},
-            {"type": 2, "style": 1, "label": "My Listings", "custom_id": f"market:mine:{user_id}"},
-        ]},
-    ]
+            {"type": 2, "style": 2, "label": "▶", "custom_id": f"market:page:{page + 1}:{user_id}", "disabled": page >= pages - 1}]})
     if not rows:
-        comps.append({"type": 10, "content": "-# Nothing listed here right now. List something with `/market sell`."})
+        what = "" if kind == "all" else f" under **{_MARKET_FILTERS[kind]}**"
+        comps.append({"type": 10, "content": f"Nothing is for sale{what} right now. Be the first: press **Sell**."})
     for l in rows[page * _MARKET_PAGE:(page + 1) * _MARKET_PAGE]:
         # The Buy page has the rest: the seller, what it does and how many you own.
         lvl = f" · {listing_level_text(l)}" if l["kind"] == "crate" else ""
-        text = (f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']} · **◈ {l['price']:,}**\n"
+        text = (f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']:,} · **◈ {l['price']:,}**\n"
                 f"-# ends <t:{int(l['expires_ts'])}:R>{lvl}")
         mine = l["seller"] == user_id
         acc = ({"type": 2, "style": 4, "label": "Cancel", "custom_id": f"market:cancel:{l['id']}:{user_id}"}
@@ -27246,6 +27093,76 @@ def build_market_components(user_id: str, note: str = "") -> list:
     comps.append(ui_footer(user_id))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
+
+def build_market_sell_components(user_id: str, note: str = "", page: int = 0) -> list:
+    """The Sell tab: choose something you own."""
+    n_mine = sum(1 for l in _market.values() if l["seller"] == user_id)
+    block  = _market_account_block(user_id, selling=True)
+    have   = _market_sellable(user_id)
+    comps  = [{"type": 10, "content": f"### {emoji('shop')} Sell on the market" + (f"\n{note}" if note else "")},
+              _market_tabs(user_id, "sell")]
+    hunt   = {"type": 1, "components": [{"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"),
+                                         "custom_id": f"hunt:again:{user_id}"}]}
+    if block:
+        comps += [{"type": 10, "content": block}, hunt]
+    elif n_mine >= MARKET_MAX_LISTINGS:
+        comps.append({"type": 10, "content": f"You already have **{n_mine}** listings, the most you can have. "
+                                             f"Cancel one in **My listings** or wait until something sells."})
+    elif not have:
+        comps += [{"type": 10, "content": "You have nothing to sell yet. Hunting drops **crates**, and mythic creatures drop "
+                                          "**trophies**. Both sell here."}, hunt]
+    else:
+        pages = -(-len(have) // 25)
+        page  = max(0, min(page, pages - 1))
+        kinds = {"crate": "Crate", "trophy": "Trophy", "item": "Item"}
+        comps += [{"type": 10, "content": "Choose what to sell. You set the price next."},
+                  {"type": 1, "components": [{"type": 3, "custom_id": f"market:pick:{user_id}",
+                    "placeholder": "Choose something you own…", "min_values": 1, "max_values": 1,
+                    "options": [{"label": f"{n} ×{q:,}", "value": n, "emoji": emoji_partial(_market_icon(n, k)),
+                                 "description": f"{kinds[k]} · worth about ◈ {market_price_cap(_market_draft(user_id, n, k)) // MARKET_PRICE_CAP_X:,}"}
+                                for n, k, q in have[page * 25:(page + 1) * 25]]}]}]
+        if pages > 1:
+            comps.append({"type": 1, "components": [
+                {"type": 2, "style": 2, "label": "◀", "custom_id": f"market:sellpage:{page - 1}:{user_id}", "disabled": page == 0},
+                {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"market:noop:{user_id}", "disabled": True},
+                {"type": 2, "style": 2, "label": "▶", "custom_id": f"market:sellpage:{page + 1}:{user_id}", "disabled": page >= pages - 1}]})
+    comps.append({"type": 10, "content": f"-# {int(MARKET_TAX * 100)}% of every sale is burned as tax. Unsold things come back after "
+                                         f"{MARKET_LISTING_HOURS} hours."})
+    comps.append(ui_footer(user_id))
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+
+
+def build_market_price_components(user_id: str, item: str, note: str = "") -> list:
+    """One thing you own: list one or all at the suggested price with a tap, or open the form."""
+    have = next(((k, q) for n, k, q in _market_sellable(user_id) if n == item), None)
+    if not have:
+        return build_market_sell_components(user_id, note or f"{emoji('cross_mark')} You don't have that any more.")
+    kind, qty = have
+    if _market_account_block(user_id, selling=True) or sum(1 for l in _market.values() if l["seller"] == user_id) >= MARKET_MAX_LISTINGS:
+        return build_market_sell_components(user_id, note)
+    draft = _market_draft(user_id, item, kind)
+    cap, price, other = market_price_cap(draft), _market_suggest(draft), _market_cheapest(item, kind, user_id)
+    ref   = _market_ref(item)
+    body  = ((f"{note}\n\n" if note else "")
+             + f"### {_market_icon(item, kind)} Sell {item}\nYou have **{qty:,}**.\n\n"
+             f"Good price: **◈ {price:,}** each\n"
+             + (f"Cheapest on the market now: **◈ {other:,}**\n" if other else "Nobody else is selling this right now.\n")
+             + f"Highest price: **◈ {cap:,}** each"
+             + (f"\n-# Your lowest-level crates are sold first ({listing_level_text(draft)})." if kind == "crate" else "")
+             + f"\n-# You get ◈ {int(price * (1 - MARKET_TAX)):,} of ◈ {price:,}: {int(MARKET_TAX * 100)}% is tax.")
+    many  = min(qty, 100_000)
+    btns  = [{"type": 2, "style": 3, "label": f"Sell 1 · ◈ {_short_num(price)}",
+              "custom_id": f"market:list:{ref}:1:{price}:{qty}:{user_id}"}]
+    if many > 1:
+        btns.append({"type": 2, "style": 1, "label": f"Sell all {many:,}",
+                     "custom_id": f"market:list:{ref}:{many}:{price}:{qty}:{user_id}"})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": body},
+        {"type": 1, "components": btns},
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "Set amount and price", "custom_id": f"market:form:{ref}:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"market:tab:sell:{user_id}"}]}]}]
+
 def build_market_buy_components(user_id: str, listing_id: str) -> list:
     l = _market.get(listing_id)
     if not l or l["expires_ts"] <= time.time():
@@ -27254,7 +27171,7 @@ def build_market_buy_components(user_id: str, listing_id: str) -> list:
         return build_market_components(user_id, f"{emoji('cross_mark')} That listing asks more than the highest price, so it can't be bought.")
     icon = _market_icon(l["item"], l["kind"])
     body = (f"### {icon} {l['item']}\n"
-            f"**◈ {l['price']:,}** each · **{l['qty']}** available · sold by `{get_username(l['seller'])}`\n")
+            f"**◈ {l['price']:,}** each · **{l['qty']:,}** for sale · sold by `{get_username(l['seller'])}`\n")
     if l["kind"] == "trophy":
         body += (f"-# Use it for {trophy_duration_hours(l['item'])}h: {TROPHY_EFFECTS[l['item']]['desc']}\n"
                  f"-# You own {trophy_copies(user_id, l['item'])}.\n")
@@ -27265,42 +27182,112 @@ def build_market_buy_components(user_id: str, listing_id: str) -> list:
                  f"**{listing_level_text(l).capitalize()}** — its money pays out at that level, not yours.\n"
                  f"-# You own {data[user_id].get('crate_inv', {}).get(l['item'], 0)}.\n")
     body += f"-# Your balance: **◈ {data[user_id]['money']:,}**"
+    if data[user_id]["money"] < l["price"]:
+        body += f"\nYou need **◈ {l['price'] - data[user_id]['money']:,}** more to buy one."
     at_cap = l["kind"] == "item" and item_count(user_id, l["item"]) >= ITEM_STACK_CAP
     btns = [{"type": 2, "style": 3, "label": f"Buy 1 · ◈ {_short_num(l['price'])}",
-             "custom_id": f"market:buy:{listing_id}:1:{user_id}",
+             "custom_id": f"market:buy:{listing_id}:1:{l['qty']}:{user_id}",
              "disabled": at_cap or data[user_id]["money"] < l["price"]}]
     if l["qty"] > 1:
         total = l["qty"] * l["price"]
-        btns.append({"type": 2, "style": 1, "label": f"Buy all {l['qty']} · ◈ {_short_num(total)}",
-                     "custom_id": f"market:buy:{listing_id}:all:{user_id}",
+        if l["qty"] > 2:
+            btns.append({"type": 2, "style": 2, "label": "Buy some", "custom_id": f"market:some:{listing_id}:{user_id}",
+                         "disabled": at_cap or data[user_id]["money"] < l["price"]})
+        btns.append({"type": 2, "style": 1, "label": f"Buy all {l['qty']:,} · ◈ {_short_num(total)}",
+                     "custom_id": f"market:buy:{listing_id}:all:{l['qty']}:{user_id}",
                      "disabled": at_cap or data[user_id]["money"] < total})
     btns.append({"type": 2, "style": 2, "label": "◀ Market", "custom_id": f"market:browse:keep:{user_id}"})
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body}, {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": btns}]}]
 
-def build_market_mine_components(user_id: str, note: str = "") -> list:
-    mine = sorted((l for l in _market.values() if l["seller"] == user_id), key=lambda l: l["expires_ts"])
-    head = (f"## {emoji('shop')} MY LISTINGS — {len(mine)}/{MARKET_MAX_LISTINGS}\n"
-            f"-# Unsold items come back to you after {MARKET_LISTING_HOURS}h. "
-            f"List more with `/market sell`.")
+def build_market_mine_components(user_id: str, note: str = "", page: int = 0) -> list:
+    mine  = sorted((l for l in _market.values() if l["seller"] == user_id), key=lambda l: l["expires_ts"])
+    pages = max(1, -(-len(mine) // _MARKET_PAGE))
+    page  = max(0, min(page, pages - 1))
+    head  = (f"### {emoji('shop')} My listings ({len(mine)}/{MARKET_MAX_LISTINGS})\n"
+             f"-# What nobody buys comes back to you after {MARKET_LISTING_HOURS} hours.")
     if note:
         head += f"\n\n{note}"
-    comps: list = [{"type": 10, "content": head}, {"type": 14, "divider": True, "spacing": 1}]
+    comps: list = [{"type": 10, "content": head}, _market_tabs(user_id, "mine")]
+    if pages > 1:
+        comps.append({"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "◀", "custom_id": f"market:minepage:{page - 1}:{user_id}", "disabled": page == 0},
+            {"type": 2, "style": 2, "label": f"{page + 1}/{pages}", "custom_id": f"market:noop:{user_id}", "disabled": True},
+            {"type": 2, "style": 2, "label": "▶", "custom_id": f"market:minepage:{page + 1}:{user_id}", "disabled": page >= pages - 1}]})
     if not mine:
-        comps.append({"type": 10, "content": "-# You have nothing listed."})
-    for l in mine:
+        comps.append({"type": 10, "content": "You're not selling anything. Press **Sell** to list crates, trophies or items."})
+    for l in mine[page * _MARKET_PAGE:(page + 1) * _MARKET_PAGE]:
         comps.append({"type": 9, "components": [{"type": 10, "content":
-            f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']} — ◈ {l['price']:,} each\n"
-            f"-# returns <t:{int(l['expires_ts'])}:R> if unsold"
-            + (f" · {listing_level_text(l)}" if l["kind"] == "crate" else "")
-            + (f"\n{emoji('warning')} Above the highest price (◈ {market_price_cap(l):,} each), so nobody can buy it. "
-               f"Cancel it and list it again." if _market_overpriced(l) else "")}],
+            f"{_market_icon(l['item'], l['kind'])} **{l['item']}** ×{l['qty']:,} · ◈ {l['price']:,} each\n"
+            + (f"{emoji('warning')} Too expensive, so nobody can buy it (highest price: ◈ {market_price_cap(l):,}). Cancel it and list it again."
+               if _market_overpriced(l) else
+               f"-# back to you <t:{int(l['expires_ts'])}:R>" + (f" · {listing_level_text(l)}" if l["kind"] == "crate" else ""))}],
             "accessory": {"type": 2, "style": 4, "label": "Cancel",
                           "custom_id": f"market:cancel:{l['id']}:{user_id}"}})
-    comps.append({"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀ Market", "custom_id": f"market:browse:keep:{user_id}"}]})
+    comps.append(ui_footer(user_id))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+
+
+async def _market_list_and_show(interaction: discord.Interaction, user_id: str, item: str, qty: int, price: int,
+                                had: int | None = None) -> None:
+    """List it, then show My listings; when it can't be listed, the price page again with the reason."""
+    ok, res = await market_create_listing(user_id, item, qty, price, had)
+    if not ok:
+        await smart_update_v2(interaction, build_market_price_components(user_id, item, f"{emoji('cross_mark')} {res}"))
+        return
+    l = _market.get(res)
+    note = f"{emoji('check_mark')} Your listing is up." if not l else (
+        f"{emoji('check_mark')} Listed **{l['qty']:,}× {_market_icon(l['item'], l['kind'])} {l['item']}** for **◈ {l['price']:,}** each. "
+        f"You get **◈ {int(l['price'] * (1 - MARKET_TAX)):,}** for each one sold.")
+    await smart_update_v2(interaction, build_market_mine_components(user_id, note, page=99))      # the newest is on the last page
+
+
+class MarketSellModal(_V2Modal, title="Sell on the market"):
+    def __init__(self, user_id: str, item: str, kind: str, qty: int):
+        super().__init__(title=_clip(f"Sell {item}", 45))
+        self.user_id, self.item = str(user_id), item
+        draft = _market_draft(self.user_id, item, kind)
+        cap   = market_price_cap(draft)
+        self.qty_input   = discord.ui.TextInput(label=f"How many (you have {qty:,})"[:45], default="1", max_length=10)
+        self.price_input = discord.ui.TextInput(label=f"Price each, at most ◈ {cap:,}"[:45], max_length=20,
+                                                placeholder="e.g. 50000, 250K, 2.5M", default=str(_market_suggest(draft)))
+        self.add_item(self.qty_input)
+        self.add_item(self.price_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.user_id):
+            return
+        qty, each = parse_amount(self.qty_input.value), parse_amount(self.price_input.value)
+        if not qty or qty <= 0 or not each or each <= 0:
+            await smart_update_v2(interaction, build_market_price_components(self.user_id, self.item,
+                f"{emoji('cross_mark')} Fill in two numbers, for example `3` and `250K`."))
+            return
+        await _market_list_and_show(interaction, self.user_id, self.item, min(qty, 10 ** 9), each)
+
+
+class MarketBuyModal(_V2Modal, title="Buy some"):
+    def __init__(self, user_id: str, lst: dict):
+        super().__init__(title=_clip(f"Buy {lst['item']}", 45))
+        self.user_id, self.lid, self.left = str(user_id), lst["id"], lst["qty"]
+        afford = min(lst["qty"], data[self.user_id]["money"] // max(1, lst["price"]))
+        self.qty_input = discord.ui.TextInput(label=f"How many (at most {afford:,})"[:45],
+                                              placeholder=f"◈ {lst['price']:,} each", max_length=10)
+        self.add_item(self.qty_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.user_id):
+            return
+        qty = parse_amount(self.qty_input.value)
+        if not qty or qty <= 0:
+            ok, msg = False, "Fill in a number, for example `3`."
+        elif qty > self.left:
+            ok, msg = False, f"There are only **{self.left:,}** for sale."
+        else:
+            ok, msg = await market_buy(self.user_id, self.lid, qty, self.left)
+        await smart_update_v2(interaction, build_market_components(
+            self.user_id, msg if ok else f"{emoji('cross_mark')} {msg}"))
+
 
 async def _market_dispatch(interaction: discord.Interaction, parts: list, values: list) -> None:
     owner_id = parts[-1]
@@ -27323,9 +27310,34 @@ async def _market_dispatch(interaction: discord.Interaction, parts: list, values
         await smart_update_v2(interaction, build_market_components(owner_id))
     elif sub == "view":
         await smart_update_v2(interaction, build_market_buy_components(owner_id, parts[2]))
+    elif sub == "tab":
+        tab = parts[2]
+        await smart_update_v2(interaction, build_market_sell_components(owner_id) if tab == "sell"
+                              else build_market_mine_components(owner_id) if tab == "mine"
+                              else build_market_components(owner_id))
+    elif sub in ("sellpage", "minepage"):
+        n = int(parts[2]) if parts[2].isdigit() else 0
+        await smart_update_v2(interaction, build_market_sell_components(owner_id, page=n) if sub == "sellpage"
+                              else build_market_mine_components(owner_id, page=n))
+    elif sub == "pick":
+        await smart_update_v2(interaction, build_market_price_components(owner_id, values[0] if values else ""))
+    elif sub in ("list", "form"):
+        item = next(((n, k, q) for n, k, q in _market_sellable(owner_id) if _market_ref(n) == parts[2]), None)
+        if not item:
+            await smart_update_v2(interaction, build_market_sell_components(owner_id, f"{emoji('cross_mark')} You don't have that any more."))
+        elif sub == "form":
+            await interaction.response.send_modal(MarketSellModal(owner_id, *item))
+        else:
+            await _market_list_and_show(interaction, owner_id, item[0], int(parts[3]), int(parts[4]), int(parts[5]))
+    elif sub == "some":
+        l = _market.get(parts[2])
+        if not l or l["expires_ts"] <= time.time() or l["seller"] == owner_id:
+            await smart_update_v2(interaction, build_market_components(owner_id, f"{emoji('cross_mark')} That listing is gone."))
+        else:
+            await interaction.response.send_modal(MarketBuyModal(owner_id, l))
     elif sub == "buy":
         qty = None if parts[3] == "all" else int(parts[3])
-        ok, msg = await market_buy(owner_id, parts[2], qty)
+        ok, msg = await market_buy(owner_id, parts[2], qty, int(parts[4]) if len(parts) > 5 else None)
         await smart_update_v2(interaction, build_market_components(
             owner_id, msg if ok else f"{emoji('cross_mark')} {msg}"))
     elif sub == "mine":
@@ -27336,66 +27348,15 @@ async def _market_dispatch(interaction: discord.Interaction, parts: list, values
             owner_id, msg if ok else f"{emoji('cross_mark')} {msg}"))
 
 # ── commands ────────────────────────────────────────────────────
-market_group = app_commands.Group(
-    name="market",
-    description="Buy and sell crates and Mythical trophies with other hunters",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
-)
-
-@market_group.command(name="browse", description="See what other hunters are selling")
-@app_commands.describe(show="Only show crates or trophies")
-@app_commands.choices(show=[app_commands.Choice(name=lbl, value=k) for k, lbl in _MARKET_FILTERS.items()])
-async def market_browse_cmd(interaction: discord.Interaction, show: str = "all"):
+@bot.tree.command(name="market", description="Buy from other hunters, or sell what you don't need")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+async def market_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id:
         return
-    _market_view[user_id] = {"filter": show if show in _MARKET_FILTERS else "all", "page": 0}
+    _market_view[user_id] = {"filter": "all", "page": 0}
     await send_v2_followup(interaction, build_market_components(user_id))
-
-@market_group.command(name="sell", description="List crates or Mythical trophies for other hunters to buy")
-@app_commands.describe(item="What to sell — start typing to pick something you own",
-                       quantity="How many to list", price="Price for EACH one, e.g. 50000, 250K, 2.5M")
-async def market_sell_cmd(interaction: discord.Interaction, item: str,
-                          quantity: app_commands.Range[int, 1, 100_000], price: str):
-    user_id = await _common_init(interaction)
-    if not user_id:
-        return
-    try:
-        each = parse_amount(price)
-    except (ValueError, OverflowError):
-        each = None
-    if not each or each <= 0:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Enter a price like `50000`, `250K` or `2.5M`.", 0xE74C3C)
-        return
-    ok, res = await market_create_listing(user_id, item, quantity, each)
-    if not ok:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {res}", 0xE74C3C)
-        return
-    l = _market[res]
-    cheapest = next((o["price"] for o in _market_live(l["kind"])
-                     if o["item"] == l["item"] and o["id"] != l["id"]), None)
-    hint = f"\n-# Cheapest other {l['item']} listed: ◈ {cheapest:,}" if cheapest else ""
-    await send_v2_followup(interaction, build_market_mine_components(user_id,
-        f"{emoji('check_mark')} Listed **{l['qty']}× {_market_icon(l['item'], l['kind'])} {l['item']}** "
-        f"at **◈ {l['price']:,}** each. You get **◈ {int(l['price'] * (1 - MARKET_TAX)):,}** per sale "
-        f"after the {int(MARKET_TAX * 100)}% tax.{hint}"))
-
-@market_sell_cmd.autocomplete("item")
-async def _market_sell_autocomplete(interaction: discord.Interaction, current: str):
-    uid, cur = str(interaction.user.id), (current or "").lower()
-    return [app_commands.Choice(name=f"{n} (×{c})" + (f" — trophy, {trophy_duration_hours(n)}h" if k == "trophy" else ""),
-                                value=n)
-            for n, k, c in _market_sellable(uid) if cur in n.lower()][:25]
-
-@market_group.command(name="listings", description="See and cancel your own market listings")
-async def market_listings_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id:
-        return
-    await send_v2_followup(interaction, build_market_mine_components(user_id))
-
-bot.tree.add_command(market_group)
 
 @tasks.loop(minutes=10)
 async def market_expiry_task():
@@ -27500,13 +27461,13 @@ def _gift_block(sender_id: str, recipient_id: str, fmt: str, amount: int) -> str
         cap  = _gift_money_cap(sender_id)
         sent = _gift_day(d, "money_gift_day", {"sent": 0}).get("sent", 0)
         if sent + amount > cap:
-            return f"You can gift at most **◈ {cap:,}** per day (◈ {max(0, cap - sent):,} left today)."
+            return f"You can give at most **◈ {cap:,}** per day (**◈ {max(0, cap - sent):,}** left today)."
     r = data.get(recipient_id) or {}
     rec = _gift_day(r, "gift_recv_day", {"money": 0, "gems": 0})
     rcap = _gift_money_cap(recipient_id) if fmt == "money" else GIFT_GEMS_DAILY_CAP
     if rec.get(fmt, 0) + amount > rcap:
-        unit = "◈ " if fmt == "money" else "gems "
-        return f"They can only receive about **{unit}{rcap:,}** a day from gifts (their level sets the limit)."
+        most, left = (f"◈ {n:,}" if fmt == "money" else f"{n:,} gems" for n in (rcap, max(0, rcap - rec.get(fmt, 0))))
+        return f"They can only receive **{most}** a day from gifts (**{left}** left today)."
     return None
 
 def _account_age_days(d: dict) -> int:
@@ -27529,51 +27490,68 @@ def _gem_gift_block(sender_id: str, amount: int) -> str | None:
     sent = gd.get("sent", 0) if gd.get("tag") == today_utc() else 0
     if sent + amount > GIFT_GEMS_DAILY_CAP:
         left = max(0, GIFT_GEMS_DAILY_CAP - sent)
-        return f"You can gift at most **{GIFT_GEMS_DAILY_CAP:,}** gems per day ({left:,} left today)."
+        return f"You can give at most **{GIFT_GEMS_DAILY_CAP:,}** gems per day (**{left:,}** left today)."
     return None
 
-@bot.tree.command(name="gift", description="Gift money or gems to another player")
+def _gift_problem(sender_id: str, recipient_id: str, fmt: str, amount: int | None) -> str:
+    """'' when this gift may go to the confirm step, else the reason."""
+    if not amount or amount <= 0:
+        return "That's not an amount. Try `5000`, `250K` or `2.5M`."
+    if data[sender_id][fmt] < amount:
+        return f"You only have {_gift_amt(fmt, int(data[sender_id][fmt]))}."
+    return _gift_block(sender_id, recipient_id, fmt, amount) or ""
+
+
+class GiftModal(_V2Modal, title="Your gift"):
+    def __init__(self, sender_id: str, recipient_id: str, fmt: str):
+        super().__init__(title=_clip(f"A gift for {get_username(recipient_id)}", 45))
+        self.sender_id, self.recipient_id, self.fmt = sender_id, recipient_id, fmt
+        top = _gift_top(sender_id, recipient_id, fmt)
+        self.amount = discord.ui.TextInput(label=(f"Money, up to ◈ {top:,}" if fmt == "money" else f"Gems, up to {top:,}")[:45],
+                                           placeholder="e.g. 5000, 250K, 2.5M" if fmt == "money" else "e.g. 25", max_length=20)
+        self.message = discord.ui.TextInput(label="Message (you can leave this empty)", required=False,
+                                            style=discord.TextStyle.paragraph, max_length=GIFT_MESSAGE_MAX)
+        self.add_item(self.amount)
+        self.add_item(self.message)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.sender_id):
+            return
+        amount = parse_amount(self.amount.value)
+        why = _gift_problem(self.sender_id, self.recipient_id, self.fmt, amount)
+        await smart_update_v2(interaction,
+            build_gift_new_components(self.sender_id, self.recipient_id, f"{emoji('cross_mark')} {why}") if why else
+            build_gift_confirm_components(self.sender_id, self.recipient_id, self.fmt, amount, self.message.value or ""))
+
+
+@bot.tree.command(name="gift", description="Give money or gems to another player")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.describe(
-    user="Who to gift",
-    format="money or gems",
-    amount="Amount (e.g. 1000, 2.5M, 1B)",
-    sent_message="Message to include with the gift",
+    user="Who gets the gift",
+    amount="How much, like 5000 or 2.5M. Leave out to choose with buttons",
+    what="Money (normal) or gems",
+    message="A message to go with it",
 )
-@app_commands.choices(format=[
-    app_commands.Choice(name="Money (◈)", value="money"),
-    app_commands.Choice(name="Gems (`💎`)", value="gems"),
+@app_commands.choices(what=[
+    app_commands.Choice(name="Money", value="money"),
+    app_commands.Choice(name="Gems", value="gems"),
 ])
-async def gift_cmd(interaction: discord.Interaction,
-                   user: discord.User, format: str,
-                   amount: str, sent_message: str = "No message."):
+async def gift_cmd(interaction: discord.Interaction, user: discord.User, amount: str = "",
+                   what: str = "money", message: app_commands.Range[str, 0, GIFT_MESSAGE_MAX] = ""):
     sender_id = await _common_init(interaction)
     if not sender_id: return
-    parsed = parse_amount(amount)
-    if parsed is None or parsed <= 0:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Invalid amount.", 0xE74C3C)
-        return
-    receiver_id = str(user.id)
-    if receiver_id == sender_id:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You can't gift yourself.", 0xE74C3C)
-        return
+    to = str(user.id)
     # Only existing players can receive gifts — init_user() here used to mint a
     # full account (leaderboard row, analytics, starter gems) for any @mention.
-    if receiver_id not in data:
-        await send_ephemeral_v2(interaction,
-            f"{emoji('cross_mark')} That player hasn't started Idle Hunter yet.", 0xE74C3C)
+    why = ("You can't give yourself a gift." if to == sender_id else
+           "That player hasn't started Idle Hunter yet." if to not in data else
+           _gift_problem(sender_id, to, what, parse_amount(amount)) if amount.strip() else "")
+    if why:
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
         return
-    icon = "◈" if format == "money" else emoji("gem")
-    if data[sender_id][format] < parsed:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Not enough {icon}!", 0xE74C3C)
-        return
-    _block = _gift_block(sender_id, receiver_id, format, parsed)
-    if _block:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {_block}", 0xE74C3C)
-        return
-    await send_v2_followup(interaction,
-        build_gift_confirm_components(sender_id, user, format, parsed, sent_message))
+    await send_v2_followup(interaction, build_gift_confirm_components(sender_id, to, what, parse_amount(amount), message)
+                           if amount.strip() else build_gift_new_components(sender_id, to))
 
 @bot.tree.command(name="verify", description="Verify you're not an autoclicker!")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -28605,41 +28583,16 @@ async def lottery_cmd(interaction: discord.Interaction):
     await send_v2_followup(interaction, build_lottery_components(user_id))
     await check_everything(interaction, user_id)
 
-# /gamble is a group so every game is its own searchable command: people type
-# "blackjack" or "coinflip" into Discord's command picker, not "gamble".
-gamble_group = app_commands.Group(
-    name="gamble",
-    description="Casino games — blackjack, coinflip, slots, roulette and more",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
-)
-
-@gamble_group.command(name="menu", description="Pick a casino game from the gamble hub")
-async def gamble_menu_cmd(interaction: discord.Interaction):
+@bot.tree.command(name="gamble", description="Play blackjack, coinflip, slots, roulette and more")
+@app_commands.describe(game="Go straight to a game")
+@app_commands.choices(game=[app_commands.Choice(name=i[0], value=g) for g, i in GAMBLE_INFO.items()])
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+async def gamble_cmd(interaction: discord.Interaction, game: str = ""):
     user_id = await _common_init(interaction)
     if not user_id: return
-    await send_v2_followup(interaction, build_gamble_menu(user_id))
+    await send_v2_followup(interaction, gamble_game_panel(user_id, game) or build_gamble_menu(user_id))
     await check_everything(interaction, user_id)
-
-def _register_gamble_game(game: str, blurb: str) -> None:
-    async def _cmd(interaction: discord.Interaction):
-        user_id = await _common_init(interaction)
-        if not user_id: return
-        await send_v2_followup(interaction, gamble_game_panel(user_id, game))
-        await check_everything(interaction, user_id)
-    _cmd.__name__ = f"gamble_{game}_cmd"
-    gamble_group.command(name=game, description=blurb)(_cmd)
-
-for _g, _b in (("blackjack", "Play blackjack — beat the dealer to 21"),
-               ("coinflip",  "Flip a coin — double or nothing"),
-               ("slots",     "Spin the slot machine — match animals on the reels"),
-               ("roulette",  "Play roulette — bet on Red, Black or Green"),
-               ("rps",       "Play rock paper scissors against the bot"),
-               ("dice",      "Roll two dice — bet Low, Seven or High"),
-               ("highlow",   "Play high-low — guess if the next card is higher or lower")):
-    _register_gamble_game(_g, _b)
-
-bot.tree.add_command(gamble_group)
 
 @bot.tree.command(name="suggest", description="Make a suggestion for Idle Hunter")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -29407,11 +29360,11 @@ def _gw_prize_text(p: dict) -> str:
     if t == "money":
         return f"◈ {n:,}"
     if t == "gems":
-        return f"{emoji('gem')} {n:,}"
+        return f"{emoji('gem')} {n:,} gem{'' if n == 1 else 's'}"
     if t == "crate":
-        return f"{CRATE_TIERS.get(name, {}).get('emoji', '')} {n}× {name}"
+        return f"{CRATE_TIERS.get(name, {}).get('emoji', '')} {n:,}× {name}".strip()
     if t == "item":
-        return f"{ITEMS.get(name, {}).get('emoji', '')} {n}× {name}"
+        return f"{ITEMS.get(name, {}).get('emoji', '')} {n:,}× {name}".strip()
     return name
 
 async def _gw_grant(uid: str, prize: dict, gid: str = "", notify: bool = True) -> None:
@@ -29458,19 +29411,20 @@ def _gw_card(g: dict) -> list:
     icon, label = GW_KINDS[g["kind"]]
     active = g["status"] == "active"
     n, kind = g["winners_n"], g["kind"]
-    req = f" · Level {g['min_level']}+" if g.get("min_level", 1) > 1 else ""
+    req = f" · from level {g['min_level']:,}" if g.get("min_level", 1) > 1 else ""
     host = f"-# Hosted by <@{g['host']}>{req}"
-    prize = f"**Prize:** {_gw_prize_text(g['prize'])}" + (f" — for each of **{n}** winners" if n > 1 else "")
+    prize = f"**Prize:** {_gw_prize_text(g['prize'])}" + (f" for each of **{n}** winners" if n > 1 else "")
     lines = [f"## {icon} {label}", prize, host, ""]
     entrants = g.get("entrants", {})
     winners = g.get("winners", [])
-    noun = "joined" if kind == "race" else "in"
+    noun = "joined" if kind == "race" else "guessed" if kind == "guess" else "entered"
 
     if g["status"] == "cancelled":
         lines.append("`🚫` **Cancelled** by the host.")
     elif kind == "drop":
         if active:
-            lines.append(f"First **{n}** to grab it win — expires <t:{int(g['ends_ts'])}:R>.")
+            lines.append(("The first to press the button gets it." if n == 1 else f"The first **{n}** to press the button get it.")
+                         + f"\nGone <t:{int(g['ends_ts'])}:R>.")
         if winners:
             lines.append("**Grabbed by:**\n" + "\n".join(f"{i}. <@{u}>" for i, u in enumerate(winners, 1)))
         if not active and not winners:
@@ -29480,26 +29434,29 @@ def _gw_card(g: dict) -> list:
             lo, hi = g["range"]
             lines.append(f"I'm thinking of a number from **{lo:,}** to **{hi:,}**. Closest guess wins.")
         elif kind == "race":
-            lines.append("Join, then **catch the most animals** before the clock runs out. "
-                         "Only catches made after you join count.")
+            lines.append("Join, then **catch the most animals** before the time is up. "
+                         "Only what you catch after joining counts.")
+        elif active:
+            lines.append("Press **Enter**. " + ("One hunter is" if n == 1 else f"**{n}** hunters are") + " picked at random at the end.")
         if active:
-            lines.append(f"Ends <t:{int(g['ends_ts'])}:R> — **{len(entrants):,}** {noun}")
+            lines.append(f"Ends <t:{int(g['ends_ts'])}:R> · **{len(entrants):,}** {noun}")
         else:
-            lines.append(f"Ended <t:{int(g.get('ended_ts', g['ends_ts']))}:R> — **{len(entrants):,}** {noun}")
+            lines.append(f"Ended <t:{int(g.get('ended_ts', g['ends_ts']))}:R> · **{len(entrants):,}** {noun}")
             if kind == "guess" and g.get("secret") is not None:
                 lines.append(f"The number was **{g['secret']:,}**.")
             if winners:
                 def _row(i, u):
                     extra = ""
-                    if kind == "guess" and u in entrants:
-                        extra = f" — guessed {entrants[u].get('guess', '?'):,}"
+                    if kind == "guess" and "guess" in entrants.get(u, {}):
+                        extra = f" guessed {entrants[u]['guess']:,}"
                     elif kind == "race":
-                        extra = f" — {g.get('scores', {}).get(u, 0):,} catches"
+                        got = g.get("scores", {}).get(u, 0)
+                        extra = f" with {got:,} catch{'' if got == 1 else 'es'}"
                     return f"{i}. <@{u}>{extra}"
                 lines.append("**🏆 Winners**\n" + "\n".join(_row(i, u) for i, u in enumerate(winners, 1)))
             else:
-                lines.append("Nobody caught anything — no winner." if kind == "race"
-                             else "No valid entries — nobody won.")
+                lines.append("Nobody caught anything, so nobody won." if kind == "race"
+                             else "Nobody took part, so nobody won.")
     lines.append(f"-# ID `{g['id']}`")
     color = 0x2ECC71 if active else (0xE74C3C if g["status"] == "cancelled" else 0x95A5A6)
 
@@ -29518,9 +29475,10 @@ def _gw_card(g: dict) -> list:
                  "custom_id": f"gw:join:{gid}", "disabled": not active},
                 {"type": 2, "style": 2, "label": "Standings", "emoji": {"name": "📊"},
                  "custom_id": f"gw:board:{gid}"}]
+    if not active:                             # over: no button that does nothing (the race keeps its standings)
+        btns = [b for b in btns if b["custom_id"].startswith("gw:board")]
     return [{"type": 17, "accent_color": color, "spoiler": False,
-             "components": [{"type": 10, "content": "\n".join(lines)}]},
-            {"type": 1, "components": btns}]
+             "components": [{"type": 10, "content": "\n".join(lines)}]}] + ([{"type": 1, "components": btns}] if btns else [])
 
 # ── Discord I/O (bot token, so it works long after the command's 15 min) ─────
 
@@ -29563,21 +29521,23 @@ def _gw_blocked(g: dict | None, uid: str) -> str:
         return "That one has already ended."
     need = g.get("min_level", 1)
     if data.get(uid, {}).get("level", 1) < need:
-        return f"You need to be **Level {need}+** to take part."
+        return f"You need to be **level {need:,}** to take part."
     return ""
 
-async def gw_enter(gid: str, uid: str) -> tuple[bool, str]:
+async def gw_enter(gid: str, uid: str, leave: bool = False) -> tuple[bool, str]:
+    """Enter, or with leave=True step out again. Pressing Enter twice keeps you in."""
     async with _gw_lock(gid):
         g = _giveaways.get(gid)
         why = _gw_blocked(g, uid)
         if why:
             return False, why
-        if uid in g["entrants"]:
-            del g["entrants"][uid]
-            msg = "You left the giveaway."
+        if leave:
+            msg = "You left the giveaway." if g["entrants"].pop(uid, None) else "You're not in this giveaway."
+        elif uid in g["entrants"]:
+            return True, "You're already in. Good luck! 🍀"
         else:
             g["entrants"][uid] = {"ts": time.time()}
-            msg = "You're in! Good luck. 🍀 (Press Enter again to leave.)"
+            msg = "You're in! Good luck. 🍀"
         _gw_dirty.add(gid)
         await backend.giveaway_save(g)
         return True, msg
@@ -29589,7 +29549,7 @@ async def gw_join(gid: str, uid: str) -> tuple[bool, str]:
         if why:
             return False, why
         if uid in g["entrants"]:
-            return True, f"You're already racing — **{_gw_score(g, uid):,}** catches so far."
+            return True, f"You're already in the race. Catches so far: **{_gw_score(g, uid):,}**."
         g["entrants"][uid] = {"ts": time.time(), "base": int(data[uid].get("total_caught", 0)),
                               "base_hunt": int(data[uid].get("stats", {}).get("race_catches", 0))}
         _gw_dirty.add(gid)
@@ -29617,14 +29577,14 @@ async def gw_grab(gid: str, uid: str) -> tuple[bool, str, bool]:
         g = _giveaways.get(gid)
         if g and g["status"] in ("active", "ending", "ended") and len(g["winners"]) >= g["winners_n"]:
             return False, ("You already grabbed this one." if uid in g["winners"]
-                           else "Too slow — it's all gone!"), False
+                           else "Too slow, it's all gone!"), False
         why = _gw_blocked(g, uid)
         if why:
             return False, why, False
         if uid in g["winners"]:
             return False, "You already grabbed this one.", False
         if len(g["winners"]) >= g["winners_n"]:
-            return False, "Too slow — it's all gone!", False
+            return False, "Too slow, it's all gone!", False
         g["winners"].append(uid)
         g["entrants"][uid] = {"ts": time.time()}
         try:
@@ -29851,7 +29811,16 @@ async def _gw_component(interaction: discord.Interaction, parts: list[str]) -> N
                                 0x2ECC71 if ok else 0xE74C3C)
 
     if sub == "enter":
-        await reply(*await gw_enter(gid, uid))
+        ok, msg = await gw_enter(gid, uid)
+        if not ok:
+            await reply(ok, msg)
+            return
+        await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [
+            {"type": 10, "content": f"{emoji('check_mark')} {msg}"},
+            {"type": 1, "components": [{"type": 2, "style": 2, "label": "Leave giveaway", "custom_id": f"gw:leave:{gid}"}]}]}],
+            ephemeral=True)
+    elif sub == "leave":
+        await reply(*await gw_enter(gid, uid, leave=True))
     elif sub == "join":
         await reply(*await gw_join(gid, uid))
     elif sub == "grab":
@@ -29873,9 +29842,9 @@ async def _gw_component(interaction: discord.Interaction, parts: list[str]) -> N
         rows = sorted(((u, _gw_score(g, u) if live else g.get("scores", {}).get(u, 0))
                        for u in g["entrants"]), key=lambda x: -x[1])
         mine = next((i for i, (u, _) in enumerate(rows, 1) if u == uid), None)
-        body = ("\n".join(f"{i}. `{get_username(u)}` — **{s:,}**" for i, (u, s) in enumerate(rows[:10], 1))
+        body = ("\n".join(f"{i}. `{get_username(u)}` · **{s:,}**" for i, (u, s) in enumerate(rows[:10], 1))
                 or "-# Nobody has joined yet.")
-        foot = f"\n\n-# You're **#{mine}** of {len(rows)}." if mine else "\n\n-# You haven't joined yet."
+        foot = f"\n\n-# You're **#{mine:,}** of {len(rows):,}." if mine else ("\n\n-# You haven't joined yet." if live else "")
         await send_ephemeral_v2(interaction, f"### 📊 Hunt Race standings\n{body}{foot}", 0x3498DB)
 
 # ── /giveaway ─────────────────────────────────
@@ -30032,11 +30001,12 @@ async def giveaway_list_cmd(interaction: discord.Interaction):
                       if g["guild_id"] == interaction.guild_id and g["status"] == "active"),
                      key=lambda g: g["ends_ts"])
     if not running:
-        await send_ephemeral_v2(interaction, "### 🎁 Giveaways\nNothing is running here right now.", 0x3498DB)
+        await send_ephemeral_v2(interaction, "### 🎁 Giveaways\nNothing is running in this server right now. New ones show up in the channels here.", 0x3498DB)
         return
-    lines = [f"{GW_KINDS[g['kind']][0]} **{GW_KINDS[g['kind']][1].title()}** — {_gw_prize_text(g['prize'])} · "
-             f"ends <t:{int(g['ends_ts'])}:R> · [jump]({_gw_link(g)})" for g in running]
-    await send_ephemeral_v2(interaction, "### 🎁 Running here\n" + "\n".join(lines), 0x2ECC71)
+    lines = [f"{GW_KINDS[g['kind']][0]} **{GW_KINDS[g['kind']][1].capitalize()}:** {_clip(_gw_prize_text(g['prize']), 150)}\n"
+             f"-# ends <t:{int(g['ends_ts'])}:R> · " + ("you're in · " if user_id in g.get("entrants", {}) else "")
+             + f"[open it]({_gw_link(g)})" for g in running]
+    await send_ephemeral_v2(interaction, "### 🎁 Running in this server\n" + "\n".join(lines), 0x2ECC71)
 
 bot.tree.add_command(giveaway_group)
 
@@ -32773,7 +32743,7 @@ def _fd_resolve_round(d: dict) -> dict:
         d["idle"] = 0
         if hs is None:
             d["scores"][prey] += FD_EVADE_PTS
-            entry.update(pts=FD_EVADE_PTS, to=prey, note="The hunter froze — the prey slips away.")
+            entry.update(pts=FD_EVADE_PTS, to=prey, note="The hunter froze. The prey slips away.")
         elif ps is None:
             d["scores"][hunter] += FD_SWEEP_PTS
             entry.update(pts=FD_SWEEP_PTS, to=hunter, note="The prey never found cover.")
@@ -32812,22 +32782,20 @@ def _fd_next_state(d: dict) -> str:
 
 
 def _fd_spot_name(i) -> str:
-    return "—" if i is None else f"{FD_SPOTS[i][1]} {FD_SPOTS[i][0]}"
+    return "nothing" if i is None else f"{FD_SPOTS[i][1]} {FD_SPOTS[i][0]}"
 
 
 def build_duel_card(d: dict) -> list:
     a, b = d["a"], d["b"]
-    bet_txt = f"◈ {d['bet']:,}" if d["bet"] else "no stake (friendly)"
+    bet_txt = f"◈ {d['bet']:,}" if d["bet"] else "friendly, no stake"
     head = f"## ⚔️ Trail Standoff\n<@{a}> vs <@{b}> · **{bet_txt}**"
     rows: list = []
     if d["status"] == "pending":
-        left = max(0, int(FD_PENDING_SEC - (time.time() - d["created"])))
         pot = 2 * d["bet"]
-        body = (f"{head}\n\n<@{a}> challenges <@{b}> to a **hide-and-seek duel** — six rounds, roles swap every round. "
-                f"The prey hides, the hunter searches; read your rival.\n"
-                + (f"-# Winner takes ◈ {pot - int(pot * FD_TAX):,} (a {int(FD_TAX * 100)}% toll on the ◈ {pot:,} pot is burned). "
-                   f"Stakes are held when <@{b}> accepts.\n" if d["bet"] else "-# Friendly: nothing at stake.\n")
-                + f"-# Expires in {left}s.")
+        body = (f"{head}\n\n<@{b}>, do you accept?\nSix rounds of hide and seek. One hides, the other searches, then you swap.\n"
+                + (f"The winner takes **◈ {pot - int(pot * FD_TAX):,}**.\n"
+                   f"-# You both put up ◈ {d['bet']:,} when <@{b}> accepts. {int(FD_TAX * 100)}% of the pot is burned.\n" if d["bet"] else "")
+                + f"-# Ends <t:{int(d['created'] + FD_PENDING_SEC)}:R>")
         rows.append({"type": 1, "components": [
             {"type": 2, "style": 3, "label": "Accept", "custom_id": f"fight:acc:{d['id']}"},
             {"type": 2, "style": 4, "label": "Decline", "custom_id": f"fight:dec:{d['id']}"},
@@ -32835,19 +32803,18 @@ def build_duel_card(d: dict) -> list:
         colour = 0xF1C40F
     elif d["status"] == "active":
         hunter, prey = _fd_roles(d)
-        sd = " · **SUDDEN DEATH**" if d["round"] > FD_ROUNDS else ""
+        sd = " · **Sudden death**" if d["round"] > FD_ROUNDS else ""
         locked = lambda u: "✅ locked" if d["picks"].get(u) is not None else "⏳ choosing"
         recent = "\n".join(
             f"-# R{h['r']}: <@{h['hunter']}> searched {_fd_spot_name(h['spot'])} ({FD_METHODS[h['method']][0]}) · "
             f"<@{h['prey']}> hid {_fd_spot_name(h['hide'])} → {h['note']}" for h in d["hist"][-3:])
-        left = max(0, int(d["deadline"] - time.time()))
         body = (f"{head}\n\n**Round {d['round']}/{FD_ROUNDS}**{sd}\n"
-                f"🎯 Hunter: <@{hunter}> — {locked(hunter)} · method **{FD_METHODS[d['methods'].get(hunter, 'sharp')][0]}**\n"
-                f"🦌 Prey: <@{prey}> — {locked(prey)}\n\n"
-                f"**Score** — <@{a}> **{d['scores'][a]}** · <@{b}> **{d['scores'][b]}**\n"
+                f"🎯 Hunter: <@{hunter}> · {locked(hunter)} · **{FD_METHODS[d['methods'].get(hunter, 'sharp')][0]}**\n"
+                f"🦌 Prey: <@{prey}> · {locked(prey)}\n\n"
+                f"**Score:** <@{a}> **{d['scores'][a]}** · <@{b}> **{d['scores'][b]}**\n"
                 + (recent + "\n" if recent else "")
                 + f"-# Hunter: {FD_METHODS['sharp'][0]} hits the exact spot only, {FD_METHODS['sweep'][0]} the spot and the next one.\n"
-                f"-# Pick within {left}s or forfeit the round. You can't use the same spot two rounds in a row.")
+                f"-# Pick <t:{int(d['deadline'])}:R> at the latest, or you lose your turn. Not the same spot twice in a row.")
         rows.append({"type": 1, "components": [
             {"type": 2, "style": 1, "label": FD_SPOTS[i][0], "emoji": {"name": FD_SPOTS[i][1]},
              "custom_id": f"fight:pick:{d['id']}:{i}"} for i in range(len(FD_SPOTS))]})
@@ -32856,17 +32823,20 @@ def build_duel_card(d: dict) -> list:
             for k, (n, pts) in FD_METHODS.items()]})
         colour = 0xE67E22
     else:
-        res = {"a": f"🏆 <@{a}> wins", "b": f"🏆 <@{b}> wins", "draw": "🤝 A draw", "void": "💤 Called off — nobody moved",
-               "cancel": "❌ Challenge withdrawn"}.get(d.get("verdict", ""), "Over")
-        hist = "\n".join(f"-# R{h['r']}: <@{h['hunter']}> {_fd_spot_name(h['spot'])} / <@{h['prey']}> {_fd_spot_name(h['hide'])} — {h['note']}"
+        res = {"a": f"🏆 <@{a}> wins", "b": f"🏆 <@{b}> wins", "draw": "🤝 A draw", "void": "💤 Called off",
+               "cancel": "❌ No duel"}.get(d.get("verdict", ""), "Over")
+        hist = "\n".join(f"-# R{h['r']}: <@{h['hunter']}> {_fd_spot_name(h['spot'])} / <@{h['prey']}> {_fd_spot_name(h['hide'])} → {h['note']}"
                          for h in d["hist"])
         money = ""
         if d["bet"] and d.get("verdict") in ("a", "b"):
-            money = f"\n💰 Pot ◈ {2 * d['bet']:,} → winner takes **◈ {2 * d['bet'] - d['tax']:,}** (toll burned: ◈ {d['tax']:,})."
+            money = f"\n💰 The winner takes **◈ {2 * d['bet'] - d['tax']:,}**.\n-# ◈ {d['tax']:,} of the ◈ {2 * d['bet']:,} pot was burned."
         elif d["bet"] and d.get("verdict") in ("draw", "void"):
-            money = "\n💰 Stakes refunded in full."
-        body = (f"{head}\n\n### {res}\n**{d['scores'][a]}** – **{d['scores'][b]}**{money}\n"
+            money = "\n💰 You both got your stake back."
+        score = "" if d.get("verdict") == "cancel" else f"**{d['scores'][a]} : {d['scores'][b]}**{money}\n"
+        body = (f"{head}\n\n### {res}\n{score}"
                 + (d["reason"] + "\n" if d.get("reason") else "") + (hist if hist else ""))
+        rows.append({"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "New duel", "custom_id": f"fight:hub:main:{a}"}]})
         colour = 0x2ECC71 if d.get("verdict") in ("a", "b") else 0x95A5A6
     return [{"type": 17, "accent_color": colour, "spoiler": False,
              "components": [{"type": 10, "content": body[:3900]}] + rows}]
@@ -33028,23 +32998,26 @@ def _fd_check_challenge(a: str, b: str, bet: int) -> str:
         if fd["n"] >= FD_DAILY_LIMIT:
             return f"{who} {'have' if u == a else 'has'} reached today's limit of {FD_DAILY_LIMIT} duels."
         if fd["pairs"].get(_fd_other({"a": a, "b": b}, u), 0) >= FD_PAIR_DAILY:
-            return f"The same two hunters can only duel {FD_PAIR_DAILY}× a day."
+            return f"You two already had {FD_PAIR_DAILY} duels today. Try again tomorrow."
     if bet:
         cap = min(gamble_max_bet(a), gamble_max_bet(b))
         if bet < FD_MIN_BET:
-            return f"The minimum stake is ◈ {FD_MIN_BET:,} (or 0 for a friendly)."
+            return f"The lowest stake is ◈ {FD_MIN_BET:,}. Leave it out for a friendly duel."
         if bet > cap:
-            return f"The stake is capped at ◈ {cap:,} for this pair."
+            return f"The highest stake for you two is ◈ {cap:,}."
         if data[a]["money"] < bet:
-            return "You can't cover that stake."
+            return "You don't have enough ◈ for that stake."
         if data[b]["money"] < bet:
-            return f"<@{b}> can't cover that stake."
+            return f"<@{b}> doesn't have enough ◈ for that stake."
     return ""
 
 
-async def _fight_component(interaction: discord.Interaction, parts: list[str]) -> None:
+async def _fight_component(interaction: discord.Interaction, parts: list[str], values: list | None = None) -> None:
     uid = str(interaction.user.id)
     sub = parts[1] if len(parts) > 1 else ""
+    if sub in ("hub", "go", "custom"):
+        await _fight_hub_component(interaction, uid, parts, values or [])
+        return
     did = parts[2] if len(parts) > 2 else ""
     d = _duels.get(did)
 
@@ -33061,12 +33034,13 @@ async def _fight_component(interaction: discord.Interaction, parts: list[str]) -
     async with _fd_lock(did):
         if sub == "can" or sub == "dec":
             if d["status"] != "pending":
-                await say(f"{emoji('cross_mark')} Too late — it already started.")
+                await say(f"{emoji('cross_mark')} Too late, it already started.")
                 return
             if (sub == "can") != (uid == d["a"]):
                 await say(f"{emoji('cross_mark')} Only {'the challenger can cancel' if sub == 'can' else 'the challenged hunter can decline'}.")
                 return
-            d["status"], d["verdict"], d["reason"], d["closed"] = "cancelled", "cancel", "", time.time()
+            d["status"], d["verdict"], d["closed"] = "cancelled", "cancel", time.time()
+            d["reason"] = f"<@{uid}> " + ("took the challenge back." if sub == "can" else "said no.")
             await _fd_refresh(interaction, d)
             return
         if sub == "acc":
@@ -33078,6 +33052,7 @@ async def _fight_component(interaction: discord.Interaction, parts: list[str]) -
                 return
             if time.time() - d["created"] > FD_PENDING_SEC:
                 d["status"], d["verdict"], d["closed"] = "cancelled", "cancel", time.time()
+                d["reason"] = "The answer came too late."
                 await _fd_refresh(interaction, d)
                 return
             ok, msg = await _fd_start(d)
@@ -33091,14 +33066,14 @@ async def _fight_component(interaction: discord.Interaction, parts: list[str]) -
         hunter, prey = _fd_roles(d)
         if sub == "meth":
             if uid != hunter:
-                await say(f"{emoji('cross_mark')} Only the hunter picks a method this round — you're the prey.")
+                await say(f"{emoji('cross_mark')} Only the hunter picks a method this round. You're the prey.")
                 return
             m = parts[3] if len(parts) > 3 else ""
             if m not in FD_METHODS or uid in d["picks"]:
                 await say(f"{emoji('cross_mark')} Already locked in." if uid in d["picks"] else "Unknown method.")
                 return
             d["methods"][uid] = m
-            await say(f"{emoji('check_mark')} Method set to **{FD_METHODS[m][0]}** — now pick your spot.", ok=True)
+            await say(f"{emoji('check_mark')} Method set to **{FD_METHODS[m][0]}**. Now pick your spot.", ok=True)
             return
         if sub == "pick":
             try:
@@ -33112,7 +33087,7 @@ async def _fight_component(interaction: discord.Interaction, parts: list[str]) -
                 await say(f"{emoji('cross_mark')} You're already locked in this round.")
                 return
             if d["last"].get(uid) == spot:
-                await say(f"{emoji('cross_mark')} You can't use the **{FD_SPOTS[spot][0]}** two rounds running — pick another.")
+                await say(f"{emoji('cross_mark')} You can't use the **{FD_SPOTS[spot][0]}** twice in a row. Pick another.")
                 return
             d["picks"][uid] = spot
             role = "searching" if uid == hunter else "hiding in"
@@ -33124,7 +33099,7 @@ async def _fight_component(interaction: discord.Interaction, parts: list[str]) -
                 return
             await _fd_refresh(interaction, d)
             await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [
-                {"type": 10, "content": f"🔒 Locked in — you're {role} the **{FD_SPOTS[spot][0]}**"
+                {"type": 10, "content": f"🔒 Locked in. You're {role} the **{FD_SPOTS[spot][0]}**"
                                         + (f" ({FD_METHODS[d['methods'].get(uid, 'sharp')][0]})" if uid == hunter else "")
                                         + ". Nobody can see it until your rival commits."}]}], ephemeral=True)
 
@@ -33158,7 +33133,7 @@ async def duels_recover() -> None:
     for did, d in list(_duels.items()):
         try:
             if d["status"] == "active":
-                await _fd_finish(d, "void", "The bot restarted — stakes refunded.")
+                await _fd_finish(d, "void", "The bot restarted.")
             elif d["status"] == "pending":
                 d["status"], d["verdict"], d["reason"] = "cancelled", "cancel", "The bot restarted."
                 await _fd_edit(d)
@@ -33168,100 +33143,195 @@ async def duels_recover() -> None:
 
 # ── commands ─────────────────────────────────
 
-fight_group = app_commands.Group(
-    name="fight",
-    description="Challenge another hunter to a Trail Standoff — a hide-and-seek duel, optionally for a stake",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=False, private_channel=False),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=False),
-)
+def _fight_box(comps: list) -> list:
+    return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": comps}]
 
 
-@fight_group.command(name="challenge", description="Challenge a hunter to a Trail Standoff (6 rounds, the prey hides, the hunter searches)")
-@app_commands.describe(user="Who to challenge", bet="Stake each (e.g. 5000, 50k) — leave at 0 for a friendly")
-async def fight_challenge_cmd(interaction: discord.Interaction, user: discord.Member, bet: str = "0"):
-    a = await _common_init(interaction)
-    if not a:
-        return
-    b = str(user.id)
-    if user.bot:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Bots don't duel. They've seen the odds.", 0xE74C3C)
-        return
-    init_user(b)
-    stake = 0 if str(bet).strip() in ("", "0") else (parse_amount(bet) or -1)
-    if stake < 0:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That isn't a valid stake.", 0xE74C3C)
-        return
-    why = _fd_check_challenge(a, b, stake)
-    if why:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
-        return
-    d = _fd_new(a, b, stake, interaction.channel_id or 0)
-    comps = build_duel_card(d)
-    await send_v2_followup(interaction, comps)
-    try:
-        msg = await interaction.original_response()
-        d["msg"], d["chan"] = msg.id, msg.channel.id
-    except Exception as e:
-        print("couldn't read the duel message:", e)
-    await _save_runtime_now()
+def build_fight_hub(user_id: str, note: str = "") -> list:
+    s, left = _fd_stats(user_id), max(0, FD_DAILY_LIMIT - _fd_day(user_id)["n"])
+    low = data[user_id].get("level", 1) < FD_MIN_LEVEL
+    text = ("### ⚔️ Trail Standoff\n" + (f"{note}\n\n" if note else "")
+            + "Hide and seek against another hunter. Play for fun, or both put up ◈ and the winner takes it.\n\n"
+            f"Your rating: **{s['rating']:,}** · Wins: **{s['w']:,}** · Losses: **{s['l']:,}**\n"
+            + (f"{emoji('warning')} You can duel from **level {FD_MIN_LEVEL}**. Keep hunting!" if low else
+               f"Duels left today: **{left}**" if left else f"You had all {FD_DAILY_LIMIT} duels for today. New ones start at midnight UTC."))
+    first = ({"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"} if low else
+             {"type": 5, "custom_id": f"fight:hub:pick:{user_id}", "placeholder": "Challenge a hunter…",
+              "min_values": 1, "max_values": 1, "disabled": not left})
+    return _fight_box([{"type": 10, "content": text},
+        {"type": 1, "components": [first]},
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": lbl, "custom_id": f"fight:hub:{v}:{user_id}"}
+            for v, lbl in (("record", "My record"), ("top", "Top hunters"), ("rules", "How it works"))]
+            + [{"type": 2, "style": 2, "label": "Menu", "custom_id": f"nav:menu:{user_id}"}]}])
 
 
-@fight_group.command(name="stats", description="Your Trail Standoff record (or another hunter's)")
-@app_commands.describe(user="Whose record to show")
-async def fight_stats_cmd(interaction: discord.Interaction, user: discord.Member | None = None):
-    me = await _common_init(interaction)
-    if not me:
-        return
-    target = str(user.id) if user else me
-    init_user(target)
+def _fight_back(user_id: str) -> dict:
+    return {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"fight:hub:main:{user_id}"}]}
+
+
+def build_fight_stake(user_id: str, target: str, note: str = "") -> list:
+    """Who is chosen; now friendly or for a stake. Choosing sends the challenge."""
+    cap = min(gamble_max_bet(user_id), gamble_max_bet(target))
+    top = min(cap, data[user_id]["money"], data[target]["money"])
+    btns = [{"type": 2, "style": 1, "label": lbl, "custom_id": f"fight:go:{target}:{amount}:{user_id}"}
+            for amount, lbl in _bet_steps(FD_MIN_BET, top)]
+    text = (f"### ⚔️ Challenge {get_username(target)}\n" + (f"{note}\n\n" if note else "")
+            + f"Play for fun, or for a stake you both put up. The winner takes both, minus {int(FD_TAX * 100)}%.\n"
+            f"-# Your balance: ◈ {data[user_id]['money']:,}\n"
+            + (f"-# Highest stake for you two: ◈ {top:,}" if btns else
+               f"-# A stake is at least ◈ {FD_MIN_BET:,}. One of you doesn't have that right now."))
+    rows = [{"type": 1, "components": [{"type": 2, "style": 3, "label": "Friendly duel", "custom_id": f"fight:go:{target}:0:{user_id}"}]}]
+    if btns:
+        rows.append({"type": 1, "components": btns + [
+            {"type": 2, "style": 2, "label": "Other stake", "custom_id": f"fight:custom:{target}:{user_id}"}]})
+    return _fight_box([{"type": 10, "content": text}, *rows, _fight_back(user_id)])
+
+
+def build_fight_record(user_id: str, target: str) -> list:
     s = _fd_stats(target)
     games = s["w"] + s["l"] + s["t"]
-    rate = f"{100 * s['w'] / games:.0f}%" if games else "—"
     nxt = next(((n, t) for n, t in FD_TITLES if s["w"] < n), None)
-    await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
-        {"type": 10, "content": (
-            f"### ⚔️ Trail Standoff — {get_username(target)}\n"
-            f"**{s['w']}** wins · **{s['l']}** losses · **{s['t']}** draws ({rate})\n"
-            f"Rating **{s['rating']}** · win streak **{s['streak']}** (best {s['best']})\n"
-            f"Net stakes: **{'+' if s['net'] >= 0 else '-'}◈ {abs(s['net']):,}**\n"
-            + (f"-# Next title: **{nxt[1]}** at {nxt[0]} wins." if nxt else "-# Every duel title earned."))}]}])
+    text = (f"### ⚔️ {'Your record' if target == user_id else get_username(target)}\n"
+            f"Wins: **{s['w']:,}** · Losses: **{s['l']:,}** · Draws: **{s['t']:,}**" + (f" ({100 * s['w'] / games:.0f}% won)" if games else "") + "\n"
+            f"Rating: **{s['rating']:,}**\nWins in a row: **{s['streak']:,}** (best: {s['best']:,})\n"
+            f"Won and lost in stakes: **{'-' if s['net'] < 0 else '+' if s['net'] else ''}◈ {abs(s['net']):,}**\n"
+            + (f"-# Next title: **{nxt[1]}** at {nxt[0]} wins." if nxt else "-# Every duel title earned."))
+    return _fight_box([{"type": 10, "content": text},
+        {"type": 1, "components": [{"type": 5, "custom_id": f"fight:hub:look:{user_id}", "placeholder": "Look up another hunter…",
+                                    "min_values": 1, "max_values": 1}]}, _fight_back(user_id)])
 
 
-@fight_group.command(name="leaderboard", description="The best Trail Standoff hunters by rating")
-async def fight_lb_cmd(interaction: discord.Interaction):
-    me = await _common_init(interaction)
-    if not me:
-        return
+def build_fight_top(user_id: str) -> list:
     rows = [(u, _fd_stats(u)) for u, dd in data.items()
             if not dd.get("is_tester") and (dd.get("duel", {}).get("w", 0) + dd.get("duel", {}).get("l", 0)) >= 5]
     rows.sort(key=lambda kv: -kv[1]["rating"])
-    lines = [f"{i}. `{get_username(u)}` — **{s['rating']}** · {s['w']}W {s['l']}L" for i, (u, s) in enumerate(rows[:10], 1)]
-    await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
-        {"type": 10, "content": "### ⚔️ Trail Standoff — Top Hunters\n" + ("\n".join(lines) or "-# Nobody has played 5 duels yet.")}]}])
+    lines = [f"{i}. `{get_username(u)}` · **{s['rating']:,}** · {s['w']:,} won, {s['l']:,} lost" + (" (you)" if u == user_id else "") for i, (u, s) in enumerate(rows[:10], 1)]
+    mine = next((i for i, (u, _) in enumerate(rows, 1) if u == user_id), 0)
+    me   = _fd_stats(user_id)
+    foot = (f"-# You're #{mine:,}." if mine > 10 else "" if mine else
+            f"-# You're on the list after 5 duels with a winner. You have {me['w'] + me['l']}.")
+    return _fight_box([{"type": 10, "content": "### ⚔️ Top hunters\n-# Best rating in Trail Standoff\n"
+                        + ("\n".join(lines) or "Nobody has played 5 duels yet. Be the first!") + (f"\n{foot}" if foot else "")}, _fight_back(user_id)])
 
 
-@fight_group.command(name="rules", description="How a Trail Standoff works")
-async def fight_rules_cmd(interaction: discord.Interaction):
-    me = await _common_init(interaction)
-    if not me:
+def build_fight_rules(user_id: str) -> list:
+    return _fight_box([{"type": 10, "content": (
+        "### ⚔️ How a Trail Standoff works\n"
+        f"**{FD_ROUNDS} rounds.** One of you is the prey, the other the hunter. You swap every round.\n\n"
+        f"🦌 **Prey:** pick a place to hide ({', '.join(f'{e} {n}' for n, e in FD_SPOTS)}). Not found = **{FD_EVADE_PTS}** point.\n\n"
+        f"🎯 **Hunter:** pick a place to search, and how:\n"
+        f"- **Sharpshot** checks only that place, for **{FD_SHARP_PTS}** points.\n"
+        f"- **Sweep** checks it and the next one, for **{FD_SWEEP_PTS}** point.\n\n"
+        "You can't use the same place twice in a row. A tie goes to sudden death; a second tie is a draw.\n\n"
+        f"**Stakes:** you both put up the same ◈. The winner takes it, minus {int(FD_TAX * 100)}% that is burned. A draw gives it back.\n"
+        f"-# From level {FD_MIN_LEVEL}. {FD_DAILY_LIMIT} duels a day, {FD_PAIR_DAILY} with the same hunter. The highest stake is the lower of your two "
+        f"highest bets in Gamble. If the bot restarts, you both get your stake back.")}, _fight_back(user_id)])
+
+
+async def _fight_send(interaction: discord.Interaction, a: str, b: str, stake: int) -> str:
+    """Post the challenge as its own message in this channel. '' when it's up, else the reason it isn't."""
+    if not interaction.guild_id or not bot.get_guild(interaction.guild_id):      # the card is edited by the bot itself
+        return "Duels only work in a server that has Idle Hunter in it."
+    why = _fd_check_challenge(a, b, stake)
+    if why:
+        return why
+    d = _fd_new(a, b, stake, interaction.channel_id or 0)
+    try:
+        sent = await send_v2_followup(interaction, build_duel_card(d))
+        if sent:
+            d["msg"], d["chan"] = int(sent["id"]), int(sent["channel_id"])
+        else:
+            msg = await interaction.original_response()
+            d["msg"], d["chan"] = msg.id, msg.channel.id
+    except Exception as e:
+        print("couldn't read the duel message:", e)
+    await _save_runtime_now()
+    return ""
+
+
+async def _fight_hub_component(interaction: discord.Interaction, uid: str, parts: list[str], values: list) -> None:
+    """The /fight screens. fight:hub:<view>:<uid>, fight:go:<target>:<stake>:<uid>, fight:custom:<target>:<uid>"""
+    if parts[-1] != uid:                                   # someone else's screen: open your own
+        await send_v2_followup(interaction, build_fight_hub(uid), ephemeral=True)
         return
-    await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
-        {"type": 10, "content": (
-            "### ⚔️ Trail Standoff\n"
-            f"A hide-and-seek duel: **{FD_ROUNDS} rounds**, and the roles swap every round.\n"
-            f"🦌 **Prey** secretly picks a hiding spot — {', '.join(f'{e} {n}' for n, e in FD_SPOTS)}.\n"
-            f"🎯 **Hunter** secretly picks a spot to search and a method:\n"
-            f"- **Sharpshot** — only that exact spot, **{FD_SHARP_PTS}** points.\n"
-            f"- **Sweep** — that spot and the next, **{FD_SWEEP_PTS}** point.\n"
-            f"A prey that isn't found scores **{FD_EVADE_PTS}**. You can't use the same spot two rounds in a row. "
-            f"Ties go to sudden death; a second tie is a draw.\n\n"
-            f"**Stakes:** both put up the bet; the winner takes the pot minus a **{int(FD_TAX * 100)}% toll** (burned). "
-            f"Level {FD_MIN_LEVEL}+, max {FD_DAILY_LIMIT} duels a day, {FD_PAIR_DAILY} per pair a day. The stake is capped at the lower of the "
-            f"two players' casino limits. If the bot restarts mid-duel, everything is refunded.\n"
-            f"-# Equal rules, no gear — it's a mind game.")}]}])
+    sub, view = parts[1], parts[2]
+    if sub == "hub":
+        target = str(values[0]) if values else ""
+        if view in ("pick", "look") and target not in data:
+            await smart_update_v2(interaction, build_fight_hub(uid, f"{emoji('cross_mark')} That hunter hasn't started playing yet."))
+        elif view == "pick":
+            why = _fd_check_challenge(uid, target, 0)
+            await smart_update_v2(interaction, build_fight_hub(uid, f"{emoji('cross_mark')} {why}") if why else build_fight_stake(uid, target))
+        else:
+            await smart_update_v2(interaction, build_fight_record(uid, target or uid) if view in ("look", "record") else
+                                  build_fight_top(uid) if view == "top" else
+                                  build_fight_rules(uid) if view == "rules" else build_fight_hub(uid))
+        return
+    target = view
+    if target not in data:
+        await smart_update_v2(interaction, build_fight_hub(uid))
+    elif sub == "custom":
+        await interaction.response.send_modal(FightStakeModal(uid, target))
+    else:
+        await _fight_go(interaction, uid, target, int(parts[3]))
 
 
-bot.tree.add_command(fight_group)
+async def _fight_go(interaction: discord.Interaction, uid: str, target: str, stake: int) -> None:
+    if not interaction.response.is_done():                 # from the form: this message stays, the challenge gets its own
+        await interaction.response.defer()
+    why = await _fight_send(interaction, uid, target, stake)
+    if not why:
+        await smart_update_v2(interaction, build_fight_hub(uid, f"{emoji('check_mark')} Challenge sent to <@{target}>. They have 2 minutes to answer."))
+    elif _fd_check_challenge(uid, target, 0):              # not possible at all right now
+        await smart_update_v2(interaction, build_fight_hub(uid, f"{emoji('cross_mark')} {why}"))
+    else:
+        await smart_update_v2(interaction, build_fight_stake(uid, target, f"{emoji('cross_mark')} {why}"))
+
+
+class FightStakeModal(_V2Modal, title="Choose the stake"):
+    def __init__(self, user_id: str, target: str):
+        super().__init__()
+        self.user_id, self.target = user_id, target
+        top = min(gamble_max_bet(user_id), gamble_max_bet(target), data[user_id]["money"], data[target]["money"])
+        self.stake_input = discord.ui.TextInput(label=f"From ◈ {FD_MIN_BET:,} to ◈ {max(FD_MIN_BET, top):,}"[:45],
+                                                placeholder="e.g. 5000, 50K, 1M", max_length=20)
+        self.add_item(self.stake_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.user_id):
+            return
+        stake = parse_amount(self.stake_input.value)
+        if not stake or stake <= 0:
+            await smart_update_v2(interaction, build_fight_stake(self.user_id, self.target, f"{emoji('cross_mark')} That's not an amount. Try `50K`."))
+            return
+        await _fight_go(interaction, self.user_id, self.target, stake)
+
+
+@bot.tree.command(name="fight", description="Duel another hunter in hide and seek, for fun or for ◈")
+@app_commands.describe(user="Who to challenge", bet="Stake for each of you, like 5000 or 50K. Leave out for a friendly duel")
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
+@app_commands.allowed_installs(guilds=True, users=False)
+async def fight_cmd(interaction: discord.Interaction, user: discord.Member | None = None, bet: str = "0"):
+    uid = await _common_init(interaction)
+    if not uid:
+        return
+    if not user:
+        await send_v2_followup(interaction, build_fight_hub(
+            uid, "Choose who to challenge first. You set the stake after that." if bet.strip() not in ("", "0") else ""))
+        return
+    stake = 0 if bet.strip() in ("", "0") else (parse_amount(bet) or -1)
+    if user.bot:
+        why = "Bots don't duel. They've seen the odds."
+    elif stake < 0:
+        why = "That isn't a valid stake. Try `5000` or `50K`."
+    else:
+        init_user(str(user.id))
+        why = await _fight_send(interaction, uid, str(user.id), stake)
+    if why:
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
+
+
 
 if FEATURE_WORLD_SIGHTINGS:
     _V2_BACKGROUND_TASKS.append(world_sighting_task)
