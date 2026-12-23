@@ -16328,7 +16328,7 @@ def _apply_update_delete(admin_id: str, idx: int) -> dict | None:
 
 _quest_page: dict[str, int] = {}
  
-QUESTS_PER_PAGE = 3   # how many quests shown per page
+QUESTS_PER_PAGE = 5   # daily quests per page (the two weekly ones are always shown)
  
 def _quest_icon(q: dict) -> str:
     """Icon for a quest, taken from its template *now* — quests already sitting in
@@ -16354,168 +16354,139 @@ def quest_mode_tag(q: dict) -> str:
     return "Counts in Quick Hunt or Explore" if q.get("stat") in _QUEST_HUNT_STATS else ""
 
 
-def _quest_section(q: dict, claim_prefix: str, user_id: str) -> dict:
-    """One Discord section for a quest — a Claim accessory when it's ready,
-    otherwise just its own compact progress block. Shared by the daily and
-    weekly panels."""
-    bar, pct_label = ui_progress(q["progress"], q["target"])
-    done_tag = f"{ph(emoji('check_mark'))} " if q.get("completed") else ""
-    reward_bits = [f"+{q['xp_reward']:,} XP"]
+def _plural_text(text: str, n: int) -> str:
+    """Quest texts are written as "crate(s)" / "**1** hunts": make them read right for ``n``."""
+    text = re.sub(r"\(s\)", "" if n == 1 else "s", text)
+    return re.sub(r"\*\*1\*\* (hunts|animals|crates|times|days)\b", lambda m: f"**1** {m.group(1)[:-1]}", text) if n == 1 else text
+
+
+def _quest_row(q: dict) -> str:
+    """One quest in two lines: what to do, then how far it is and what it pays."""
+    bits = [f"+{q['xp_reward']:,} XP"]
     if q.get("money_reward"):
-        reward_bits.append(f"◈{q['money_reward']:,}")
+        bits.append(f"◈ {_short_num(q['money_reward'])}")
     if q.get("gems_reward"):
-        reward_bits.append(f"{emoji('gem')}{q['gems_reward']}")
-    if q.get("crate_reward"):
-        reward_bits.append(f"1× {q['crate_reward']}")
-    if q.get("item_reward"):
-        reward_bits.append(f"1× {q['item_reward']}")
-    _mt = quest_mode_tag(q)
-    content = (
-        f"{done_tag}{_quest_icon(q)} {q['description']}\n"
-        f"{bar} {q['progress']:,}/{q['target']:,} ({pct_label})\n"
-        f"-# Reward: {' · '.join(reward_bits)}" + (f"\n-# {_mt}" if _mt else "")
-    )
-    accessory = None
-    if q.get("completed") and not q.get("claimed"):
-        accessory = {"type": 2, "style": 3, "label": "CLAIM",
-                     "custom_id": f"{claim_prefix}:{q['id']}:{user_id}"}
-    return ui_section(content, accessory)
+        bits.append(f"{emoji('gem')} {q['gems_reward']}")
+    bits += [f"1× {q[k]}" for k in ("crate_reward", "item_reward") if q.get(k)]
+    if q.get("completed"):
+        state = "**Done!**"
+    else:
+        bar, pct = ui_progress(q["progress"], q["target"], width=5)
+        state = f"{bar} {q['progress']:,}/{q['target']:,}"
+    icon = emoji("check_mark") if q.get("completed") else _quest_icon(q)
+    mode = {"explore": "Explore", "quick": "Quick Hunt"}.get((q.get("requires") or {}).get("mode"), "")
+    if mode and mode not in q["description"]:
+        bits.append(quest_mode_tag(q))
+    return f"{icon} {_plural_text(q['description'], q['target'])}\n-# {state} · {' · '.join(bits)}"
+
+
+def _quest_go(user_id: str, q: dict) -> dict | None:
+    """The button that goes and does this quest, or None when it finishes by itself."""
+    stat, req, d = q.get("stat"), q.get("requires") or {}, data[user_id]
+    if stat in ("crates_opened_quest", "crate_tier_opened"):
+        return _open_crates_btn(user_id) if crates_owned(user_id) else _mbtn("Get crates", f"nav:craft:{user_id}", "crate_sample")
+    if stat in ("money_earned_quest", "animals_sold_quest"):
+        return _mbtn("Sell animals", f"nav:inv:{user_id}", "money_bag")
+    if stat in ("dailies_claimed_quest", "daily_streak_reached"):
+        return _mbtn("Daily reward", f"nav:daily:{user_id}", "daily") if d.get("last_daily_date", "") != today_utc() else None
+    if stat == "idle_collections_quest":
+        return _mbtn("Open camp", f"nav:idle:{user_id}", "idle_camp")
+    if stat == "quests_completed_today":
+        return None
+    if req.get("biome") in BIOME_NAMES and req["biome"] != d.get("biome"):
+        return _mbtn("Travel", f"nav:world:{user_id}", "earth")
+    return _mbtn("Hunt", f"hunt:again:{user_id}", "bow")
 
 
 def build_quests_components(user_id: str, page: int = 0) -> list:
-    """
-    Build the /quests daily panel. Shows QUESTS_PER_PAGE quests per page with
-    Prev / Next buttons, a Claim button per completed quest, and the lifetime
-    daily-quest milestone track underneath.
+    """The /quests screen: today's quests and this week's on one page, finished ones first. One press claims everything;
+    without anything to claim the main button goes and does the quest you are closest to finishing.
 
-    Rolls the daily queue itself (rather than relying on every caller to
-    remember to) so every entry point — /quests daily, the menu button, the
-    lambda-dispatch nav map — always sees a fresh batch.
-    """
+    Rolls both queues itself, so every entry point always sees a fresh batch."""
     quest_daily_roll_if_needed(user_id)
-    d         = data[user_id]
-    all_quests = d.get("quests", [])
-
-    # Separate active from claimed (shown at bottom of last page)
-    active  = [q for q in all_quests if not q.get("claimed")]
-    claimed = [q for q in all_quests if q.get("claimed")]
-
-    display = active   # show only active; claimed are hidden to reduce clutter
-
-    total_pages = max(1, -(-len(display) // QUESTS_PER_PAGE))  # ceiling div
-    page        = max(0, min(page, total_pages - 1))
-    start       = page * QUESTS_PER_PAGE
-    page_quests = display[start : start + QUESTS_PER_PAGE]
-
-    from datetime import datetime, timezone
-    next_reset_ts = int(
-        datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-        + 86400
-    )
-
-    total_today     = len(all_quests)
-    completed_today = len(claimed) + sum(1 for q in active if q.get("completed"))
-    header = ui_header(emoji('quests'), "DAILY QUESTS",
-                        f"{completed_today}/{total_today} complete · resets <t:{next_reset_ts}:R>")
-
-    quest_sections = [_quest_section(q, "quests:claim", user_id) for q in page_quests]
-    if not quest_sections:
-        quest_sections.append(ui_section(
-            "-# No quests active right now.\n-# Come back tomorrow for a new batch!"))
-
-    # Navigation row
-    nav_buttons = []
-    if page > 0:
-        nav_buttons.append({
-            "type": 2, "style": 2, "label": "◀",
-            "custom_id": f"quests:page:{page - 1}:{user_id}",
-        })
-    nav_buttons.append({
-        "type": 2, "style": 2,
-        "label": f"Page {page + 1}/{total_pages}",
-        "custom_id": f"quests:noop:{user_id}",
-        "disabled": True,
-    })
-    if page < total_pages - 1:
-        nav_buttons.append({
-            "type": 2, "style": 2, "label": "▶",
-            "custom_id": f"quests:page:{page + 1}:{user_id}",
-        })
-
-    _ready = sum(1 for q in all_quests if q.get("completed") and not q.get("claimed"))
-    if _ready >= 2:
-        nav_buttons.append({"type": 2, "style": 3, "label": f"Claim All ({_ready})",
-                            "custom_id": f"quests:claimall:{user_id}"})
-    components = [{"type": 10, "content": header},
-                  {"type": 14, "divider": True, "spacing": 1}]
-    for i, sec in enumerate(quest_sections):
-        if i > 0:
-            components.append({"type": 14, "divider": True, "spacing": 1})
-        components.append(sec)
-    components.append({"type": 14, "divider": True, "spacing": 1})
-    components.append({"type": 1, "components": nav_buttons})
-
-    # ── Weekly goal track ──────────────────────
-    wk = dq_week_state(user_id)
-    goal_n, goal_gems = DAILY_QUEST_WEEKLY_TARGET, DAILY_QUEST_WEEKLY_GEMS
-    components.append({"type": 14, "divider": True, "spacing": 1})
-    if wk["paid"]:
-        ms_body = (f"{emoji('gem')} **Weekly goal complete!** {goal_n}/{goal_n} daily quests — "
-                   f"**+{goal_gems}** {emoji('gem')} paid out.\n"
-                   f"-# A new goal starts <t:{int(wk['start'] + WEEK_SECONDS)}:R>")
-    else:
-        bar, pct_label = ui_progress(wk["n"], goal_n)
-        reset = (f" · resets <t:{int(wk['start'] + WEEK_SECONDS)}:R>" if wk["start"] else "")
-        ms_body = (f"{emoji('gem')} **Weekly goal:** {wk['n']}/{goal_n} daily quests this week{reset}\n"
-                   f"{bar} {pct_label} — reward: **+{goal_gems}** {emoji('gem')}")
-    components.append({"type": 10, "content": ms_body})
-
-    components.append({"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "Weekly Quest ▶",
-         "custom_id": f"quests:goweekly:{user_id}"},
-    ]})
-    components.append(ui_footer(user_id))
-
-    return [{"type": 17, "accent_color": _accent(user_id),
-             "spoiler": False, "components": components}]
-
-
-def build_weekly_quests_components(user_id: str) -> list:
-    """Build the /quests weekly panel — its own standalone screen, no
-    pagination (QUESTS_PER_WEEK=2 never needs it)."""
     quest_weekly_roll_if_needed(user_id)
     d = data[user_id]
 
-    weekly_all    = d.get("weekly_quests", [])
-    weekly_active = [q for q in weekly_all if not q.get("claimed")]
-    weekly_claimed_n = sum(1 for q in weekly_all if q.get("claimed"))
-    weekly_reset_ts = int(d.get("weekly_quests_last_roll", time.time()) + WEEK_SECONDS)
+    def order(q):
+        return (not q.get("completed"), -(q["progress"] / max(1, q["target"])))
+    daily = sorted((q for q in d.get("quests", []) if not q.get("claimed")), key=order)
+    weekly = sorted((q for q in d.get("weekly_quests", []) if not q.get("claimed")), key=order)
+    pages = max(1, -(-len(daily) // QUESTS_PER_PAGE))
+    page = max(0, min(page, pages - 1))
+    shown = daily[page * QUESTS_PER_PAGE:(page + 1) * QUESTS_PER_PAGE]
+    ready = quests_ready(user_id)
+    week_ts = int(d.get("weekly_quests_last_roll", time.time()) + WEEK_SECONDS)
 
-    header = ui_header(emoji('quests'), "WEEKLY QUEST",
-        f"{weekly_claimed_n}/{len(weekly_all)} complete · resets <t:{weekly_reset_ts}:R>")
+    left = len(daily) + len(weekly) - ready
+    head = f"### {emoji('quests')} Quests\n" + (
+        f"**{ready} finished.** Press Claim all." if ready else
+        f"**{left}** left to do. Hunting finishes most of them." if left else "**All done!** New quests come by themselves.")
+    today = (f"**Today** · new ones <t:{next_midnight_ts()}:R>\n"
+             + ("\n".join(_quest_row(q) for q in shown) or f"-# {emoji('check_mark')} All of today's quests are done."))
+    week = (f"**This week** · new ones <t:{week_ts}:R>\n"
+            + ("\n".join(_quest_row(q) for q in weekly) or f"-# {emoji('check_mark')} This week's quests are done."))
+    wk = dq_week_state(user_id)
+    week += "\n" + (
+        f"{emoji('check_mark')} Weekly goal reached: **+{DAILY_QUEST_WEEKLY_GEMS}** {emoji('gem')} paid" if wk["paid"] else
+        f"{emoji('target')} Weekly goal: **{wk['n']}/{DAILY_QUEST_WEEKLY_TARGET}** daily quests for **+{DAILY_QUEST_WEEKLY_GEMS}** {emoji('gem')}"
+        + (f"\n-# Starts over <t:{int(wk['start'] + WEEK_SECONDS)}:R>" if wk["start"] else ""))
 
-    components = [{"type": 10, "content": header},
-                  {"type": 14, "divider": True, "spacing": 1}]
-    if not weekly_active:
-        components.append(ui_section("-# No weekly quest active right now."))
+    go = []
+    for q in sorted(shown + weekly, key=order):
+        b = None if q.get("completed") else _quest_go(user_id, q)
+        if b and b["custom_id"] not in {x["custom_id"] for x in go}:
+            go.append(dict(b, style=2))
+    if ready:
+        main = _mbtn(f"Claim all ({ready})", f"quests:claimall:{user_id}", "gift", 3)
     else:
-        for i, q in enumerate(weekly_active):
-            if i > 0:
-                components.append({"type": 14, "divider": True, "spacing": 1})
-            components.append(_quest_section(q, "wquests:claim", user_id))
+        main = dict(go.pop(0) if go else _mbtn("Hunt", f"hunt:again:{user_id}", "bow"), style=3)
+    last = []
+    if pages > 1:
+        last = [_mbtn("◀", f"quests:page:{page - 1}:{user_id}", disabled=page == 0),
+                _mbtn(f"{page + 1}/{pages}", f"quests:noop:{user_id}", disabled=True),
+                _mbtn("▶", f"quests:page:{page + 1}:{user_id}", disabled=page >= pages - 1)]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": head},
+        {"type": 1, "components": [main, *go[:2]]},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 10, "content": today},
+        *([{"type": 1, "components": last}] if last else []),
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 10, "content": week},
+        {"type": 1, "components": [_how_btn("quests", user_id), _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
+    ]}]
 
-    components.append({"type": 14, "divider": True, "spacing": 1})
-    _wrow = [{"type": 2, "style": 2, "label": "◀ Daily Quests", "custom_id": f"wquests:godaily:{user_id}"}]
-    _wready = sum(1 for q in weekly_all if q.get("completed") and not q.get("claimed"))
-    if _wready >= 2:
-        _wrow.append({"type": 2, "style": 3, "label": f"Claim All ({_wready})", "custom_id": f"wquests:claimall:{user_id}"})
-    components.append({"type": 1, "components": _wrow})
-    components.append(ui_footer(user_id))
 
-    return [{"type": 17, "accent_color": _accent(user_id),
-             "spoiler": False, "components": components}]
- 
- 
+def build_weekly_quests_components(user_id: str) -> list:
+    """Buttons on old messages still ask for the weekly screen: it is part of /quests now."""
+    return build_quests_components(user_id, _quest_page.get(user_id, 0))
+
+
+# ── "How it works" pages ──  The rules and small print of a screen, one press away from it: key -> (title, screen to go back to, text).
+_HOWTO = {
+    "quests": ("Quests", "quests", lambda uid: (
+        "Quests count while you play. You don't have to start them.\n"
+        f"- You get **{QUESTS_PER_DAY}** new daily quests every day (midnight UTC) and **{QUESTS_PER_WEEK}** weekly ones every week.\n"
+        "- Daily quests you did not finish stay for a while, so a busy day costs you nothing.\n"
+        "- Hunting quests count in Quick Hunt and in Explore, unless the quest names one of them.\n"
+        "- **Claim all** collects every finished quest, daily and weekly.\n"
+        f"- **Weekly goal:** claim {DAILY_QUEST_WEEKLY_TARGET} daily quests within 7 days for **+{DAILY_QUEST_WEEKLY_GEMS}** {emoji('gem')} "
+        "and a Weather Vane.")),
+}
+
+
+def _how_btn(key: str, user_id: str) -> dict:
+    return _mbtn("How it works", f"how:{key}:{user_id}")
+
+
+def build_howto_components(user_id: str, key: str) -> list:
+    title, back, text = _HOWTO[key]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": f"### {title}: how it works\n{text(user_id)}"},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [_mbtn("◀ Back", f"nav:{back}:{user_id}"), _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
+    ]}]
+
 
 def _short_num(n: int) -> str:
     n = int(n)
@@ -21414,6 +21385,17 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
         return
 
+    # ── "HOW IT WORKS" PAGES ──────────────────
+    if parts[0] == "how":
+        owner_id = parts[-1]
+        if str(interaction.user.id) != owner_id:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+            return
+        init_user(owner_id)
+        await smart_update_v2(interaction, build_howto_components(owner_id, parts[1]) if parts[1] in _HOWTO
+                              else build_menu_components(owner_id, interaction.user.display_name))
+        return
+
     # ── QUESTS ────────────────────────────────
     if parts[0] == "quests":
         owner_id = parts[-1]
@@ -21439,8 +21421,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
  
         if parts[1] == "claimall":
-            if not await _claim_all_quests(interaction, owner_id, "quests"):
-                await send_ephemeral_v2(interaction, f"{emoji('warning')} Nothing to claim.", 0xE67E22)
+            if not await _claim_all_quests(interaction, owner_id):
+                await send_ephemeral_v2(interaction, f"{emoji('warning')} Nothing to claim yet. Finish a quest first.", 0xE67E22)
             await smart_update_v2(interaction, build_quests_components(owner_id, _quest_page.get(owner_id, 0)))
             return
 
@@ -21497,8 +21479,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
-        if not await _claim_all_quests(interaction, owner_id, "weekly_quests"):
-            await send_ephemeral_v2(interaction, f"{emoji('warning')} Nothing to claim.", 0xE67E22)
+        if not await _claim_all_quests(interaction, owner_id):
+            await send_ephemeral_v2(interaction, f"{emoji('warning')} Nothing to claim yet. Finish a quest first.", 0xE67E22)
         await smart_update_v2(interaction, build_weekly_quests_components(owner_id))
         return
 
@@ -25715,12 +25697,17 @@ async def send_ammo_help(interaction, user_id: str, msg: str) -> None:
         {"type": 10, "content": msg}, {"type": 1, "components": row}]}], ephemeral=True)
 
 
-async def _claim_all_quests(interaction, owner_id: str, list_key: str) -> bool:
-    """Claim every finished quest in one go and say what it all came to. Returns False if there was nothing to claim."""
+async def _claim_all_quests(interaction, owner_id: str) -> bool:
+    """Claim every finished quest, daily and weekly, in one go and say what it all came to. False if there was nothing to claim."""
+    results = []
     async with user_transaction(owner_id):
-        ids = [q["id"] for q in data[owner_id].get(list_key, []) if q.get("completed") and not q.get("claimed")]
-        results = [quest_claim(owner_id, qid, list_key=list_key) for qid in ids]
-    results = [r for r in results if r.get("ok")]
+        while True:                      # a claim can finish the "complete other quests" quest: take that one along too
+            todo = [(key, q["id"]) for key in ("quests", "weekly_quests") for q in data[owner_id].get(key, [])
+                    if q.get("completed") and not q.get("claimed")]
+            got = [r for r in (quest_claim(owner_id, qid, list_key=key) for key, qid in todo) if r.get("ok")]
+            results += got
+            if not got:
+                break
     if not results:
         return False
     await track_activity(owner_id, "task")
@@ -25739,9 +25726,11 @@ async def _claim_all_quests(interaction, owner_id: str, list_key: str) -> bool:
                 loot[r[k]] = loot.get(r[k], 0) + 1
     bits += [f"{n}× {nm}" for nm, n in loot.items()]
     ups = sum(r.get("level_ups", 0) for r in results)
+    lv = results[-1]["level"]
+    text = f"{emoji('check_mark')} **{len(results)} quest{'s' if len(results) != 1 else ''} claimed!**\n" + " · ".join(bits)
     if ups:
-        bits.append(f"Level up{'×' + str(ups) if ups > 1 else ''}! Now level **{results[-1]['level']}**")
-    await send_ephemeral_v2(interaction, f"{emoji('check_mark')} Claimed **{len(results)}** quests! " + " · ".join(bits), 0x2ECC71)
+        text += f"\n{emoji('level_up')} You are now level **{lv:,}**!{level_cash_note(lv, ups)}{region_unlock_note(owner_id, lv, ups)}"
+    await send_ephemeral_v2(interaction, text, 0x2ECC71)
     for r in results:
         if r.get("milestone_hit"):
             await send_ephemeral_v2(interaction,
@@ -27000,31 +26989,15 @@ async def mail_cmd(interaction: discord.Interaction):
     if not user_id: return
     await send_v2_followup(interaction, build_mail_components(user_id, "tribe"))
 
-quests_group = app_commands.Group(
-    name="quests",
-    description="View and claim your daily and weekly quests",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
-)
-
-@quests_group.command(name="daily", description="View and claim your daily quests")
-async def quests_daily_cmd(interaction: discord.Interaction):
+@bot.tree.command(name="quests", description="See your daily and weekly quests and claim rewards")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+async def quests_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
-    if not user_id:
-        return
+    if not user_id: return
     init_user(user_id)
     _quest_page[user_id] = 0
     await send_v2_followup(interaction, build_quests_components(user_id, 0))
-
-@quests_group.command(name="weekly", description="View and claim your weekly quest")
-async def quests_weekly_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id:
-        return
-    init_user(user_id)
-    await send_v2_followup(interaction, build_weekly_quests_components(user_id))
-
-bot.tree.add_command(quests_group)
 
 # ─────────────────────────────────────────────
 # /tribe  — command group

@@ -1662,12 +1662,12 @@ def test_claim_all_pays_every_finished_quest_at_once():
     d["quests"] = [mk(1, True), mk(2, True), mk(3, False)]
     d["quests_last_roll"] = gd.today_utc()
     blob = json.dumps(app.build_quests_components(U), ensure_ascii=False)
-    assert "Claim All (2)" in blob and f"quests:claimall:{U}" in blob
+    assert "Claim all (2)" in blob and f"quests:claimall:{U}" in blob
     with tr.Harness() as h:
         run(app._dispatch_component(tr.FakeInteraction(U, f"quests:claimall:{U}")))
     assert [q["claimed"] for q in d["quests"]] == [True, True, False] and d["money"] >= 10
-    assert any("Claimed **2** quests" in m for m in h.ephemerals)
-    assert "Claim All" not in json.dumps(app.build_quests_components(U), ensure_ascii=False)
+    assert any("2 quests claimed!" in m for m in h.ephemerals)
+    assert "Claim all" not in json.dumps(app.build_quests_components(U), ensure_ascii=False)
 
 
 # ── field guide + camp ───────────────────────────────────────
@@ -3150,7 +3150,7 @@ def test_quests_say_which_hunting_mode_counts_and_only_that_mode_progresses_them
         got = gd.roll_daily_quests(300, [], None, explore=False)
         assert not any(q["requires"].get("mode") == "explore" for q in got)
     assert any(q["requires"].get("mode") == "explore" for _ in range(60) for q in gd.roll_daily_quests(300, [], None, explore=True))
-    assert "Explore only" in json.dumps(app._quest_section(q_ex, "claim", U), ensure_ascii=False)
+    assert "in **Explore**" in app._quest_row(q_ex)
 
 
 def test_use_opens_several_crates_at_once_and_only_what_you_have():
