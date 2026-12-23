@@ -351,6 +351,15 @@ async def init_schema():
         )
     """)
 
+    # Who holds the crown of which region today, one JSON row per server ({"day": ..., "r": {region: [player, animal, when]}}).
+    await _pool.execute("""
+        CREATE TABLE IF NOT EXISTS server_crowns (
+            guild_id    TEXT PRIMARY KEY,
+            data        TEXT NOT NULL,
+            updated_at  TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     # Create indexes
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_users_level ON users(level DESC)")
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_users_money ON users(money DESC)")
@@ -579,6 +588,25 @@ async def loose_delete(creature_ids) -> None:
     if SAVES_DISABLED or _pool is None:
         return
     await _pool.executemany("DELETE FROM loose_creatures WHERE creature_id = ?", [(i,) for i in creature_ids])
+    await _pool.commit()
+
+# ── Crowns ("the rarest catch of the day") ─────────────────────
+async def crowns_load() -> dict[str, dict]:
+    if _pool is None:
+        return {}
+    async with _pool.execute("SELECT guild_id, data FROM server_crowns") as cur:
+        return {row[0]: json.loads(row[1]) for row in await cur.fetchall()}
+
+def crowns_upsert_sql(guild_id: str, state: dict) -> tuple:
+    """(sql, params) for a transaction's `extra` list (see multi_user_transaction)."""
+    return ("""INSERT INTO server_crowns (guild_id, data, updated_at) VALUES (?, ?, datetime('now'))
+               ON CONFLICT(guild_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at""",
+            (guild_id, json.dumps(state)))
+
+async def crowns_delete(guild_ids) -> None:
+    if SAVES_DISABLED or _pool is None:
+        return
+    await _pool.executemany("DELETE FROM server_crowns WHERE guild_id = ?", [(g,) for g in guild_ids])
     await _pool.commit()
 
 # ── Item ledger (/inspect) ─────────────────────────────────────

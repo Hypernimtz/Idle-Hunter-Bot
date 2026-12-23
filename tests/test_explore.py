@@ -2771,8 +2771,8 @@ def test_the_notes_show_up_once_on_the_hunt_and_explore_panels():
         app.quest_progress(U, "hunts_done", 1)
         assert st["notes"]
         panel = json.dumps(app.build_explore_components(U), ensure_ascii=False)
-        assert "Season task complete" in panel and "+60 Season XP" in panel
-        assert "Season task complete" not in json.dumps(app.build_explore_components(U), ensure_ascii=False)      # shown once
+        assert "Season task done" in panel and "+60 Season XP" in panel and "small extra goals" in panel
+        assert "Season task done" not in json.dumps(app.build_explore_components(U), ensure_ascii=False)      # shown once
         assert app.season_notes_pop(U) == []
 
 
@@ -3095,7 +3095,7 @@ def test_season_tasks_panel_has_headings_a_claim_button_and_nothing_is_lost_at_r
         st["daily"] = [dict(gd.SEASON_DAILY_TASKS[0], progress=20, done=True, claimed=False)]
         st["d_day"] = ""
         app.season_roll(U)
-        assert st["xp"] == 120 and any("collected for you" in n for n in st["notes"])
+        assert st["xp"] == 120 and any("forgot to claim 1 finished season task. " in n for n in st["notes"])
 
 
 def test_quests_say_which_hunting_mode_counts_and_only_that_mode_progresses_them():
