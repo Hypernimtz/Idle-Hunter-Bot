@@ -7492,14 +7492,16 @@ async def smart_update_v2(interaction, components):
         pass
     await fallback(interaction, components)
 
-async def send_v2_followup(interaction: discord.Interaction, components: list, *, ephemeral: bool = False):
+async def send_v2_followup(interaction: discord.Interaction, components: list, *, ephemeral: bool = False, ping: str | None = None):
     """Send a v2 container. ACK-aware: initial response (type 4) if the
-    interaction is still unacknowledged, otherwise on the followup route (then the new message is returned)."""
+    interaction is still unacknowledged, otherwise on the followup route (then the new message is returned).
+    ``ping``: the one player whose mention in it may notify them (nobody else is ever pinged)."""
     _clean_components(components)
+    mentions = {"parse": [], "users": [str(ping)]} if ping else {"parse": []}
     flags = V2_FLAGS | 64 if ephemeral else V2_FLAGS
     if not interaction.response.is_done():
         await _raw(interaction, {"type": 4, "data": {
-            "flags": flags, "components": components, "allowed_mentions": {"parse": []},
+            "flags": flags, "components": components, "allowed_mentions": mentions,
         }})
         return
     route = Route(
@@ -7509,7 +7511,7 @@ async def send_v2_followup(interaction: discord.Interaction, components: list, *
     )
     return await interaction.client.http.request(
         route,
-        json={"flags": flags, "components": components, "allowed_mentions": {"parse": []}}
+        json={"flags": flags, "components": components, "allowed_mentions": mentions}
     )
 
 def hunt_new_message(user_id: str) -> bool:
@@ -13859,7 +13861,7 @@ def build_statistics_components(user_id: str, display_name: str, viewer_id: str 
         f"Hunting since **{format_joined_date(joined)}** ({'today' if joined == today_utc() else hunting_duration_str(joined)})",
         f"{emoji('clock')} Time played: **{play_time_str(user_id)}** (counted since {PLAY_TIME_SINCE})",
         f"{emoji('fire')} Daily streak: **{d.get('daily_streak', 0):,}** (best {d.get('best_daily_streak', 0):,})",
-        f"{emoji('money_bag')} Net worth: **◈ {net_worth(user_id):,}**",
+        *([f"{emoji('money_bag')} Net worth: **◈ {net_worth(user_id):,}**"] if "wealth" in profile_shown(user_id) else []),
         f"{emoji('money_bag')} Earned in total: **◈ {d.get('total_money_earned', 0):,}**",
         f"{emoji('target')} Animals caught: **{lifetime_caught(user_id):,}** ({d.get('total_caught', 0):,} this run)",
         f"{emoji('diamond_small')} Ammo used: **{s.get('ammo_used', 0):,}**",
@@ -25181,6 +25183,9 @@ def build_balance_components(user_id: str, display_name: str, viewer_id: str | N
     shortcuts; someone else's shows just the wallet."""
     d = data[user_id]
     own = viewer_id is None
+    if not own and "wealth" not in profile_shown(user_id):
+        return [{"type": 17, "accent_color": _accent(viewer_id), "spoiler": False, "components": [
+            {"type": 10, "content": f"### {emoji('money_bag')} {display_name}'s balance\n{display_name} keeps this private."}]}]
     bag_n, bag_val = len(d.get("inv", [])), (inv_sell_value(user_id) if own else 0)
     lines = [
         f"### {emoji('money_bag')} {'Your balance' if own else display_name + chr(39) + 's balance'}",
@@ -33091,7 +33096,7 @@ async def _fight_send(interaction: discord.Interaction, a: str, b: str, stake: i
         return why
     d = _fd_new(a, b, stake, interaction.channel_id or 0)
     try:
-        sent = await send_v2_followup(interaction, build_duel_card(d))
+        sent = await send_v2_followup(interaction, build_duel_card(d), ping=b)          # two minutes to answer: let them know
         if sent:
             d["msg"], d["chan"] = int(sent["id"]), int(sent["channel_id"])
         else:
