@@ -2658,7 +2658,7 @@ def test_season_cards_use_the_bots_own_emoji():
 
 def test_the_first_season_is_the_season_of_the_newborn_with_fifty_free_rewards():
     S = gd.SEASON_PASS
-    assert S["id"] == 1 and S["name"] == "Season of the Newborn" and S["emoji"] == "🐣" and S["levels"] == 50 and S["per_page"] == 10
+    assert S["id"] == 1 and S["name"] == "Season of the Newborn" and S["emoji"] == "🐣" and S["levels"] == 50 and S["per_page"] == 5
     assert len(gd.SEASON_REWARDS) == 50 and [r["level"] for r in gd.SEASON_REWARDS] == list(range(1, 51))
     gems = 0
     for r in gd.SEASON_REWARDS:
@@ -2815,20 +2815,20 @@ def test_the_pass_is_drawn_page_by_page_with_or_without_a_background():
     seen = []
     for banner in (None, Image.new("RGB", (900, 500), (60, 120, 200))):
         app._season_banner_img = banner
-        for page in range(5):
+        for page in range(10):
             snap = app._season_snapshot(U, page)
-            assert set(snap["rewards"]) == set(range(page * 10 + 1, page * 10 + 11)) and snap["level"] == 13
+            assert set(snap["rewards"]) == set(range(page * 5 + 1, page * 5 + 6)) and snap["level"] == 13
             png = app._season_render(snap)
-            im = _png_ok(png, (1200, 700))
-            seen.append(im.getpixel((600, 5)))
+            im = _png_ok(png, (700, 600))
+            seen.append(im.getpixel((350, 5)))
     app._season_banner_img = None
     # claimed levels are gold, ready ones green: the node colours on page 1
     snap = app._season_snapshot(U, 0)
-    im = _png_ok(app._season_render(snap), (1200, 700))
-    assert im.getpixel((150, 318 - 22))[0] > 200 and im.getpixel((150, 318 - 22))[2] < 120          # level 1: claimed (gold)
-    snap2 = app._season_snapshot(U, 1)
-    im2 = _png_ok(app._season_render(snap2), (1200, 700))
-    assert im2.getpixel((150, 318 - 22))[1] > 150 and im2.getpixel((150, 318 - 22))[0] < 120         # level 11: ready (green)
+    im = _png_ok(app._season_render(snap), (700, 600))
+    assert im.getpixel((125, 282 - 22))[0] > 200 and im.getpixel((125, 282 - 22))[2] < 120          # level 1: claimed (gold)
+    snap2 = app._season_snapshot(U, 2)
+    im2 = _png_ok(app._season_render(snap2), (700, 600))
+    assert im2.getpixel((125, 282 - 22))[1] > 150 and im2.getpixel((125, 282 - 22))[0] < 120         # level 11: ready (green)
 
 
 def test_the_season_view_has_paging_claim_tasks_and_a_way_back():
@@ -2842,10 +2842,13 @@ def test_the_season_view_has_paging_claim_tasks_and_a_way_back():
         assert "Claim (3)" in blob and "premium track coming soon" in blob
         txt = json.dumps(app.build_season_view(U, 0, image=False), ensure_ascii=False)
         assert "attachment://" not in txt and "**1**" in txt and "🟢" in txt
-        assert app.build_season_view(U, 99) and app._season_page[U] == 4
+        assert app.build_season_view(U, 99) and app._season_page[U] == 9
         first = app.build_season_view(U, 0)[0]["components"]
         nav = next(c for c in first if c.get("type") == 1)["components"]
         assert nav[0]["disabled"] is True and nav[1]["disabled"] is False
+        last = next(c for c in app.build_season_view(U, 9)[0]["components"] if c.get("type") == 1)["components"]
+        assert last[0]["disabled"] is False and last[1]["disabled"] is True             # level 50 is on the tenth page
+        assert "levels 46 to 50" in json.dumps(app.build_season_view(U, 9))
         st["claimed"] = [1, 2, 3]
         assert next(b for b in next(c for c in app.build_season_view(U, 0)[0]["components"] if c.get("type") == 1)["components"]
                     if b["label"].startswith("Claim"))["disabled"] is True

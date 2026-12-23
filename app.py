@@ -25861,7 +25861,7 @@ def _season_icon(d, kind: str, name: str, cx: int, cy: int, dim: bool) -> None:
         d.ellipse([cx - 20, cy - 20, cx + 20, cy + 20], fill=(200, 200, 220, a))
 
 
-def _season_wrap(text: str, width: int = 17) -> list:
+def _season_wrap(text: str, width: int = 14) -> list:
     words, lines, cur = text.split(), [], ""
     for w in words:
         if len(cur) + len(w) + (1 if cur else 0) > width and cur:
@@ -25875,10 +25875,11 @@ def _season_wrap(text: str, width: int = 17) -> list:
 
 
 def _season_render(snap: dict) -> bytes:
-    """One page of the pass: ten levels on a zigzag (left to right, then back right to left), a reward card on every level.
+    """One page of the pass: five levels on a zigzag (three left to right, two back), a reward card on every level. Drawn
+    small on purpose: a phone shows it about 350 px wide, so the 25 px card text stays readable there.
     Gold = claimed, green = ready to claim, grey = still to earn. `snap` is plain data; the background comes from the
     owner's banner image when there is one."""
-    W, H = 1200, 700
+    W, H = 700, 600
     bg = snap.get("banner")
     if bg is not None:
         f = max(W / bg.width, H / bg.height)
@@ -25898,16 +25899,14 @@ def _season_render(snap: dict) -> bytes:
     lvl, page, per = snap["level"], snap["page"], SEASON_PASS["per_page"]
     first = page * per + 1
     d.rounded_rectangle([10, 10, W - 10, H - 10], radius=26, outline=(170, 150, 255, 150), width=3)
-    d.text((40, 30), f"{snap['name']}", font=_ex_font(34), fill=(255, 255, 255, 255), anchor="lm")
-    d.text((40, 66), f"FREE TRACK  -  levels {first}-{first + per - 1}", font=_ex_font(20), fill=(206, 196, 255, 255), anchor="lm")
-    d.rounded_rectangle([W - 330, 24, W - 36, 78], radius=14, fill=(255, 255, 255, 22), outline=(170, 150, 255, 120), width=2)
-    d.text((W - 183, 51), "PREMIUM - coming soon", font=_ex_font(20), fill=(206, 196, 255, 215), anchor="mm")
-    xs = [150 + 225 * i for i in range(5)]
-    ya, yb = 318, 470
-    pos = {}
-    for i in range(5):
-        pos[first + i] = (xs[i], ya)
-        pos[first + 5 + i] = (xs[4 - i], yb)
+    d.text((34, 46), f"{snap['name']}", font=_ex_font(30), fill=(255, 255, 255, 255), anchor="lm")
+    d.text((W - 34, 46), f"LV {first}-{first + per - 1}", font=_ex_font(28), fill=(206, 196, 255, 255), anchor="rm")
+    xs = [125, 340, 555]
+    ya, yb = 282, 376
+    pos = {first + i: (xs[i], ya) for i in range(3)}
+    pos.update({first + 3 + i: (xs[2 - i], yb) for i in range(per - 3)})
+    for i, ln in enumerate(("PREMIUM", "coming soon")):         # the free spot at the end of the second row
+        d.text((xs[0], yb + 90 + i * 30), ln, font=_ex_font(22), fill=(206, 196, 255, 170), anchor="mm")
     order = [first + i for i in range(per)]
     # the path: a thick track with a gold fill up to your level
     def seg(a_, b_, col):
@@ -25916,8 +25915,8 @@ def _season_render(snap: dict) -> bytes:
     for k in range(per - 1):
         a_n, b_n = order[k], order[k + 1]
         col = done if b_n <= lvl else track
-        if k == 4:                                              # the U-turn on the right
-            xr = xs[4] + 82
+        if k == 2:                                              # the U-turn on the right
+            xr = xs[2] + 110
             seg(pos[a_n], (xr, ya), col)
             seg((xr, ya), (xr, yb), col)
             seg((xr, yb), pos[b_n], col)
@@ -25930,30 +25929,29 @@ def _season_render(snap: dict) -> bytes:
         x, y = pos[n]
         r = snap["rewards"][n]
         claimed, ready = n in snap["claimed"], (n <= lvl and n not in snap["claimed"])
-        above = n in order[:5]
-        cy = y - 30 - 85 if above else y + 30 + 85            # card centre: above the top row, below the bottom row
+        above = n in order[:3]
+        cy = y - 36 - 84 if above else y + 36 + 84            # card centre: above the top row, below the bottom row
         edge = (250, 200, 60, 255) if claimed else (90, 230, 130, 255) if ready else (150, 136, 210, 150)
-        d.rounded_rectangle([x - 95, cy - 85, x + 95, cy + 85], radius=20, fill=(255, 255, 255, 30 if n > lvl else 44), outline=edge,
+        d.rounded_rectangle([x - 101, cy - 82, x + 101, cy + 82], radius=20, fill=(255, 255, 255, 30 if n > lvl else 44), outline=edge,
                             width=4 if ready else 3)
         pic = (snap.get("icons") or {}).get(n)
         if pic is not None:
             ic = pic.resize((64, 64), _PILImage.LANCZOS)
             if n > lvl:
                 ic.putalpha(ic.getchannel("A").point(lambda v: int(v * 0.45)))
-            pics.append((ic, (x - 32, cy - 28 - 32)))
+            pics.append((ic, (x - 32, cy - 40 - 32)))
         else:
-            _season_icon(d, r["kind"], r["name"], x, cy - 28, n > lvl)
+            _season_icon(d, r["kind"], r["name"], x, cy - 40, n > lvl)
         for li, ln in enumerate(_season_wrap(r["label"])):
-            d.text((x, cy + 30 + li * 20), ln, font=_ex_font(17), fill=(255, 255, 255, 255 if n <= lvl else 170), anchor="mm")
+            size = 25 if d.textlength(ln, font=_ex_font(25)) <= 194 else 20
+            d.text((x, cy + 18 + li * 26), ln, font=_ex_font(size), fill=(255, 255, 255, 255 if n <= lvl else 170), anchor="mm")
         # the level node
         d.ellipse([x - 30, y - 30, x + 30, y + 30], fill=(250, 200, 60, 255) if claimed else (60, 190, 100, 255) if ready else (36, 30, 66, 255),
                   outline=(255, 255, 255, 235) if n <= lvl else (150, 136, 210, 220), width=4)
         if claimed:
             d.line([(x - 12, y + 1), (x - 3, y + 11), (x + 14, y - 10)], fill=(60, 40, 0, 255), width=6)
         else:
-            d.text((x, y), str(n), font=_ex_font(26), fill=(255, 255, 255, 255 if n <= lvl else 190), anchor="mm")
-    if page < snap["pages"] - 1:
-        d.polygon([(W - 52, H - 70), (W - 52, H - 34), (W - 24, H - 52)], fill=(206, 196, 255, 220))
+            d.text((x, y), str(n), font=_ex_font(32), fill=(255, 255, 255, 255 if n <= lvl else 190), anchor="mm")
     canvas.alpha_composite(layer)
     for ic, xy in pics:                                         # the real emoji go on top of the cards
         canvas.alpha_composite(ic, xy)
@@ -26100,14 +26098,15 @@ def build_season_view(user_id: str, page: int | None = None, image: bool = True)
     page = _season_resolve_page(user_id, page)
     ready = len(season_claimable(user_id))
     first = page * SEASON_PASS["per_page"] + 1
+    last = first + SEASON_PASS["per_page"] - 1
     blocks: list = [{"type": 10, "content": _season_head(user_id)}]
     if image:
         blocks.append({"type": 12, "items": [{"media": {"url": "attachment://season.png"},
-                                              "description": f"Season pass levels {first} to {first + 9}"}]})
+                                              "description": f"Season pass levels {first} to {last}"}]})
     else:                                                   # text fallback (no Pillow / upload failed)
         rows = []
         for r in SEASON_REWARDS:
-            if first <= r["level"] < first + 10:
+            if first <= r["level"] <= last:
                 mark = "✅" if r["level"] in season_state(user_id)["claimed"] else "🟢" if r["level"] <= season_level(season_state(user_id)["xp"]) else "⬜"
                 rows.append(f"{mark} **{r['level']}** — {season_reward_text(r, user_id)}")
         blocks.append({"type": 10, "content": "\n".join(rows)})
@@ -26175,7 +26174,7 @@ def build_season_info(user_id: str) -> list:
             f"keepsakes for your profile; nothing here changes what the game pays.\n\n"
             f"**How to play it**\n"
             f"- `/season tasks` — 3 daily and 3 weekly tasks (they count what quests count). Finish one, then press **Claim tasks** to get its Season XP.\n"
-            f"- `/season view` — the pass, ten levels a page. **Claim** collects everything you've unlocked.\n"
+            f"- `/season view` — the pass, five levels a page. **Claim** collects everything you've unlocked.\n"
             f"- `/season top` — who is furthest along.\n"
             f"- Every {S['xp_per_level']} Season XP is a level. The finish line (level {S['levels']}) gives the **Newborn** badge, the "
             f"**Newborn Crown** keepsake and the title **Newborn Veteran**.\n\n"
@@ -26269,7 +26268,7 @@ async def _season_cmd_gate(interaction) -> str | None:
     return user_id
 
 
-@season_group.command(name="view", description="See the season pass: your level and the free rewards, ten levels a page")
+@season_group.command(name="view", description="See the season pass: your level and the free rewards, five levels a page")
 @app_commands.describe(page="Which page of the pass (1-5); leave 0 to open on your next reward")
 async def season_view_cmd(interaction: discord.Interaction, page: app_commands.Range[int, 0, 5] = 0):
     user_id = await _season_cmd_gate(interaction)

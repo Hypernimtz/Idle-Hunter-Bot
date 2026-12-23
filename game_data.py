@@ -6022,7 +6022,7 @@ SEASON_PASS = {
     "tagline": "Idle Hunter has only just hatched. Help it find its feet.",
     "start": "2026-11-08", "end": "2027-11-07",        # UTC dates, both inclusive (a year for now: edit these two to reschedule)
     "grace_days": 14,                                   # rewards can still be claimed this long after the season ends
-    "levels": 50, "xp_per_level": 250, "per_page": 10,
+    "levels": 50, "xp_per_level": 250, "per_page": 5,
 }
 # need: "ammo" (your tool uses ammo) · "camp" (you have hunters) · "explore" (Explore Mode is on)
 SEASON_DAILY_TASKS = [
