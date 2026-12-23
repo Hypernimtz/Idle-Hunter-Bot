@@ -5941,6 +5941,14 @@ VOTE_CLAIM_WINDOW_HOURS = 24               # a vote older than this never counts
 VOTE_REWARD_MONEY_X  = 10   # multiples of crate_value_scale(level)
 VOTE_REWARD_GEMS     = 5    # small on purpose — see the gem-faucet budget (100 gems ≈ $1)
 VOTE_GEM_CLAIMS_PER_DAY = 2  # with two sites a player can claim 4x a day; only the first 2 pay gems
+# What one claim pays, per site: the only place to change vote rewards. "crate" is for the first claim of a UTC day
+# (both sites count together), "crate_repeat" for later claims that day.
+VOTE_REWARDS = {
+    "dbl":   {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "money_x": VOTE_REWARD_MONEY_X,
+              "gems": VOTE_REWARD_GEMS, "items": {"Scratch Pad": 1}},
+    "topgg": {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "money_x": VOTE_REWARD_MONEY_X,
+              "gems": VOTE_REWARD_GEMS, "items": {"Scratch Pad": 1}},
+}
 
 # Gold-shop items price_x (see healing_item_price()/item_shop_price() in app.py)
 ITEM_GOLD_SHOP = {

@@ -121,8 +121,7 @@ from game_data import (
     CAMP_RATIONS_COLLECT_CAP, CAMP_REST_IDLE_SEC,
     SCRATCH_PAD_GRID_SIZE, SCRATCH_PAD_COLS, SCRATCH_PAD_PRIZE_COUNT, SCRATCH_PAD_MAX_PICKS,
     SCRATCH_PAD_REWARDS, roll_scratch_pad_prize,
-    VOTE_URL, VOTE_COOLDOWN_HOURS, VOTE_REWARD_CRATE, VOTE_REWARD_MONEY_X, VOTE_REWARD_GEMS,
-    VOTE_REWARD_CRATE_REPEAT, VOTE_CLAIM_WINDOW_HOURS, TOPGG_VOTE_URL, VOTE_GEM_CLAIMS_PER_DAY,
+    VOTE_URL, VOTE_COOLDOWN_HOURS, VOTE_REWARDS, VOTE_CLAIM_WINDOW_HOURS, TOPGG_VOTE_URL, VOTE_GEM_CLAIMS_PER_DAY,
     DAILY_STREAK_FULL_DAYS, DAILY_STREAK_SLOW_PER_DAY, DAILY_STREAK_MAX_BONUS,
     # Quests
     QUEST_TEMPLATES, QUEST_TIERS, QUESTS_PER_DAY, QUESTS_MAX,
@@ -393,6 +392,7 @@ FEATURE_JOIN_IN          = _flag("FEATURE_JOIN_IN")           # newcomers: tutor
 FEATURE_RETURN_CARD      = _flag("FEATURE_RETURN_CARD")       # back after a day: one line of what waits, once
 FEATURE_REGION_FOUND     = _flag("FEATURE_REGION_FOUND")      # all animals of a region found: say so once, and where to go next
 FEATURE_HUNT_CLAIM       = _flag("FEATURE_HUNT_CLAIM")        # "Claim quest" right on a hunt result
+FEATURE_REMIND_ME        = _flag("FEATURE_REMIND_ME")         # "Remind me" buttons on /vote and /daily (a DM, only for players who press it)
 
 # Feature-gated background loops defined later in the file register themselves
 # here; on_ready starts every entry. Keeps task wiring next to its own code.
@@ -15958,9 +15958,11 @@ _TUTORIAL_GO = {
 }
 
 def init_notif(user_id: str):
-    n = data[user_id].setdefault("notif", {"daily_dm": False, "leaderboard_dm": False})
-    n.setdefault("daily_dm",       False)
-    n.setdefault("leaderboard_dm", False)
+    n = data[user_id].setdefault("notif", {})
+    for key in _DM_SETTINGS:
+        n.setdefault(key, False)
+
+_DM_SETTINGS = ("daily_dm", "vote_dm", "leaderboard_dm")      # settings that live in d["notif"]; all off until switched on
 
 # Every on/off setting: (group, key, icon, name, one plain sentence)
 SETTINGS = [
@@ -15969,6 +15971,8 @@ SETTINGS = [
     ("Hunting", "hunt_new_message", "bow", "New message per hunt", "The Hunt button posts a new message and keeps the old one."),
     ("Hunting", "tips_enabled", "tip", "Hunt tips", "A short tip now and then while you hunt."),
     ("Messages to you", "daily_dm", "daily", "Daily reminder", "A DM when your daily reward is ready."),
+    *([("Messages to you", "vote_dm", "ballot_box", "Vote reminder", "A DM when you can vote again. At most one every 12 hours.")]
+      if FEATURE_REMIND_ME else []),
     ("Messages to you", "leaderboard_dm", "leaderboard", "Rank alerts", "A DM when you drop out of the global top 3."),
     ("Your profile", "profile_editor", "profile", "Profile Editor", "Write a bio and choose what `/profile` shows."),
 ]
@@ -15976,13 +15980,13 @@ SETTINGS = [
 
 def setting_on(user_id: str, key: str) -> bool:
     d = data[user_id]
-    if key in ("daily_dm", "leaderboard_dm"):
+    if key in _DM_SETTINGS:
         return bool(d.get("notif", {}).get(key, False))
     return bool(d.get(key, key == "tips_enabled"))
 
 
 def set_setting(user_id: str, key: str, on: bool) -> None:
-    if key in ("daily_dm", "leaderboard_dm"):
+    if key in _DM_SETTINGS:
         init_notif(user_id)
         data[user_id]["notif"][key] = bool(on)
     elif key in {k for _g, k, *_ in SETTINGS}:
@@ -16639,16 +16643,10 @@ def build_idle_haul_result_components(user_id: str, result: dict) -> list:
         ]},
     ]}]
 
-def vote_crate_for(user_id: str) -> str:
-    """The crate the player's NEXT vote claim pays: Epic for the first claim of a UTC day, Rare after."""
-    vd = data[user_id].get("vote_day") or {}
-    return VOTE_REWARD_CRATE if vd.get("tag") != today_utc() or vd.get("n", 0) <= 0 else VOTE_REWARD_CRATE_REPEAT
-
-
 VOTE_SITES = {
     # "action" is the button's custom_id verb: vote:<action>:<user id>
     "dbl":   {"name": "discordbotlist.com", "cd": "vote_cd",       "action": "claim"},
-    "topgg": {"name": "Top.gg",             "cd": "vote_cd_topgg", "action": "claimtg"},
+    "topgg": {"name": "top.gg",             "cd": "vote_cd_topgg", "action": "claimtg"},
 }
 
 
@@ -16676,40 +16674,144 @@ def vote_ready_sites(user_id: str) -> list:
     return [s for s in vote_sites() if time.time() >= vote_next_ts(user_id, s)]
 
 
-def vote_money_for(user_id: str) -> int:
+def vote_money_for(user_id: str, site: str = "dbl") -> int:
     """Cash for the player's next vote claim: level-scaled, raised by the /daily streak they hold."""
-    base = VOTE_REWARD_MONEY_X * crate_value_scale(data[user_id].get("level", 1))
+    base = VOTE_REWARDS[site]["money_x"] * crate_value_scale(data[user_id].get("level", 1))
     return int(base * (1 + daily_streak_bonus(lb_daily_streak(user_id))))
 
 
-def vote_gems_for(user_id: str) -> int:
+def vote_pay(user_id: str, site: str, later: int = 0) -> dict:
+    """What a claim on this site pays: {"crates", "money", "gems", "items"}. The screen and the payout both read it.
+    ``later`` = how many other claims come first (the second site on the screen pays as the second claim)."""
     vd = data[user_id].get("vote_day") or {}
-    claims = vd.get("n", 0) if vd.get("tag") == today_utc() else 0
-    return VOTE_REWARD_GEMS if claims < VOTE_GEM_CLAIMS_PER_DAY else 0
+    nth = (vd.get("n", 0) if vd.get("tag") == today_utc() else 0) + later
+    r = VOTE_REWARDS[site]
+    return {"crates": {r["crate"] if nth <= 0 else r["crate_repeat"]: 1}, "money": vote_money_for(user_id, site),
+            "gems": r["gems"] if nth < VOTE_GEM_CLAIMS_PER_DAY else 0, "items": dict(r["items"])}
 
 
-def vote_reward_line(user_id: str) -> str:
-    crate, gems = vote_crate_for(user_id), vote_gems_for(user_id)
-    return (f"{CRATE_TIERS[crate]['emoji']} 1× {crate} · ◈ {vote_money_for(user_id):,}"
-            + (f" · {emoji('gem')} {gems}" if gems else "")
-            + f" · {ITEMS['Scratch Pad']['emoji']} 1× Scratch Pad")
+def vote_pay_text(pay: dict) -> str:
+    return " · ".join([*(f"{CRATE_TIERS[c]['emoji']} {n}× {c}" for c, n in pay["crates"].items()), f"◈ {pay['money']:,}",
+                       *([f"{emoji('gem')} {pay['gems']} gems"] if pay["gems"] else []),
+                       *(f"{ITEMS[i]['emoji']} {n}× {i}" for i, n in pay["items"].items())])
 
 
+def _vote_grant(user_id: str, site: str) -> dict | None:
+    """Pay one vote claim. Only inside user_transaction: the cooldown is read again here, so a double click, or both
+    sites claimed at the same moment, can never pay twice or pay the first-claim crate twice."""
+    d, cd_key = data[user_id], VOTE_SITES[site]["cd"]
+    if time.time() < d.get(cd_key, 0):
+        return None
+    pay = vote_pay(user_id, site)
+    add_money(user_id, pay["money"], "vote")
+    d["total_money_earned"] = d.get("total_money_earned", 0) + pay["money"]
+    if pay["gems"]:
+        add_gems(user_id, pay["gems"], "vote")
+    ci = d.setdefault("crate_inv", {})
+    for crate, n in pay["crates"].items():
+        ci[crate] = ci.get(crate, 0) + n
+    for item, n in pay["items"].items():
+        add_item(user_id, item, n)
+    vd = d.get("vote_day") or {}
+    d["vote_day"] = {"tag": today_utc(), "n": (vd.get("n", 0) if vd.get("tag") == today_utc() else 0) + 1}
+    d[cd_key] = time.time() + VOTE_COOLDOWN_HOURS * 3600
+    return pay
 
 
+async def _vote_claim(interaction, user_id: str, wanted: list) -> None:
+    """The Claim buttons on /vote. ``wanted``: one site, or every site for "Claim all"."""
+    if not vote_checking_enabled() or (len(wanted) == 1 and wanted[0] not in vote_sites()):
+        # No honor system: without the site's token a vote can't be verified, so nothing is paid.
+        await send_ephemeral_v2(interaction,
+            f"{emoji('cross_mark')} Vote rewards are paused right now, because votes can't be checked.", 0xE74C3C)
+        return
+    todo = [s for s in wanted if s in vote_ready_sites(user_id)]
+    if not todo:
+        await smart_update_v2(interaction, build_vote_components(user_id))
+        return
 
-def vote_buttons(user_id: str, site: str, claim: bool) -> list:
-    """Link to a site's vote page, plus its claim button when a reward is waiting."""
-    only = len(vote_sites()) < 2
-    btns = [{"type": 2, "style": 5, "label": f"Vote on {VOTE_SITES[site]['name']}",
-             "emoji": emoji_partial("ballot_box"), "url": vote_url(site)}]
-    if claim:
-        # "star" in the EMOJI registry is "★" (U+2605), which Discord's button validator rejects: use a real emoji.
-        btns.append({"type": 2, "style": 3,
-                     "label": "Claim" if only else f"Claim {VOTE_SITES[site]['name']}",
-                     "emoji": emoji_partial("⭐"),
-                     "custom_id": f"vote:{VOTE_SITES[site]['action']}:{user_id}"})
-    return btns
+    async def seen(site: str) -> bool | None:
+        # A vote counts from the last claim on (the cooldown is always "last claim + 12 h") and never when it is old,
+        # not even for a first claim.
+        cd = data[user_id].get(VOTE_SITES[site]["cd"], 0)
+        since = max(cd - VOTE_COOLDOWN_HOURS * 3600 if cd else 0, time.time() - VOTE_CLAIM_WINDOW_HOURS * 3600)
+        return await check_vote(site, user_id, since)
+
+    # The websites are slow, so they are asked before the lock is taken; _vote_grant checks the rest again inside it.
+    answers = dict(zip(todo, await asyncio.gather(*(seen(s) for s in todo))))
+    missing = [VOTE_SITES[s]["name"] for s in todo if answers[s] is False]
+    silent = [VOTE_SITES[s]["name"] for s in todo if answers[s] is None]
+    why = []
+    if silent:
+        why.append(f"{emoji('cross_mark')} Couldn't reach {' and '.join(silent)} to check your vote. Try again in a minute.")
+    if missing:
+        why.append(f"{emoji('cross_mark')} We haven't seen your vote yet. Vote on {' and '.join(missing)} first, then press Claim again.")
+    got = {}
+    if any(answers.values()):
+        async with user_transaction(user_id):
+            for s in todo:
+                pay = _vote_grant(user_id, s) if answers[s] else None
+                if pay:
+                    got[s] = pay
+    if why and not got:
+        await send_ephemeral_v2(interaction, "\n".join(why), 0xE74C3C)
+        return
+    await smart_update_v2(interaction, build_vote_components(user_id, got, "\n".join(why)))
+    if got:
+        analytics(user_id, "vote_claimed", sites=list(got))
+        await check_achievements_and_badges(interaction, user_id)
+
+
+# "Remind me": what -> (setting, name on the button screens, how to open the panel it belongs to)
+_REMIND = {"vote": ("vote_dm", "Vote reminder", "nav:vote")}
+
+
+def _remind_btn(user_id: str, what: str) -> dict:
+    """Switches the reminder DM on or off, right on the screen where it is useful. The id says where it switches to."""
+    on = setting_on(user_id, _REMIND[what][0])
+    return _mbtn("Stop reminding me" if on else "Remind me", f"remind:{'off' if on else 'on'}:{what}:{user_id}", "" if on else "🔔")
+
+
+def build_reminder_dm(user_id: str, what: str, off: bool = False) -> list:
+    """The reminder DM, and what it turns into after "Stop reminding me"."""
+    _key, name, panel = _REMIND[what]
+    if off:
+        body = f"### {name}: off\nYou get no more of these messages."
+        btns = [_mbtn("Turn it on again", f"remind:dm-on:{what}:{user_id}", "🔔")]
+    else:
+        body = f"### {emoji('ballot_box')} You can vote again\nVote on the website, then claim your reward."
+        btns = [_mbtn("Vote", f"{panel}:{user_id}", "ballot_box", 3),
+                _mbtn("Stop reminding me", f"remind:dm-off:{what}:{user_id}")]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": body}, {"type": 1, "components": btns}]}]
+
+
+def vote_reminder_due(user_id: str, now: float) -> bool:
+    """One DM per 12 hours at most, for both sites together, and only when a site became free since the last one:
+    somebody who doesn't vote any more gets one message, not two a day."""
+    d = data[user_id]
+    if not d.get("notif", {}).get("vote_dm"):
+        return False
+    last = d.get("vote_dm_ts", 0)
+    free = [d.get(VOTE_SITES[s]["cd"], 0) for s in vote_sites()]
+    return (now - last >= VOTE_COOLDOWN_HOURS * 3600 and any(last < ts <= now for ts in free)
+            and not any(now < ts <= now + 1800 for ts in free))          # the other site follows soon: one DM for both
+
+
+async def send_vote_reminders() -> int:
+    """The time of the DM is saved before it is sent: a restart in between loses one DM instead of repeating it."""
+    sent = 0
+    for uid in list(data):
+        if not vote_reminder_due(uid, time.time()):
+            continue
+        async with user_transaction(uid):
+            due = vote_reminder_due(uid, time.time())
+            if due:
+                data[uid]["vote_dm_ts"] = time.time()
+        if due:
+            await _dm_user_v2(uid, build_reminder_dm(uid, "vote"), "vote reminder")
+            sent += 1
+    return sent
 
 
 def _next_thing_btn(user_id: str) -> dict:
@@ -16775,8 +16877,8 @@ def _howto_vote(uid: str) -> str:
     return ("Voting is free and helps other people find the bot.\n"
             "1. Press **Vote** and vote on the website.\n2. Come back here and press **Claim**.\n"
             f"- You can vote every **{VOTE_COOLDOWN_HOURS} hours** on each site, and each site pays its own reward.\n"
-            f"- The first claim of the day pays one **{VOTE_REWARD_CRATE}**, later claims one **{VOTE_REWARD_CRATE_REPEAT}**.\n"
-            f"- The first {VOTE_GEM_CLAIMS_PER_DAY} claims of the day also pay {VOTE_REWARD_GEMS} gems.\n"
+            f"- The first claim of the day pays the better crate: one **{VOTE_REWARDS['dbl']['crate']}**. Later claims pay one **{VOTE_REWARDS['dbl']['crate_repeat']}**.\n"
+            f"- The first {VOTE_GEM_CLAIMS_PER_DAY} claims of the day also pay gems.\n"
             f"- Your daily streak raises the money: now **+{daily_streak_bonus(lb_daily_streak(uid)):.0%}**.")
 
 RESET_GEM_CAP = 100
@@ -22918,65 +23020,26 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         return
 
     # ── DAILY ─────────────────────────────────
-    if parts[0] == "vote" and parts[1] in ("claim", "claimtg"):
-        site = "topgg" if parts[1] == "claimtg" else "dbl"
-        site_name, cd_key = VOTE_SITES[site]["name"], VOTE_SITES[site]["cd"]
+    if parts[0] == "vote" and parts[1] in ("claim", "claimtg", "claimall"):
         owner_id = parts[2]
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
-        if time.time() < data[owner_id].get(cd_key, 0):
-            await smart_update_v2(interaction, build_vote_components(owner_id))
-            return
+        await _vote_claim(interaction, owner_id, {"claim": ["dbl"], "claimtg": ["topgg"]}.get(parts[1]) or list(VOTE_SITES))
+        return
 
-        # Verify the vote actually happened before touching the lock — this is
-        # a slow external HTTP call, and must never run while holding the user
-        # lock. "since_ts" derives this site's last successful claim time from its
-        # cooldown (always set to last_claim + VOTE_COOLDOWN_HOURS on a claim), so
-        # a brand-new account (cooldown 0) accepts any recent vote.
-        if site not in vote_sites():
-            # No honor system: without the site's token a vote can't be verified, so nothing is paid.
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Vote rewards are paused — vote checking isn't set up right now.", 0xE74C3C)
+    if parts[0] == "remind":                       # remind:<on|off|dm-on|dm-off>:<what>:<owner>
+        owner_id = parts[-1]
+        if str(interaction.user.id) != owner_id or parts[2] not in _REMIND:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
-        _cd = data[owner_id].get(cd_key, 0)
-        _last_claim = _cd - VOTE_COOLDOWN_HOURS * 3600 if _cd else 0
-        since_ts = max(_last_claim, time.time() - VOTE_CLAIM_WINDOW_HOURS * 3600)   # old votes never count, even for a first claim
-        verified = await check_vote(site, owner_id, since_ts)
-        if verified is None:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Couldn't reach {site_name} to check your vote. Try again in a minute.",
-                0xE74C3C)
-            return
-        if verified is False:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} We haven't seen your vote yet. Vote on {site_name} first, then press Claim again.",
-                0xE74C3C)
-            return
-
-        claimed = False
-        money_amt = gems_amt = 0
-        vcrate = VOTE_REWARD_CRATE
+        on = parts[1].endswith("on")
         async with user_transaction(owner_id):
-            # Re-check under the lock so a double-click can't claim twice.
-            if time.time() >= data[owner_id].get(cd_key, 0):
-                money_amt = vote_money_for(owner_id)
-                gems_amt = vote_gems_for(owner_id)
-                vcrate = vote_crate_for(owner_id)
-                add_money(owner_id, money_amt, "vote")
-                if gems_amt:
-                    add_gems(owner_id, gems_amt, "vote")
-                data[owner_id]["total_money_earned"] = data[owner_id].get("total_money_earned", 0) + money_amt
-                ci = data[owner_id].setdefault("crate_inv", {})
-                ci[vcrate] = ci.get(vcrate, 0) + 1
-                vd = data[owner_id].get("vote_day") or {}
-                data[owner_id]["vote_day"] = {"tag": today_utc(), "n": (vd.get("n", 0) if vd.get("tag") == today_utc() else 0) + 1}
-                add_item(owner_id, "Scratch Pad", 1)
-                data[owner_id][cd_key] = time.time() + VOTE_COOLDOWN_HOURS * 3600
-                claimed = True
-        await smart_update_v2(interaction, build_vote_components(owner_id, claimed, money_amt, vcrate, gems_amt))
-        if claimed:
-            await check_achievements_and_badges(interaction, owner_id)
+            set_setting(owner_id, _REMIND[parts[2]][0], on)
+        if parts[1] == "dm-off":
+            await smart_update_v2(interaction, build_reminder_dm(owner_id, parts[2], off=True))
+        else:
+            await smart_update_v2(interaction, build_vote_components(owner_id))
         return
 
     if parts[0] == "daily" and parts[1] == "claim":
@@ -26683,41 +26746,53 @@ async def check_vote(site: str, user_id: str, since_ts: float) -> bool | None:
     return await check_dbl_recent_vote(user_id, since_ts)
 
 
-def build_vote_components(user_id: str, claimed: bool = False, money_amt: int = 0, crate_name: str = "",
-                          gems: int = VOTE_REWARD_GEMS) -> list:
-    """/vote: vote on the website, come back, claim. One row of buttons per site that is ready."""
+def build_vote_components(user_id: str, got: dict | None = None, note: str = "") -> list:
+    """/vote: every site in its own block (ready or when the next vote is, what you get, Vote, Claim), "Claim all" when
+    both are ready. ``got`` = {site: what it just paid}; ``note`` = why another site did not pay."""
     sites, ready = vote_sites(), vote_ready_sites(user_id)
     head = f"### {emoji('ballot_box')} "
-    if claimed:
-        crate_name = crate_name or vote_crate_for(user_id)
-        body = (f"{head}Thanks for voting!\nYou got {CRATE_TIERS[crate_name]['emoji']} **{crate_name}**, **◈ {money_amt:,}**, "
-                + (f"**{emoji('gem')} {gems}** " if gems else "") + f"and {ITEMS['Scratch Pad']['emoji']} a **Scratch Pad**.")
+    if got:
+        total = {"crates": Counter(), "money": 0, "gems": 0, "items": Counter()}
+        for pay in got.values():
+            total["money"] += pay["money"]
+            total["gems"] += pay["gems"]
+            total["crates"].update(pay["crates"])
+            total["items"].update(pay["items"])
+        body = f"{head}Thanks for voting!\n**You got:** {vote_pay_text(total)}"
     elif not sites:
         body = (f"{head}Vote for Idle Hunter\nVote rewards are **paused** right now, because votes can't be checked.\n"
                 "You can still vote to support the bot.")
     elif ready:
-        body = (f"{head}Your vote reward is ready\nPress **Vote**, vote on the website, then come back and press **Claim**.\n"
-                f"**You get:** {vote_reward_line(user_id)}")
+        body = f"{head}Vote for Idle Hunter\nPress **Vote**, vote on the website, then come back and press **Claim**."
     else:
         body = f"{head}You have voted\nThank you! Come back later for another reward."
-    waiting = [s for s in sites if s not in ready]
-    if waiting:
-        body += "\n" + "\n".join(f"Next vote on **{VOTE_SITES[s]['name']}** <t:{int(vote_next_ts(user_id, s))}:R>" for s in waiting)
-    if claimed and ready:
-        body += f"\nYou can vote on **{VOTE_SITES[ready[0]]['name']}** too, for another reward."
-    rows = [{"type": 1, "components": vote_buttons(user_id, s, True)} for s in ready]
+    comps: list = [{"type": 10, "content": body + (f"\n{note}" if note else "")}]
     if not sites:
-        rows = [{"type": 1, "components": [{"type": 2, "style": 5, "label": "Vote on discordbotlist.com",
-                                            "emoji": emoji_partial("ballot_box"), "url": VOTE_URL}]}]
-    elif not ready:
-        rows = [{"type": 1, "components": [_next_thing_btn(user_id)]}]
-    foot = [_how_btn("vote", user_id)] if sites else []
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": body},
-        {"type": 14, "divider": True, "spacing": 1},
-        *rows,
-        {"type": 1, "components": [*foot, _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
-    ]}]
+        comps.append({"type": 1, "components": [{"type": 2, "style": 5, "label": "Vote on discordbotlist.com",
+                                                 "emoji": emoji_partial("ballot_box"), "url": VOTE_URL}]})
+    for s in sites:
+        site, is_ready = VOTE_SITES[s], s in ready
+        state = (f"{emoji('check_mark')} **You can vote now**\n**You get:** {vote_pay_text(vote_pay(user_id, s, ready.index(s)))}" if is_ready
+                 else f"{emoji('cooldown')} Voted. Next vote <t:{int(vote_next_ts(user_id, s))}:R>")
+        comps += [{"type": 14, "divider": True, "spacing": 1},
+                  {"type": 10, "content": f"**{site['name']}**\n{state}"},
+                  {"type": 1, "components": [
+                      {"type": 2, "style": 5, "label": "Vote", "emoji": emoji_partial("ballot_box"), "url": vote_url(s)},
+                      _mbtn("Claim", f"vote:{site['action']}:{user_id}", "gift", 3 if is_ready else 2, disabled=not is_ready)]}]
+    comps.append({"type": 14, "divider": True, "spacing": 1})
+    row = []
+    if len(ready) > 1:
+        row.append(_mbtn("Claim all", f"vote:claimall:{user_id}", "gift", 3))
+    elif not ready and sites:
+        row.append(_next_thing_btn(user_id))
+    if FEATURE_REMIND_ME and sites and (len(ready) < len(sites) or setting_on(user_id, "vote_dm")):
+        comps.append({"type": 10, "content": "-# " + ("You get a DM when you can vote again." if setting_on(user_id, "vote_dm")
+                                                     else "**Remind me:** the bot sends you a DM when you can vote again.")})
+        row.append(_remind_btn(user_id, "vote"))
+    if sites:
+        row.append(_how_btn("vote", user_id))
+    comps.append({"type": 1, "components": [*row, _mbtn("Menu", f"nav:menu:{user_id}", "home")]})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
 @bot.tree.command(name="vote", description="Vote for the bot and claim a free crate")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -32461,6 +32536,17 @@ async def daily_reminder_task():
 
 @daily_reminder_task.error
 async def _drte(error): print("Daily reminder task error:", error)
+
+@tasks.loop(minutes=5)
+async def vote_reminder_task():
+    if _data_loaded_ok and not _lock_lost:
+        await send_vote_reminders()
+
+@vote_reminder_task.error
+async def _vrte(error): print("Vote reminder task error:", error)
+
+if FEATURE_REMIND_ME:
+    _V2_BACKGROUND_TASKS.append(vote_reminder_task)
 
 _lb_top3_cache: dict[str, set] = {}
 
