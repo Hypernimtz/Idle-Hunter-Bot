@@ -164,7 +164,7 @@ def test_intro_is_tiny_and_the_tour_lives_in_tutorial():
     import json
     d = _fresh("12", onboarding={"version": 2, "completed": False, "step": "intro", "starter_pack": None})
     intro = json.dumps(app.build_onboarding_components("12"), ensure_ascii=False)
-    for needle in ("Start Hunting", "Skip Tutorial"):
+    for needle in ("Go!", "Skip Tutorial"):
         assert needle in intro, needle
     for needle in ("Mythical creatures", "Hunting Camp", "Tribes", "Quick Tour"):
         assert needle not in intro, needle            # no feature catalog in the first screen

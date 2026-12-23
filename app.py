@@ -14980,7 +14980,7 @@ def build_onboarding_components(user_id: str, tour: int | None = None) -> list:
             "-# Everything else — tribes, mythical creatures, your camp — shows up once you're hunting."
         )
         rows = [{"type": 1, "components": [
-            _onb_btn(user_id, "hunt", "Start Hunting", 3, "bow"),
+            _onb_btn(user_id, "hunt", "Go!", 3, "bow"),
             _onb_btn(user_id, "skip", "Skip Tutorial", 2),
         ]}]
 

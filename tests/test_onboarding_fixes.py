@@ -104,7 +104,7 @@ def test_welcome_screen_is_tiny_and_has_no_feature_catalog():
     comps = app.build_onboarding_components(U)
     txt = _text(comps)
     labels = [b["label"] for b in _buttons(comps)]
-    assert labels == ["Start Hunting", "Skip Tutorial"], labels
+    assert labels == ["Go!", "Skip Tutorial"], labels          # not the same words as the welcome card before it
     for word in ("Tribes", "Mythical", "Crates", "Hunting Camp", "Quick Tour", "regions"):
         assert word not in txt, word
     assert len(comps[0]["components"][0]["content"]) < 500
