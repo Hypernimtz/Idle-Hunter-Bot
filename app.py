@@ -14719,7 +14719,7 @@ def build_color_panel_components(user_id: str) -> list:
             "custom_id": f"hunter_color_select:{user_id}",
             "placeholder": "Select a color...", "min_values": 1, "max_values": 1, "flows": {},
             "options": [{"label": COLOR_LABELS[k], "value": k,
-                          "description": COLOR_DESCRIPTIONS[k], "default": k == current}
+                          "description": _clip(COLOR_DESCRIPTIONS[k], 50), "default": k == current}
                         for k in COLORS.keys()]}]},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 9,
@@ -15079,7 +15079,7 @@ def build_trophy_cabinet_components(user_id: str, note: str = "") -> list:
         options = []
         for tname, n in sorted(copies.items()):
             opt = {"label": f"{tname} ×{n} · {trophy_duration_hours(tname)}h"[:100], "value": tname,
-                   "description": TROPHY_EFFECTS[tname]["desc"][:100]}
+                   "description": _clip(TROPHY_EFFECTS[tname]["desc"], 50)}
             em = emoji_partial(trophy_emoji(tname))
             if em:
                 opt["emoji"] = em
@@ -15209,7 +15209,7 @@ def build_equip_components(user_id: str) -> list:
         if compatible:
             ammo_opts = [
                 {"label": n, "emoji": emoji_partial(ammo_emoji(n)), "value": n,
-                 "description": f"{AMMO[n]['description']} · Amount: {user_ammo_inv.get(n, 0)}",
+                 "description": _clip(f"{user_ammo_inv.get(n, 0):,} left · {AMMO[n]['description']}", 50),
                  "default": n == equipped_ammo}
                 for n in compatible
             ]
@@ -18351,12 +18351,10 @@ def _build_tribe_teamwork_page(user_id: str, tribe_name: str, td: dict, page: st
     elif page == "territory":
         lvl = td.get("level", 1)
         lines = [f"### {emoji('location_pin')} {tribe_name} — Territory",
-                 "-# Every biome has an outpost. Hunting and mythic kills there earn your tribe influence. "
-                 "At the weekly reset the tribe with the most influence **per active hunter** holds it for a week: "
-                 f"+{round((TRIBE_TERRITORY_RARE_MULT - 1) * 100)}% rare odds for its members there, and "
-                 f"{TRIBE_TERRITORY_TRIBUTE_XP} tribe XP per outpost. Three busy hunters can out-score twenty casual ones.",
-                 f"-# Resets <t:{_week_end_ts()}:R> · a hunter counts once they have {TRIBE_TERRITORY_ACTIVE_PTS}+ influence in a biome · "
-                 f"claiming needs {TRIBE_TERRITORY_MIN_SCORE}+ per hunter."]
+                 "-# Hunt in a biome to win its outpost: the tribe with the most influence per active hunter at the weekly reset "
+                 f"holds it for a week (+{round((TRIBE_TERRITORY_RARE_MULT - 1) * 100)}% rare odds there, {TRIBE_TERRITORY_TRIBUTE_XP} tribe XP).",
+                 f"-# Resets <t:{_week_end_ts()}:R> · {TRIBE_TERRITORY_ACTIVE_PTS}+ influence makes a hunter active · "
+                 f"{TRIBE_TERRITORY_MIN_SCORE}+ per hunter to claim."]
         if lvl < TRIBE_TERRITORY_UNLOCK:
             lines.append(f"\n{emoji('lock')} Your tribe earns influence from **Tribe Level {TRIBE_TERRITORY_UNLOCK}**.")
         rows = []
@@ -18383,10 +18381,8 @@ def _build_tribe_teamwork_page(user_id: str, tribe_name: str, td: dict, page: st
         steps = _chest_steps(len(ms))
         cur = _chest_tier(my_cp)
         lines = [f"### {emoji('gift')} {tribe_name} — Weekly Reward Chest",
-                 f"-# Earn contribution by hunting (1 each, +{TRIBE_PARTY_CP_BONUS} in a party), "
-                 f"daily rewards ({TRIBE_CP_DAILY}), quests ({TRIBE_CP_TASK}) and mythic kills ({TRIBE_CP_MYTH}). "
-                 f"At the weekly reset (<t:{_week_end_ts()}:R>) everyone who reached a tier gets a crate. "
-                 "Nobody is ranked against anybody else — hit the line and you are paid."]
+                 f"-# Hunting (1, or +{TRIBE_PARTY_CP_BONUS} in a party), dailies ({TRIBE_CP_DAILY}), quests ({TRIBE_CP_TASK}) and mythic kills "
+                 f"({TRIBE_CP_MYTH}) earn contribution; everyone who reached a tier gets a crate <t:{_week_end_ts()}:R>."]
         tier_lines = []
         for need, label, crate in reversed(TRIBE_CHEST_TIERS):
             mark = emoji('check_mark') if my_cp >= need else "▫️"
@@ -18849,12 +18845,14 @@ def build_tribe_components(user_id: str, tribe_name: str,
                 {"type": 2, "style": 3, "label": "+1 Slot",
                  "custom_id": f"tribe:shop:max_members:100:1:{user_id}"},
             ]
-        btns.append({"type": 2, "style": 2, "label": "Buy War Horn",
-                     "custom_id": f"tribe:buyitem:war_horn:{user_id}",
-                     "disabled": item_count(user_id, "War Horn") >= ITEM_STACK_CAP})
+        slot = btns.pop() if btns else None                 # three boosts, then the slot and the horn: five in a row won't fit a phone
+        horn = {"type": 2, "style": 2, "label": "Buy War Horn",
+                "custom_id": f"tribe:buyitem:war_horn:{user_id}",
+                "disabled": item_count(user_id, "War Horn") >= ITEM_STACK_CAP}
         rows = [{"type": 10, "content": content}, {"type": 14, "divider": True, "spacing": 1}]
         if btns:
             rows.append({"type": 1, "components": btns})
+        rows.append({"type": 1, "components": [slot, horn] if slot else [horn]})
         rows += [_nav_row(), _util_row()]
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": rows}]
 
@@ -18904,9 +18902,8 @@ def build_tribe_components(user_id: str, tribe_name: str,
                     "custom_id": f"tribe:nav:actions:{user_id}"}]},
             ]}]
         opts = [
-            {"label": f"{action_key.title()} @{data.get(uid,{}).get('username', uid)} "
-                      f"(Lv. {data.get(uid,{}).get('level','?')})",
-             "value": uid, "description": f"ID: {uid}"}
+            {"label": f"@{data.get(uid,{}).get('username', uid)}",
+             "value": uid, "description": f"Level {data.get(uid,{}).get('level','?')} · ID {uid}"}
             for uid in targets[:25]
         ]
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
@@ -18914,7 +18911,7 @@ def build_tribe_components(user_id: str, tribe_name: str,
             {"type": 14, "divider": True, "spacing": 1},
             {"type": 1, "components": [{"type": 3,
                 "custom_id": f"tribe:{action_key}_confirm:{user_id}",
-                "placeholder": f"Select member...", "min_values": 1, "max_values": 1,
+                "placeholder": f"{action_key.title()}…", "min_values": 1, "max_values": 1,
                 "flows": {}, "options": opts,
             }]},
             {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Back",
@@ -32658,8 +32655,7 @@ FD_DAILY_LIMIT = 8
 FD_PAIR_DAILY = 2
 FD_SHARP_PTS, FD_SWEEP_PTS, FD_EVADE_PTS = 3, 1, 1
 FD_SPOTS = [("Thicket", "🌿"), ("Boulders", "🪨"), ("Creek", "💧"), ("Treeline", "🌲")]
-FD_METHODS = {"sharp": ("Sharpshot", f"exact spot only · {FD_SHARP_PTS} pts"),
-              "sweep": ("Sweep", f"the spot and the next one · {FD_SWEEP_PTS} pt")}
+FD_METHODS = {"sharp": ("Sharpshot", FD_SHARP_PTS), "sweep": ("Sweep", FD_SWEEP_PTS)}      # name, points for a hit
 FD_TITLES = [(10, "Standoff Survivor"), (25, "Trailbreaker"), (60, "Apex Stalker")]
 FD_ELO_K = 24
 
@@ -32805,13 +32801,14 @@ def build_duel_card(d: dict) -> list:
                 f"🦌 Prey: <@{prey}> — {locked(prey)}\n\n"
                 f"**Score** — <@{a}> **{d['scores'][a]}** · <@{b}> **{d['scores'][b]}**\n"
                 + (recent + "\n" if recent else "")
-                + f"-# Pick within {left}s or forfeit the round. You can't use the same spot two rounds in a row.")
+                + f"-# Hunter: {FD_METHODS['sharp'][0]} hits the exact spot only, {FD_METHODS['sweep'][0]} the spot and the next one.\n"
+                f"-# Pick within {left}s or forfeit the round. You can't use the same spot two rounds in a row.")
         rows.append({"type": 1, "components": [
             {"type": 2, "style": 1, "label": FD_SPOTS[i][0], "emoji": {"name": FD_SPOTS[i][1]},
              "custom_id": f"fight:pick:{d['id']}:{i}"} for i in range(len(FD_SPOTS))]})
         rows.append({"type": 1, "components": [
-            {"type": 2, "style": 2, "label": f"{n} — {tip}", "custom_id": f"fight:meth:{d['id']}:{k}"}
-            for k, (n, tip) in FD_METHODS.items()]})
+            {"type": 2, "style": 2, "label": f"{n} · {pts} pt{'s' if pts != 1 else ''}", "custom_id": f"fight:meth:{d['id']}:{k}"}
+            for k, (n, pts) in FD_METHODS.items()]})
         colour = 0xE67E22
     else:
         res = {"a": f"🏆 <@{a}> wins", "b": f"🏆 <@{b}> wins", "draw": "🤝 A draw", "void": "💤 Called off — nobody moved",

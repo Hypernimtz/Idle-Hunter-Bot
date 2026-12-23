@@ -395,6 +395,14 @@ def test_duels_survive_the_runtime_state_round_trip_and_cards_render():
     assert {c.name for c in app.fight_group.commands} == {"challenge", "stats", "leaderboard", "rules"}
 
 
+def test_the_method_buttons_are_short_and_the_card_explains_them():
+    _reset()
+    d = _duel()
+    comps = app.build_duel_card(d)[0]["components"]
+    assert [b["label"] for b in comps[-1]["components"]] == ["Sharpshot · 3 pts", "Sweep · 1 pt"]
+    assert "exact spot only" in comps[0]["content"] and "the next one" in comps[0]["content"]
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 

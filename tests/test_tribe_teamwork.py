@@ -414,6 +414,26 @@ def test_tribe_info_and_roles_show_a_page_at_a_time_and_lose_nobody():
         app.data[u]["tribe"] = None
 
 
+def test_perk_shop_and_member_menus_fit_a_phone():
+    tt._reset()
+    lead, kid = "710000000000000001", "710000000000000002"
+    for u in (lead, kid):
+        tt._mk_user(u, level=2400, username=("w" * 31) + u[-1], tribe="Phones")
+    app.init_tribe("Phones", lead)
+    app.tribe_data["Phones"]["roles"]["members"] = [kid]
+    for viewer, want in ((lead, [3, 2]), (kid, [1])):
+        rows = [c["components"] for c in app.build_tribe_components(viewer, "Phones", "shop")[0]["components"] if c["type"] == 1]
+        got = [len(r) for r in rows if r[0]["type"] == 2 and r[0]["custom_id"].startswith(("tribe:shop", "tribe:buyitem"))]
+        assert got == want, got
+    for page in ("kick_picker", "promote_picker"):
+        sel = next(c["components"][0] for c in app.build_tribe_components(lead, "Phones", page)[0]["components"]
+                   if c["type"] == 1 and c["components"][0]["type"] == 3)
+        assert sel["options"][0]["label"] == "@" + app.data[kid]["username"] and len(sel["options"][0]["description"]) <= 50
+    for page in ("territory", "chest"):
+        assert len(app.build_tribe_components(lead, "Phones", page)[0]["components"][0]["content"].split("\n")[1]) < 260, page
+    app.tribe_data.pop("Phones")
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 
