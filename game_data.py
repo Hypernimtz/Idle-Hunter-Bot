@@ -1781,7 +1781,7 @@ TOOLS = {
 # The number drops where a tool starts to catch one more animal, so players are shown money per hunt, never this number.
 TOOL_PAY = {
     "Bare Hands": 1.00, "Slingshot": 1.20, "Hunting Knife": 1.40, "Spear": 1.70,
-    "Shortbow": 1.25, "Longbow": 1.35, "Crossbow": 1.30, "Musket": 1.50,
+    "Shortbow": 1.25, "Longbow": 1.35, "Crossbow": 1.30, "Musket": 1.56,
     "Hunting Rifle": 1.25, "Shotgun": 1.35, "Sniper Rifle": 1.45, "Tranq Gun": 1.95,
     "Plasma Caster": 1.42, "Gravity Trap": 1.50, "Soul Snare": 1.58, "Void Bow": 1.65,
     "Celestial Lance": 1.40, "Mythic Net": 1.50, "Dragon Cannon": 1.60, "Cosmic RPG": 1.50,
