@@ -24,6 +24,8 @@ import test_tribe_treasury as tt   # noqa: E402
 import app                         # noqa: E402
 import game_data as gd             # noqa: E402
 
+_loop = asyncio.new_event_loop()
+asyncio.set_event_loop(_loop)
 run = tt.run
 A, B, C, D, E = "7101", "7102", "7103", "7104", "7105"
 TOOL = {"quiet": "Slingshot", "runner": "Bare Hands", "trapper": "Crossbow", "strong": "Shotgun"}
@@ -395,6 +397,740 @@ def test_the_picture_draws_in_every_region_and_the_ground_is_drawn_once():
         app._ex_render = keep
 
 
+# ── a pretend Discord ────────────────────────────────────────
+
+class Disc:
+    """Records every request. fail(route, kwargs) may return an exception to raise."""
+    def __init__(self, fail=None, budget=False, saves=True):
+        self.log, self.fail, self.next_id, self.budget = [], fail, 5000, budget
+
+    async def request(self, route, **k):
+        await asyncio.sleep(0)
+        body = json.loads(k["form"][0]["value"]) if k.get("form") else (k.get("json") or {})
+        kind = "eph" if body.get("flags", 0) & 64 or (body.get("data") or {}).get("flags", 0) & 64 else route.method.lower()
+        rec = NS(kind=kind, url=route.url, comps=body.get("components") or (body.get("data") or {}).get("components") or [], png=bool(k.get("form")), t=time.time(), body=body)
+        self.log.append(rec)
+        e = self.fail(rec) if self.fail else None
+        if e:
+            raise e
+        self.next_id += 1
+        return {"id": str(self.next_id)}
+
+    def __enter__(self):
+        self.keep = {n: getattr(app, n) for n in ("_save_runtime_now", "_tm_budget", "_data_loaded_ok", "_tm_draw", "track_activity")}
+        self.http, self.saves, self.active = app.bot.http, 0, []
+
+        async def save():
+            self.saves += 1
+
+        async def nobudget(chan):
+            return None
+
+        async def draw(snap):
+            return b"\x89PNG"
+
+        async def act(uid, source, **k):
+            self.active.append((uid, source, k.get("catches"), k.get("biome")))
+        app._save_runtime_now, app._data_loaded_ok, app._tm_draw, app.track_activity = save, True, draw, act
+        if not self.budget:
+            app._tm_budget = nobudget
+        app.bot.http = NS(request=self.request)
+        for s in (app._teams, app._team_of, app._tm_live, app._tm_locks, app._tm_started, app._tm_edits):
+            s.clear()
+        return self
+
+    def __exit__(self, *a):
+        for pid in list(app._teams):
+            app._tm_cancel(pid, "timer", "plan")
+        app.bot.http = self.http
+        for n, v in self.keep.items():
+            setattr(app, n, v)
+
+    def eph(self):
+        return [_text(r.comps) for r in self.log if r.kind == "eph"]
+
+
+def NS(**k):
+    import types
+    return types.SimpleNamespace(**k)
+
+
+def _text(comps):
+    out = []
+
+    def walk(n):
+        if isinstance(n, list):
+            for x in n:
+                walk(x)
+        elif isinstance(n, dict):
+            if n.get("type") == 10:
+                out.append(n["content"])
+            for v in n.values():
+                walk(v)
+    walk(comps)
+    return "\n".join(out)
+
+
+def _ix(dc, uid, msg=0, chan=77, guild=55, name=None):
+    it = tr.FakeInteraction(uid, "x")
+    it.client = NS(http=NS(request=dc.request))
+    it.channel_id, it.guild_id, it.application_id, it.token = chan, guild, 1, f"tok{it.id}"
+    it.message = NS(id=msg) if msg else None
+    it.user.display_name = name or f"Name{uid[-1]}"
+    it.response.done = True
+    return it
+
+
+async def _go(dc, uid, **k):
+    await app.team_go(_ix(dc, uid, **k), uid)
+    p = app._teams.get(app._team_of.get(uid, ""))
+    return p
+
+
+async def _press(dc, p, uid, sub, **k):
+    await app._team_component(_ix(dc, uid, msg=p["msg"], **k), ["team", sub, p["id"]])
+
+
+async def _finish_trip(dc, p, crew):
+    """Play until the trip is over (everybody uses the team brain)."""
+    for _ in range(80):
+        if p["phase"] not in ("plan", "busy"):
+            break
+        acts = _team_acts(p)
+        for u in [u for u in crew if u in app._tm_active(p)]:
+            if p["phase"] != "plan" or p["hunters"][u]["act"]:
+                continue
+            a = acts.get(u) or ["stay"]
+            p["hunters"][u]["act"] = a
+        if app._tm_ready(p):
+            app._tm_step(p)
+            await app._tm_push(p)
+        else:
+            await app._tm_clock(p["id"], p["seq"])
+
+
+async def _ready(*uids, level=60, tool="Slingshot"):
+    await tt._ensure_db()
+    for i, u in enumerate(uids):
+        _user(u, level=level if isinstance(level, int) else level[i], tool=tool)
+
+
+# ── one hunter, the end card, pay ────────────────────────────
+
+def test_alone_you_play_a_whole_trip_and_are_paid_once():
+    async def go():
+        tr._reset()
+        await _ready(A)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            assert p["phase"] == "plan" and p["msg"] and p["dog"] and not app._tm_live[p["id"]]["timer"], "no clock alone"
+            assert dc.log[0].kind == "post" and dc.log[0].png
+            p["field_t0"] -= 40
+            before, gems = app.data[A]["money"], app.data[A].get("gems")
+            await _press(dc, p, A, "stay")
+            assert p["rounds"] == 1 and p["phase"] == "plan"
+            _slow(p)
+            await _finish_trip(dc, p, [A])
+            assert p["phase"] == "over", p["phase"]
+            r = p["pay"][A]
+            assert r["money"] > 0 and r["xp"] > 0 and r["boost"] == 0
+            assert app.data[A]["money"] >= before + r["money"] and app.data[A].get("gems") == gems, "no gems"
+            assert app.data[A]["tm_settled"] == [p["id"] + ".1"]
+            money = app.data[A]["money"]
+            p["phase"] = "pay"
+            await app._tm_finish(p)
+            assert app.data[A]["money"] == money, "paid once"
+            assert app._team_of == {} and dc.active and "Again" in json.dumps(dc.log[-1].comps)
+    run(go())
+
+
+def _slow(p):
+    """Every field of this hunt took a normal time (the tests play in no time)."""
+    keep = app._tm_bank_field
+
+    def bank(q):
+        q["field_t0"] = time.time() - 60
+        keep(q)
+    if not getattr(app._tm_bank_field, "slow", False):
+        bank.slow, bank.keep = True, keep
+        app._tm_bank_field = bank
+
+
+def _fields(played, got=3, mx=3, secs=60, rounds=6, team=True, moved=None):
+    """Three equal finished fields. played: {uid: rounds played}."""
+    return [{"got": got, "max": mx, "rounds": rounds, "secs": secs, "team": team, "played": dict(played),
+             "moved": list(moved if moved is not None else [u for u, n in played.items() if n]),
+             "caught": [["Red Fox", list(played), list(played), False]]} for _ in range(3)]
+
+
+def _paid(uids, fields, region="village", **kw):
+    p = _hunt(uids, region=region)
+    p.update(fields=fields, phase="pay", **kw)
+    app._teams[p["id"]] = p
+    return p
+
+
+def test_pay_table():
+    tr._reset()
+    p = _paid([A, B], _fields({A: 6, B: 6}))
+    assert abs(app._tm_minutes(p, A) - 4.4) < .01
+    assert app._tm_boost(p, A) == 20, "one mate, for the first time"
+    app.data[A]["tm_mates"] = {B: 3}
+    assert app._tm_boost(p, A) == 10
+    app.data[A]["tm_day"] = {"d": app.today_utc(), "n": 50}
+    assert app._tm_boost(p, A) == 20
+    p = _paid([A, B, C, D], _fields({A: 6, B: 6, C: 6, D: 6}))
+    assert app._tm_boost(p, A) == 40, "never more than 40"
+    assert app._tm_minutes(p, A, 40) <= app.TEAM_PAY_CEILING * 3.2 + .001
+    # idle: no pay, no boost for the others
+    p = _paid([A, B], _fields({A: 6}))
+    assert app._tm_minutes(p, B) == 0 and app._tm_boost(p, A) == 0
+    p = _paid([A, B], _fields({A: 6, B: 6}, moved=[A]))
+    assert app._tm_minutes(p, B, 0) == 0 and app._tm_boost(p, A) == 0, "only pressing Stay is not hunting"
+    # late: a third
+    f = _fields({A: 6, B: 6})
+    for x in f[:2]:
+        x["played"].pop(B), x["moved"].remove(B)
+    p = _paid([A, B], f)
+    assert abs(app._tm_minutes(p, B) - 4.4 / 3) < .01
+    # speed: half the time, half the pay
+    p = _paid([A, B], _fields({A: 6, B: 6}, secs=14))
+    assert abs(app._tm_minutes(p, A) - 1.1) < .01
+
+
+def test_pay_is_at_your_own_level_and_follows_explore():
+    async def go():
+        tr._reset()
+        await _ready(A, B, level=[5, 900])
+        with Disc():
+            p = _paid([A, B], _fields({A: 6, B: 6}))
+            assert await app._tm_settle(p)
+            a, b = p["pay"][A], p["pay"][B]
+            assert b["money"] > a["money"] * 3 and a["money"] > 0
+            keep = app.EXPLORE_REWARD_MULT
+            try:
+                app.EXPLORE_REWARD_MULT = keep / 2
+                app.data[A]["level"], app.data[A]["xp"] = 5, 0
+                app.data[A]["tm_mates"], app.data[A]["tm_day"] = {}, {}
+                q = _paid([A, B], _fields({A: 6, B: 6}))
+                q["trip"] = 2
+                assert await app._tm_settle(q)
+                if not hasattr(app, "EXPLORE_MONEY_MULT"):
+                    assert abs(q["pay"][A]["money"] * 2 - a["money"]) < a["money"] * .02
+                assert abs(q["pay"][A]["xp"] * 2 - a["xp"]) < a["xp"] * .02 + 2
+            finally:
+                app.EXPLORE_REWARD_MULT = keep
+    run(go())
+
+
+def test_a_failed_save_pays_nothing_and_then_once():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc():
+            p = _paid([A, B], _fields({A: 6, B: 6}))
+            before = {u: app.data[u]["money"] for u in (A, B)}
+            keep = app.backend._flush_atomic
+
+            async def broken(*a, **k):
+                raise app.backend.SaveFailed("disk full")
+            app.backend._flush_atomic = broken
+            try:
+                await app._tm_finish(p)
+            finally:
+                app.backend._flush_atomic = keep
+            assert p["phase"] == "pay" and not p["pay"] and {u: app.data[u]["money"] for u in (A, B)} == before
+            assert not app.data[A].get("tm_settled")
+            p["retry"] = 0
+            await app.team_task.coro()
+            assert p["phase"] == "over" and app.data[A]["money"] > before[A] and app.data[B]["money"] > before[B]
+            await asyncio.gather(app._tm_finish(p), app._tm_finish(p))
+            assert len(app.data[A]["tm_settled"]) == 1
+    run(go())
+
+
+def test_one_broken_record_does_not_cost_the_others_their_pay():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc():
+            p = _paid([A, B], _fields({A: 6, B: 6}))
+            app.data[B]["record"] = "broken"
+            await app._tm_finish(p)
+            assert p["phase"] == "over" and p["pay"][A]["money"] > 0 and B not in p["pay"]
+    run(go())
+
+
+def test_banned_gone_and_reset_players():
+    async def go():
+        tr._reset()
+        await _ready(A, B, C)
+        with Disc():
+            p = _paid([A, B, C], _fields({A: 6, B: 6, C: 6}))
+            app.data[B]["ban"] = {"active": True, "expires_ts": 0, "reason": "x"}
+            app.data.pop(C)
+            money = app.data[B]["money"]
+            await app._tm_finish(p)
+            assert set(p["pay"]) == {A} and app.data[B]["money"] == money and C not in app.data
+            # a reset during the hunt: paid at the new level, and the marker survives the reset
+            await _ready(A, level=900)
+            p = _paid([A], _fields({A: 6}, team=False))
+            app.data[A]["level"] = 1
+            await app._tm_finish(p)
+            low = p["pay"][A]["money"]
+            app.apply_account_reset(A)
+            assert app.data[A]["tm_settled"] and low < app.TEAM_EXPLORE_X * 60 * 1000
+            p["phase"] = "pay"
+            money = app.data[A]["money"]
+            await app._tm_finish(p)
+            assert app.data[A]["money"] == money
+    run(go())
+
+
+def test_field_guide_only_for_regions_you_opened():
+    async def go():
+        tr._reset()
+        await _ready(A, B, level=[1, 900])
+        app.data[B].update(tool="Void Bow" if "Void Bow" in app.TOOLS else app.data[B]["tool"])
+        app.data[B]["owned_tools"] = list(app.TOOLS)
+        with Disc() as dc:
+            f = _fields({A: 6, B: 6})
+            animal = gd.BIOME_ANIMALS["tundra"][0]
+            for x in f:
+                x["caught"] = [[animal, [A, B], [A, B], False]]
+            p = _paid([A, B], f, region="tundra")
+            await app._tm_finish(p)
+            assert animal not in app.data[A].get("record", {}) and animal in app.data[B]["record"]
+            assert p["pay"][A]["money"] > 0
+            assert {x[0]: x[3] for x in dc.active} == {A: "village", B: "tundra"}
+            app.data[B]["profile_show"] = [k for k in app.PROFILE_SECTION_KEYS if k != "wealth"]
+            card = _text(app.build_team_end_components(p))
+            assert f"{p['pay'][B]['money']:,}" not in card and f"{p['pay'][A]['money']:,}" in card
+    run(go())
+
+
+# ── joining ──────────────────────────────────────────────────
+
+def test_two_who_press_together_end_up_in_one_hunt():
+    async def go():
+        tr._reset()
+        await _ready(A, B, C, D, E)
+        with Disc() as dc:
+            await asyncio.gather(_go(dc, A), _go(dc, B))
+            assert len(app._teams) == 1
+            p = next(iter(app._teams.values()))
+            assert app._tm_active(p) == [A, B] and p["phase"] == "plan" and p["dog"] is None
+            assert p["max"] == 3 and p["round"] == 1, "nothing was played yet, so the field is made for two"
+            assert app._tm_live[p["id"]]["timer"], "with two people the clock runs"
+            await asyncio.gather(_go(dc, C), _go(dc, D), _go(dc, C))
+            assert [u for u, _ in p["joining"]] == [C, D]
+            await _go(dc, E)
+            assert len(app._teams) == 2, "the fifth starts another one"
+            await _press(dc, p, A, "stay")
+            await _press(dc, p, B, "stay")
+            assert app._tm_active(p) == [A, B, C, D] and len({(h["x"], h["y"]) for h in p["hunters"].values()}) == 4
+            assert app._team_of == {A: p["id"], B: p["id"], C: p["id"], D: p["id"], E: app._team_of[E]}
+    run(go())
+
+
+def test_join_answers():
+    async def go():
+        tr._reset()
+        await _ready(A, B, C)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            await _press(dc, p, A, "join")
+            assert "already" in dc.eph()[-1]
+            await _press(dc, p, B, "n")
+            assert "Press **Join**" in dc.eph()[-1] and B not in p["hunters"]
+            p["rounds"] = 1
+            await _press(dc, p, B, "join")
+            assert "You are in!" in dc.eph()[-1] and "Slingshot" in dc.eph()[-1] and app._tm_active(p) == [A, B]
+            p["field"], p["round"] = 2, app.TEAM_ROUNDS[2] - 1
+            await _press(dc, p, C, "join")
+            assert "next one" in dc.eph()[-1] and C not in p["hunters"] and C not in app._team_of and p["next"][0][0] == C
+            await app._team_component(_ix(dc, C, msg=9), ["team", "fire", "tnope"])
+            assert "over" in dc.eph()[-1]
+    run(go())
+
+
+def test_travelers_and_fighters_can_not_join():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            app.data[B]["travel"] = {"to": "forest", "arrive_ts": time.time() + 600, "from": "village"}
+            await _press(dc, p, B, "join")
+            await _go(dc, B)
+            assert B not in p["hunters"] and B not in app._team_of and len(app._teams) == 1
+            app.data[B]["travel"] = None
+            await _press(dc, p, B, "join")
+            assert B in p["hunters"]
+            app.data[B]["travel"] = {"to": "forest", "arrive_ts": time.time() + 600, "from": "village"}
+            await app._tm_clock(p["id"], p["seq"])
+            assert p["hunters"][B]["away"], "who travels sits down"
+    run(go())
+
+
+def test_one_person_is_never_in_two_hunts():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            await _go(dc, A)
+            assert len(app._teams) == 1 and "already here" in dc.eph()[-1], "a double click"
+            await _go(dc, A, chan=78)
+            assert len(app._teams) == 1 and "Wait" in dc.eph()[-1]
+            app._tm_started.clear()
+            p["t0"] = 0
+            p["rounds"] = 3
+            q = await _go(dc, A, chan=78)
+            assert q is not p and p["phase"] == "over" and app._team_of[A] == q["id"], "alone: the old hunt ends and is paid"
+            await _press(dc, q, B, "join")
+            app._tm_started.clear()
+            await _go(dc, A, chan=79)
+            assert "waiting for you" in dc.eph()[-1] and app._team_of[A] == q["id"] and len(app._tm_running()) == 1
+    run(go())
+
+
+def test_channel_and_bot_limits():
+    async def go():
+        tr._reset()
+        people = [str(7300 + i) for i in range(14)]
+        await _ready(*people)
+        with Disc() as dc:
+            for u in people[:8]:
+                await _go(dc, u)
+            assert len(app._teams) == 2 and all(len(x["hunters"]) + len(x["joining"]) == 4 for x in app._teams.values())
+            await _go(dc, people[8])
+            assert len(app._teams) == 2 and "full" in dc.eph()[-1]
+            for i in range(6):
+                app._teams[f"tx{i}"] = {**app._tm_new("village", 900 + i), "id": f"tx{i}"}
+            await _go(dc, people[8], chan=5)
+            assert "Too many" in dc.eph()[-1] and people[8] not in app._team_of
+    run(go())
+
+
+def test_discord_refuses_the_first_message():
+    async def go():
+        tr._reset()
+        await _ready(A)
+        with Disc(fail=lambda r: _http(403, 50013) if r.kind == "post" else None) as dc:
+            assert await _go(dc, A) is None
+            assert not app._teams and not app._team_of and "Try another channel" in dc.eph()[-1]
+        # only the picture is refused: the hunt goes on as text
+        with Disc(fail=lambda r: _http(413, 40005) if r.png else None) as dc:
+            p = await _go(dc, A)
+            assert p["phase"] == "plan" and "🟩" in _text(dc.log[-1].comps)
+            await _press(dc, p, A, "stay")
+            assert p["rounds"] == 1 and "🟩" in _text(dc.log[-1].comps)
+    run(go())
+
+
+def _http(status, code):
+    import discord
+    return discord.HTTPException(NS(status=status, reason="x", headers={}), {"code": code, "message": "x"})
+
+
+# ── the clock, presses at a bad moment ───────────────────────
+
+def test_the_clock_and_presses_out_of_order():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            await _press(dc, p, B, "join")
+            seq = p["seq"]
+            await asyncio.gather(_press(dc, p, A, "stay"), _press(dc, p, B, "stay"), app._tm_clock(p["id"], seq))
+            assert p["rounds"] == 1, "two last presses and the clock close one round"
+            await app._tm_clock(p["id"], seq)
+            assert p["rounds"] == 1, "a late clock does nothing"
+            # while the picture is on its way an arrow is kept, Fire is not
+            p["phase"] = "busy"
+            await _press(dc, p, A, "fire")
+            assert p["hunters"][A]["act"] is None and "early" not in p["hunters"][A]
+            way = next(w for w in "nwes" if app._tm_walkable(p, p["hunters"][A], w))
+            await _press(dc, p, A, way)
+            assert p["hunters"][A]["early"] == way and p["rounds"] == 1
+            app._tm_open_round(p)
+            assert p["hunters"][A]["act"] == ["move", way] and p["phase"] == "plan"
+    run(go())
+
+
+def test_everybody_away_ends_and_pays_after_five_minutes():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            await _press(dc, p, B, "join")
+            await _press(dc, p, A, "e" if app._tm_walkable(p, p["hunters"][A], "e") else "n")
+            for _ in range(4):
+                await app._tm_clock(p["id"], p["seq"])
+            assert app._tm_active(p) == [] and not app._tm_live[p["id"]]["timer"] and p["phase"] == "plan"
+            await _press(dc, p, A, "stay")
+            assert app._tm_active(p) == [A] and p["dog"], "any button brings you back"
+            p["touched"] -= 301
+            await app.team_task.coro()
+            assert p["phase"] == "over" and not app._team_of and "5 minutes" in _text(dc.log[-1].comps)
+            p["over_ts"] -= 2000
+            await app.team_task.coro()
+            assert not app._teams and not app._tm_live
+    run(go())
+
+
+def test_the_message_was_deleted():
+    async def go():
+        tr._reset()
+        await _ready(A)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            p["rounds"], p["got"], p["hunters"][A]["played"], p["hunters"][A]["moved"] = 3, 1, [3, 0, 0], [1, 0, 0]
+            p["field_t0"] -= 60
+            before = app.data[A]["money"]
+            dc.fail = lambda r: _http(404, 10008) if r.kind == "patch" else None
+            await _press(dc, p, A, "stay")
+            assert p["phase"] == "over" and app.data[A]["money"] > before and not app._team_of
+    run(go())
+
+
+def test_an_old_token_falls_back_to_the_next_address():
+    async def go():
+        tr._reset()
+        await _ready(A)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            dc.fail = lambda r: _http(404, 10015) if "/webhooks/" in r.url and r.kind == "patch" else None
+            await _press(dc, p, A, "stay")
+            assert p["phase"] == "plan" and p["rounds"] == 1 and f"/channels/77/messages/{p['msg']}" in dc.log[-1].url
+            dc.fail = None
+            await _press(dc, p, A, "stay")
+            assert "@original" in dc.log[-1].url
+    run(go())
+
+
+# ── again, restart ───────────────────────────────────────────
+
+def test_again_keeps_the_places_and_the_animal_that_got_away():
+    async def go():
+        tr._reset()
+        await _ready(A, B, C, D, E)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            await _press(dc, p, B, "join")
+            old = p["msg"]
+            p.update(field=2, fields=_fields({A: 6, B: 6}))
+            app._tm_new_field(p)
+            big = p["st"]["animals"][-1]["name"]
+            app._tm_over(p)
+            await app._tm_finish(p)
+            assert p["rival"] == big and "got away" in _text(dc.log[-1].comps) and "Again" in json.dumps(dc.log[-1].comps)
+            assert p["pay"][A]["first"] == [B] and "first one" in _text(dc.log[-1].comps)
+            await asyncio.gather(_press(dc, p, A, "again"), _press(dc, p, B, "again"))
+            assert p["trip"] == 2 and p["msg"] != old and set(app._tm_active(p)) == {A, B} and p["phase"] == "plan"
+            assert any(r.kind == "patch" and "Again" not in json.dumps(r.comps) and "got away" in _text(r.comps) for r in dc.log), "the old card has no button"
+            assert len(app._teams) == 1
+            # places: two more may come, not three
+            app._tm_sit(p, B)
+            assert app._tm_places(p, C) == 3
+            p["seats"] = {B: "Name2"}
+            assert app._tm_places(p, C) == 2 and app._tm_places(p, B) == 3
+            app._tm_enter(p, B, "Name2")
+            p["field"] = 2
+            app._tm_new_field(p)
+            assert p["st"]["animals"][-1]["name"] == big and p["st"]["animals"][-1]["big"]
+            p.update(fields=_fields({A: 6, B: 6}))
+            money = app.data[A]["money"]
+            app._tm_over(p)
+            await app._tm_finish(p)
+            assert app.data[A]["money"] > money and app.data[A]["tm_mates"] == {B: 2} and len(app.data[A]["tm_settled"]) == 2
+            assert "**2** hunts together" in _text(app.build_team_end_components(p))
+    run(go())
+
+
+def test_alone_again_stays_in_the_same_message():
+    async def go():
+        tr._reset()
+        await _ready(A)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            p.update(field=2, fields=_fields({A: 6}, team=False))
+            app._tm_over(p)
+            await app._tm_finish(p)
+            msg, posts = p["msg"], sum(r.kind == "post" for r in dc.log)
+            await _press(dc, p, A, "again")
+            assert p["msg"] == msg and sum(r.kind == "post" for r in dc.log) == posts and p["trip"] == 2 and p["phase"] == "plan" and p["field"] == 0
+    run(go())
+
+
+def test_a_restart_pays_finished_fields_once():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            await _press(dc, p, B, "join")
+            p.update(field=1, fields=_fields({A: 6, B: 6})[:1])
+            app._tm_new_field(p)
+            raw = json.loads(json.dumps(app._encode_runtime_state()["teams"]))
+            for s in (app._teams, app._team_of, app._tm_live, app._tm_locks):
+                s.clear()
+            app._tm_load(raw)
+            app._tm_load({"bad": 1, "worse": {"phase": "plan"}})
+            before = app.data[A]["money"]
+            await app.teams_recover()
+            q = app._teams[p["id"]]
+            assert q["phase"] == "over" and app.data[A]["money"] > before and "bot restarted" in _text(dc.log[-1].comps)
+            assert "/channels/77/messages/" in dc.log[-1].url
+            # the bot died after paying but before writing the file: the old file pays nobody twice
+            money = app.data[A]["money"]
+            app._teams.clear()
+            app._tm_load(raw)
+            await app.teams_recover()
+            assert app.data[A]["money"] == money
+            assert "teams" in app._encode_runtime_state() and app._encode_runtime_state()["teams"] == {}
+            await _press(dc, app._teams[p["id"]], A, "again")
+            assert app._team_of[A] == p["id"]
+    run(go())
+
+
+# ── Discord's limits ─────────────────────────────────────────
+
+def _check_card(comps):
+    n, chars = 0, 0
+
+    def walk(x):
+        nonlocal n, chars
+        if isinstance(x, list):
+            for y in x:
+                walk(y)
+        elif isinstance(x, dict):
+            if "type" in x and x.get("type") != "x":
+                n += isinstance(x["type"], int)
+                chars += len(x.get("content", "")) if x["type"] == 10 else 0
+                if x["type"] == 1:
+                    assert 1 <= len(x["components"]) <= 5
+            for v in x.values():
+                walk(v)
+    walk(comps)
+    assert n <= 40 and chars <= 4000, (n, chars)
+    assert "—" not in _text(comps) and "(s)" not in _text(comps)
+
+
+def test_cards_fit_with_four_long_names():
+    async def go():
+        tr._reset()
+        await _ready(A, B, C, D)
+        with Disc():
+            p = _hunt([A, B, C, D], field=2)
+            for u in p["hunters"]:
+                p["hunters"][u]["name"] = app._tm_name("*_`<@123>[x](http://a.b) " + "W" * 60)
+                assert len(p["hunters"][u]["name"]) < 50 and "<@" not in p["hunters"][u]["name"]
+            p["news"] = ["x" * 300] * 4
+            p["joining"] = [["1", "W" * 20]] * 3
+            for image in (True, False):
+                _check_card(app.build_team_components(p, image))
+            f = _fields({A: 6, B: 6, C: 6, D: 6})
+            for x in f:
+                x["caught"] = [[a, [A], [A, B, C, D], False] for a in gd.BIOME_ANIMALS["village"][:5]]
+            p.update(fields=f, phase="pay")
+            app._teams[p["id"]] = p
+            await app._tm_finish(p)
+            for image in (True, False):
+                _check_card(app.build_team_end_components(p, image))
+            for u in (A, B, C, D):
+                assert len(app._tm_help_text(u)) < 2500
+    run(go())
+
+
+class _VirtualLoop(asyncio.SelectorEventLoop):
+    """An event loop whose clock jumps instead of waiting."""
+    def __init__(self):
+        super().__init__()
+        self.now = 1000.0
+        real = self._selector.select
+
+        def select(timeout=None):
+            if timeout:
+                self.now += timeout
+            return real(0)
+        self._selector.select = select
+
+    def time(self):
+        return self.now
+
+
+def _edit_rate(uids_per_hunt, press_gap, seconds=240):
+    """People press as fast as press_gap allows. Returns (most edits in any 5 s in the channel, edits, rounds, slowest answer)."""
+    loop, keep_time = _VirtualLoop(), time.time
+    base = keep_time()
+    app.time.time = lambda: base + loop.now
+    keep_settle, keep_act = app._tm_settle, app._tm_activity
+    rng = random.Random(3)
+
+    async def no(p):
+        return True
+    app._tm_settle = app._tm_activity = no
+
+    async def go():
+        with Disc(budget=True) as dc:
+            async def slow(snap):
+                await asyncio.sleep(.35)                     # a Pi drawing
+                return b"\x89PNG"
+            app._tm_draw = slow
+            fast = dc.request
+
+            async def request(route, **k):
+                r = await fast(route, **k)
+                await asyncio.sleep(.25)                    # the way to Discord and back
+                return r
+            app.bot.http = NS(request=request)
+            hunts = []
+            for i, uids in enumerate(uids_per_hunt):
+                p = app._tm_new("village", 77, 55)
+                app._teams[p["id"]] = p
+                app._tm_start_trip(p, uids[0], "A")
+                for u in uids[1:]:
+                    app._team_of[u] = p["id"]
+                    app._tm_enter(p, u, "B")
+                app._tm_new_field(p)
+                assert await app._tm_first_send(_ix(dc, uids[0]), p)
+                hunts.append(p)
+
+            async def player(p, u):
+                while loop.now < 1000 + seconds:
+                    await asyncio.sleep(press_gap * rng.uniform(.6, 1.4))
+                    if p["phase"] == "over":
+                        await _press(dc, p, u, "again")
+                    else:
+                        await _press(dc, p, u, rng.choice(["n", "s", "w", "e", "fire", "stay"]))
+            await asyncio.gather(*[player(p, u) for p, uids in zip(hunts, uids_per_hunt) for u in uids])
+            ts = [r.t for r in dc.log if r.kind != "eph"]
+            worst = max(sum(t <= x < t + 5 for x in ts) for t in ts)
+            assert all(r.png for r in dc.log if r.kind == "patch"), "picture and text always go together"
+            return worst, len(ts), sum(p["seq"] for p in hunts)
+    try:
+        asyncio.set_event_loop(loop)
+        return loop.run_until_complete(go())
+    finally:
+        app.time.time, app._tm_settle, app._tm_activity = keep_time, keep_settle, keep_act
+        asyncio.set_event_loop(_loop)
+        loop.close()
+
+
+def test_never_more_than_four_edits_in_five_seconds():
+    tr._reset()
+    for u in (A, B, C, D, E, "7106", "7107", "7108"):
+        _user(u)
+    for hunts, gap in (([[A, B, C, D]], .4), ([[A, B, C, D], [E, "7106", "7107", "7108"]], .4), ([[A]], .3), ([[A, B]], 4)):
+        worst, n, seqs = _edit_rate(hunts, gap)
+        print(f"       {[len(h) for h in hunts]} hunters, a press every {gap} s: at most {worst} edits in 5 s, {n} in 4 minutes")
+        assert worst <= app.TEAM_EDITS and n > 20, (hunts, worst, n)
+
+
 def _print_sim():
     tr._reset()
     for name, modes in (("alone + dog, good", ["team"]), ("alone + dog, normal", ["ok"]), ("2 normal", ["ok"] * 2), ("3 normal", ["ok"] * 3), ("4 normal", ["ok"] * 4),
@@ -421,6 +1157,6 @@ if __name__ == "__main__":
                 import traceback
                 failed += 1
                 print("  FAIL", name, repr(e)[:600], flush=True)
-                traceback.print_exc()
+                print("".join(traceback.format_tb(e.__traceback__)[-3:]), flush=True)
     print(f"\n{'ALL PASSED' if not failed else str(failed) + ' FAILED'}", flush=True)
     os._exit(1 if failed else 0)
