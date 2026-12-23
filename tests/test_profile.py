@@ -274,11 +274,11 @@ def test_inventory_command_exists():
 
 def test_written_commands_become_clickable_mentions():
     saved = dict(app.COMMAND_ID)
-    app.COMMAND_ID.update({"inventory": "111", "tribe": "222"})
+    app.COMMAND_ID.update({"inventory": "111", "giveaway": "222"})
     try:
-        out = app.linkify_commands("Use `/inventory`, **`/tribe create`**, `/tribe`, `/nothing`, `/inventory now`.")
-        assert "</inventory:111>" in out and "**</tribe create:222>**" in out
-        assert "`/tribe`" in out and "`/nothing`" in out and "`/inventory now`" in out
+        out = app.linkify_commands("Use `/inventory`, **`/giveaway list`**, `/giveaway`, `/nothing`, `/inventory now`.")
+        assert "</inventory:111>" in out and "**</giveaway list:222>**" in out
+        assert "`/giveaway`" in out and "`/nothing`" in out and "`/inventory now`" in out
         assert app.linkify_commands("```/inventory```") == "```/inventory```"
         comps = [{"type": 17, "components": [{"type": 10, "content": "`/inventory`"},
                                               {"type": 1, "components": [{"type": 2, "label": "`/inventory`"}]}]}]
@@ -420,11 +420,11 @@ def test_a_screen_discord_refuses_still_gets_an_answer():
 
 def test_showcmd_cards_for_a_command_and_a_group():
     paths = app.command_paths()
-    assert "inventory" in paths and "tribe create" in paths
+    assert "inventory" in paths and "giveaway list" in paths
     one = json.dumps(app.build_command_card("balance", paths["balance"], 0), ensure_ascii=False)
     assert "`/balance`" in one and "Options" in one and "(optional)" in one
-    group = json.dumps(app.build_command_card("tribe", paths["tribe"], 0), ensure_ascii=False)
-    assert "`/tribe create`" in group
+    group = json.dumps(app.build_command_card("giveaway", paths["giveaway"], 0), ensure_ascii=False)
+    assert "`/giveaway list`" in group
     assert app.bot.tree.get_command("showcmd") is not None
 
 

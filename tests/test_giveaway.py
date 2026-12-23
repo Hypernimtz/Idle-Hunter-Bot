@@ -299,7 +299,8 @@ def test_guess_closest_wins_ties_go_to_the_earlier_guess_and_range_is_enforced()
 def test_guess_secret_is_random_in_range_and_hidden_while_running():
     _reset()
     g = _mk("guess", range=[1, 100], secret=37)
-    assert "37" not in json.dumps(app._gw_card(g), ensure_ascii=False).replace("`", "")
+    card = json.dumps(app._gw_card(g), ensure_ascii=False).replace(g["id"], "").replace(str(int(g["ends_ts"])), "")
+    assert "37" not in card                                      # (the id and the end time may hold those digits by chance)
     seen = {random.randint(1, 100) for _ in range(50)}
     assert len(seen) > 5
 
