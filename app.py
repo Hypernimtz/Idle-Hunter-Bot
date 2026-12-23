@@ -20553,6 +20553,7 @@ def _encode_runtime_state() -> dict:
         "territory":        dict(_territory),
         "themes":           dict(_theme_state),
         "duels":            {k: v for k, v in _duels.items() if v.get("status") in ("pending", "active")},
+        "teams":            _tm_saved(),
         "last_weekly_lb_tag": _last_weekly_lb_tag,
         "weekly_final": {"tag": _weekly_final.get("tag", ""), "rows": [list(r) for r in _weekly_final.get("rows", [])]},
         "alive_ts": int(time.time() // 60 * 60),   # changes once a minute -> rewritten once a minute
@@ -20625,6 +20626,7 @@ def load_runtime_state() -> None:
     _du = raw.get("duels")
     if isinstance(_du, dict):
         _duels.update({k: v for k, v in _du.items() if isinstance(v, dict) and v.get("status") in ("pending", "active")})
+    _tm_load(raw.get("teams"))
     _th = raw.get("themes")
     if isinstance(_th, dict):
         _theme_state.update(fri=_th.get("fri") or {}, sat=_th.get("sat") or {})
@@ -20973,6 +20975,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
     # ── /fight — TRAIL STANDOFF (public buttons, no baked-in owner) ──
     if parts[0] == "fight":
         await _fight_component(interaction, parts, values)
+        return
+    if parts[0] == "team":                             # /team: TEAM HUNT, one shared card, no owner
+        await _team_component(interaction, parts)
         return
 
     # ── PUBLIC ANNOUNCEMENT BUTTONS ───────────
@@ -33669,6 +33674,7 @@ async def fight_cmd(interaction: discord.Interaction, user: discord.Member | Non
 # A hunt is plain data (_teams, saved in runtime_state.json); tokens, timers and pictures live in _tm_live and are never
 # saved. Lock order: team lock -> user locks (sorted) -> tribe lock. Never take a team lock inside a user transaction.
 
+import types
 from game_data import RARITY_PICK_WEIGHT, TEAM_FIELD_SEEDS
 FEATURE_TEAM_HUNT = _flag("FEATURE_TEAM_HUNT")
 TEAM_MAX          = 4
@@ -33822,8 +33828,11 @@ def _tm_enter(p: dict, uid: str, name: str = "") -> None:
     p["hunters"][uid] = h
     h["x"], h["y"] = _tm_edge_tile(p)
     h["away"] = False
-    if p["dog"] and len(_tm_active(p)) > 1:
+    if len(_tm_active(p)) > 1:
         p["dog"] = None
+    elif not p["dog"]:
+        x, y = _tm_edge_tile(p)
+        p["dog"] = {"x": x, "y": y}
 
 
 def _tm_enter_new(p: dict, uid: str, name: str) -> None:
@@ -33854,11 +33863,11 @@ def _tm_pick_animal(biome: str, group: str, rng=random) -> str:
     return rng.choices(roster, weights=[RARITY_PICK_WEIGHT.get(ANIMAL_DATA[a].get("rarity", "common"), 1) or .01 for a in roster])[0]
 
 
-def _tm_new_field(p: dict, rng=random) -> None:
-    """Lay out field number p["field"] for the people who are here."""
+def _tm_new_field(p: dict, rng=random, seed: int | None = None) -> None:
+    """Lay out field number p["field"] for the people who are here. `seed`: keep this ground (a friend came before the first round)."""
     f, people = p["field"], _tm_active(p)
     seeds = TEAM_FIELD_SEEDS[p["region"]]
-    seed = rng.choice([s for s in seeds if s not in p["seeds"][-6:]] or seeds)
+    seed = seed or rng.choice([s for s in seeds if s not in p["seeds"][-6:]] or seeds)
     p["seeds"] = (p["seeds"] + [seed])[-6:]
     p["st"] = {"seed": seed, "biome": p["region"], "home": p["region"], "steps": 0, "x": 3, "y": 3, "opened": _tm_opened(),
                "extra": {}, "animals": []}
@@ -33876,6 +33885,8 @@ def _tm_new_field(p: dict, rng=random) -> None:
     for i, need in enumerate(needs):
         big = f == 2 and i == len(needs) - 1
         name = (p.get("rival") if big and p.get("rival") else None) or _tm_pick_animal(p["region"], "big" if big else "one" if need == 1 else "two", rng)
+        if big:
+            p["bigs"] = [name]
         p["st"]["animals"].append({"id": i + 1, "name": name, "x": spots[i][0], "y": spots[i][1], "need": need, "pts": need, "big": big,
                                    "held": 0, "mood": "calm", "by": None})
     p.update(round=1, got=0, max=sum(needs), rounds=0, caught=[])
@@ -34008,9 +34019,9 @@ def _tm_close_round(p: dict, rng=random) -> list:
             p["dog"]["x"], p["dog"]["y"] = me
         return True
 
-    waiting, first = set(going), True
-    while first or moved:
-        first, moved = False, False
+    waiting, moved = set(going), True
+    while moved:
+        moved = False
         for u in [u for u in crew if u in waiting]:
             if u in waiting and go(u, going[u]):
                 waiting.discard(u)
@@ -34096,7 +34107,8 @@ def _tm_new(region: str, chan=0, guild=0) -> dict:
     pid = "t" + secrets.token_hex(3)
     p = {"id": pid, "trip": 1, "chan": chan, "guild": guild, "msg": 0, "region": region if region in TEAM_FIELD_SEEDS else "village",
          "phase": "plan", "seq": 0, "deadline": 0, "touched": time.time(), "hunters": {}, "joining": [], "next": [], "dog": None,
-         "field": 0, "field_t0": time.time(), "fields": [], "seeds": [], "news": [], "rival": None, "pay": {}, "note": ""}
+         "field": 0, "field_t0": time.time(), "fields": [], "seeds": [], "news": [], "rival": None, "pay": {}, "note": "", "seats": {},
+         "round": 1, "rounds": 0, "t0": 0, "bigs": [], "st": None}
     return p
 
 # ── the picture ──
@@ -34484,11 +34496,9 @@ async def _tm_settle(p: dict) -> bool:
         res: dict = {}
         async with multi_user_transaction(*uids, atomic=True):
             left = _tm_to_pay(p)                            # again under the locks
-            boosts_from = {u: _tm_boost(p, u) for u in left}
             for u in uids:
                 if u in left:
                     res[u] = _tm_pay_one(p, u)
-                    res[u]["boost"] = boosts_from[u]
         p["pay"].update(res)
 
     try:
@@ -34540,6 +34550,833 @@ async def _tm_activity(p: dict) -> None:
     analytics(next(iter(p["pay"]), None), "team_trip", people=len(p["pay"]), rounds=rounds, trip=p["trip"],
               round_s=round(sum(f["secs"] for f in p["fields"]) / rounds, 1), missed=sum(h["miss_all"] for h in p["hunters"].values()),
               got=sum(f["got"] for f in p["fields"]), max=sum(f["max"] for f in p["fields"]))
+
+# ── the card ──
+
+_TM_ARROWS = {"n": "▲ up", "s": "▼ down", "w": "◀ left", "e": "▶ right"}
+
+
+def _tm_name(text: str) -> str:
+    """A player's name as plain text: no formatting, no links, not too long."""
+    return discord.utils.escape_markdown(_clip(str(text or "Hunter").replace("\n", " "), 20)).replace("<", "").replace("[", "(")
+
+
+def _tm_btn(p: dict, sub: str, label: str, style: int = 2, icon: str = "") -> dict:
+    return _mbtn(label, f"team:{sub}:{p['id']}", icon, style)
+
+
+def _tm_plan_line(p: dict, u: str) -> str:
+    """'🟠 1 Mika 🤫 aims at the Red Fox': what a hunter chose for this round."""
+    h = p["hunters"][u]
+    act, alone = h["act"], len(_tm_active(p)) < 2
+    if h["down"]:
+        plan = "on the ground for one round"
+    elif not act:
+        plan = "" if alone else "chooses..."
+    elif act[0] == "fire":
+        a = _tm_animal(p, act[1])
+        plan = f"🎯 fires at the {a['name']}" if a else "🎯 fires"
+    else:
+        plan = _TM_ARROWS[act[1]] if act[0] == "move" else "✋ stays"
+    return f"{TEAM_COLOURS[h['n']][1]} **{h['n']} {_tm_name(h['name'])}** {TEAM_ROLES[h['role']][0]} {plan}".rstrip()
+
+
+def _tm_hint(p: dict) -> str:
+    """The one line that says what to do now."""
+    full = [a for a in p["st"]["animals"] if len(_tm_ringers(p, a)) >= a["need"]]
+    crew = _tm_active(p)
+    if full:
+        a = max(full, key=lambda a: a["need"])
+        who = [u for u in dict.fromkeys(_tm_ringers(p, a)) if u in p["hunters"]]
+        if len(crew) == 1:
+            return f"🎯 All rings are full on the **{a['name']}**. Press **Fire**!"
+        return f"🎯 All rings are full on the **{a['name']}**. {' '.join(TEAM_COLOURS[p['hunters'][u]['n']][1] for u in who)} press **Fire** now!"
+    return ""
+
+
+def build_team_components(p: dict, image: bool = True) -> list:
+    """The hunt while it runs. One card for everybody: the bot knows who pressed."""
+    crew, f = _tm_active(p), p["field"]
+    left = max(1, TEAM_ROUNDS[f] - p["round"] + 1)
+    head = (f"### 🏹 Team Hunt · {BIOME_NAMES.get(p['region'], p['region'])}\n"
+            f"-# Field {f + 1} of 3 · {left} round{'s' if left != 1 else ''} left")
+    comps = [{"type": 10, "content": head}]
+    if f == 0:
+        comps.append({"type": 10, "content": "The rings ⚪ show how many hunters an animal needs. A ring fills when a hunter can hit it. "
+                      "**All rings full? Press Fire!**\nDo not go closer than 3 steps, or it runs away."})
+    elif f == 2 and any(a["big"] for a in p["st"]["animals"]):
+        big = next(a for a in p["st"]["animals"] if a["big"])
+        comps.append({"type": 10, "content": f"🔴 The **big {big['name']}** is here. It needs **{big['need']}** hunters at the same time."})
+    comps.append({"type": 12, "items": [{"media": {"url": "attachment://team.png"}, "description": "The field with hunters and animals"}]} if image
+                 else {"type": 10, "content": _tm_text_field(p)})
+    comps.append({"type": 1, "components": [_tm_btn(p, "w", "◀"), _tm_btn(p, "n", "▲"), _tm_btn(p, "s", "▼"), _tm_btn(p, "e", "▶"),
+                                            _tm_btn(p, "fire", "Fire", 4, "target")]})
+    comps.append({"type": 1, "components": [_tm_btn(p, "join", "Join", 3), _tm_btn(p, "stay", "Stay"), _tm_btn(p, "help", "?")]})
+    text = list(p["news"])
+    hint = _tm_hint(p)
+    text += ([hint] if hint else []) + [_tm_plan_line(p, u) for u in crew]
+    if p["dog"] and crew:
+        text.append("🐕 Your dog helps you. A friend can press **Join** at any time.")
+    if p["joining"]:
+        text.append(f"-# {_clip(', '.join(_tm_name(n) for _u, n in p['joining']), 90)} will walk in next round.")
+    if p["next"]:
+        text.append(f"-# In the next hunt: {_clip(', '.join(_tm_name(n) for _u, n in p['next']), 90)}")
+    if not crew:
+        text.append("💤 Everybody sits down. Press any button to go on.")
+    elif len(crew) == 1:
+        text.append("-# No clock while you hunt alone. Every press is one round.")
+    else:
+        text.append(f"-# Goes on <t:{int(p['deadline'])}:R>, or when everybody chose. Team hunts pay up to {TEAM_BOOST_MAX}% more.")
+    comps.append({"type": 10, "content": _clip("\n".join(text), 2600)})
+    return [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": comps}]
+
+
+def _tm_fact(p: dict, u: str) -> str:
+    """One true and nice thing about a hunter for the end card."""
+    h = p["hunters"][u]
+    total = sum(len(f["caught"]) for f in p["fields"])
+    if h["drove"]:
+        return f"drove the {h['drove'][0]} to {_tm_name(h['drove'][1])}"
+    if h["shots"] and total:
+        return f"hit {min(h['shots'], total)} of {total} animals"
+    if not h["miss_all"] and _tm_share(p, u) >= .9:
+        return "was there every round"
+    if h["joined"] == 2:
+        return "came for the last field"
+    return "found the way"
+
+
+def build_team_end_components(p: dict, image: bool = True, again: bool = True) -> list:
+    """The end of a trip: the team, what it caught, what everybody earned, and Again."""
+    caught = [c for f in p["fields"] for c in f["caught"]]
+    got, mx = sum(f["got"] for f in p["fields"]), sum(f["max"] for f in p["fields"])
+    title = p.get("title") or "🏹 The hunt is over"
+    comps = [{"type": 10, "content": f"### {title}"}]
+    if image:
+        comps.append({"type": 12, "items": [{"media": {"url": "attachment://team.png"}, "description": "The team and its animals"}]})
+    lines = ([p["note"]] if p.get("note") else [])
+    if mx:
+        lines.append(f"**{len(caught)}** animal{'s' if len(caught) != 1 else ''} caught · **{got}** of **{mx}** rings")
+    elif not p["fields"]:
+        lines.append("Nobody finished a field, so there is no pay this time.")
+    for u in sorted(p["pay"], key=lambda u: p["hunters"][u]["n"]):
+        h, r = p["hunters"][u], p["pay"][u]
+        shown = "wealth" in profile_shown(u)
+        if r["money"] or r["xp"]:
+            bits = ([f"◈ {r['money']:,}"] if shown else []) + [f"+{r['xp']:,} XP"] + ([f"team boost +{r['boost']}%"] if r["boost"] else [])
+        else:
+            bits = ["no pay: you did not walk or fire"] if len(p["pay"]) == 1 else ["no pay this time"]
+        lines.append(f"\n{TEAM_COLOURS[h['n']][1]} **{_tm_name(h['name'])}** · " + " · ".join(bits))
+        more = [_tm_fact(p, u)] if r["money"] else []
+        if r["ups"]:
+            more.append(f"⬆️ level {r['level']:,}")
+        if r["new"]:
+            more.append("🆕 " + ", ".join(r["new"][:2]) + (f" and {len(r['new']) - 2} more" if len(r["new"]) > 2 else ""))
+        if r["drops"] and shown:
+            more.append(_clip(" · ".join(r["drops"]), 160))
+        if more:
+            lines.append("-# " + " · ".join(more))
+    pair = [u for u in p["pay"] if p["pay"][u]["with"]]
+    if len(pair) == 2:
+        n = max(w[1] for u in pair for w in p["pay"][u]["with"])
+        lines.append(f"\n🤝 {_tm_names_md(p, pair)}: **{n}** hunt{'s' if n != 1 else ''} together" + (" · your first one!" if n == 1 else ""))
+    elif any(p["pay"][u]["first"] for u in pair):
+        lines.append("\n🤝 Somebody hunted with a new friend. That pays more the first time.")
+    if len(p["pay"]) > 1:
+        lines.append("-# Everybody is paid at their own level.")
+    comps.append({"type": 10, "content": _clip("\n".join(lines), 3000)})
+    if again:
+        comps.append({"type": 1, "components": [_tm_btn(p, "again", "Again", 3, "bow"), _mbtn("Hunt alone", "announce:hunt"),
+                                                _tm_btn(p, "menu", "Menu", 2, "home")]})
+    return [{"type": 17, "accent_color": 0xF1C40F if p.get("won") else 0x3498DB, "spoiler": False, "components": comps}]
+
+
+def _tm_names_md(p: dict, uids: list) -> str:
+    names = [_tm_name(p["hunters"][u]["name"]) for u in uids]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _tm_role_text(uid: str) -> str:
+    ico, name, what = TEAM_ROLES[_tm_role(uid)]
+    return f"Your tool is **{data.get(uid, {}).get('tool', 'Bare Hands')}**, so you are {ico} **{name}**: {what}"
+
+
+def _tm_help_text(uid: str) -> str:
+    return ("### 🏹 Team Hunt\n"
+            "**1.** Walk with the arrows. Stay **3 steps** away from an animal. Closer, and it runs.\n"
+            "**2.** The rings over an animal say how many hunters it needs. Your number is in the ring when you can hit it. Trees and rocks stop a shot.\n"
+            "**3.** All rings full? Everybody presses **Fire** in the same round. That always hits.\n"
+            "**4.** Two animals close to you? Press **Fire** again to aim at the other one.\n"
+            "**5.** Your friend is not there yet? Press **Stay** and wait.\n\n"
+            f"{_tm_role_text(uid)}\n\n"
+            + "\n".join(f"{i} **{n}**: {w}" for i, n, w in TEAM_ROLES.values())
+            + "\n\n-# You need no ammo and you lose no health. The pay fits your own level. "
+              f"With friends you get up to {TEAM_BOOST_MAX}% more. Need another tool? Press Tools in `/menu`.")
+
+
+# ── sending ──
+# One message per hunt. The newest press on it brings its own address (good for 15 minutes, also where the bot is no
+# member); then the token that posted it; then the channel. Picture and text always go out together, so a text change can
+# never lose the picture; it sends the same picture again and draws nothing.
+# Discord allows about 5 edits per 5 seconds: _tm_budget never lets a channel have more than 4.
+
+TEAM_EDITS, TEAM_EDIT_WINDOW = 4, 5.0
+TEAM_PLAN_DELAY = 1.5                                # "Sam aims at the Fox" is shown at most this often
+_TM_TOKEN_S = 14 * 60
+_tm_edits: dict[int, deque] = {}                     # channel -> times of our last edits
+_tm_tasks: set = set()
+
+
+def _tm_l(pid: str) -> dict:
+    return _tm_live.setdefault(pid, {"press": None, "post": None, "timer": None, "plan": None, "png": None, "send": asyncio.Lock(), "fails": 0})
+
+
+def _tm_spawn(coro) -> None:
+    t = asyncio.create_task(coro)
+    _tm_tasks.add(t)
+    t.add_done_callback(_tm_done)
+
+
+def _tm_done(t) -> None:
+    _tm_tasks.discard(t)
+    if not t.cancelled() and t.exception():
+        logger.error("team hunt task failed", exc_info=t.exception())
+
+
+def _tm_cancel(pid: str, *names: str) -> None:
+    live = _tm_live.get(pid) or {}
+    for n in names:
+        if live.get(n):
+            live[n].cancel()
+            live[n] = None
+
+
+def _tm_used(chan) -> int:
+    q = _tm_edits.setdefault(int(chan or 0), deque())
+    while q and q[0] <= time.time() - TEAM_EDIT_WINDOW:
+        q.popleft()
+    return len(q)
+
+
+async def _tm_budget(chan) -> None:
+    """Wait until this channel may be edited again, and count the edit."""
+    while _tm_used(chan) >= TEAM_EDITS:
+        await asyncio.sleep(max(.05, _tm_edits[int(chan or 0)][0] + TEAM_EDIT_WINDOW - time.time() + .02))
+    _tm_edits[int(chan or 0)].append(time.time())
+
+
+async def _tm_request(route, comps: list, png: bytes | None):
+    _clean_components(comps)
+    body = {"flags": V2_FLAGS, "components": comps, "allowed_mentions": {"parse": []}, "attachments": []}
+    if png is None:
+        return await bot.http.request(route, json=body)
+    body["attachments"] = [{"id": 0, "filename": "team.png"}]
+    f = discord.File(_io.BytesIO(png), filename="team.png")
+    return await bot.http.request(route, files=[f], form=[
+        {"name": "payload_json", "value": json.dumps(body)},
+        {"name": "files[0]", "value": f.fp, "filename": "team.png", "content_type": "image/png"}])
+
+
+async def _tm_post(interaction, comps: list, png: bytes | None):
+    """A new public message as the answer to a press or a command. Returns its id (0 = Discord did not say)."""
+    route = Route("POST", "/webhooks/{application_id}/{token}", application_id=interaction.application_id, token=interaction.token)
+    msg = await _tm_request(route, comps, png)
+    return int((msg or {}).get("id") or 0) if isinstance(msg, dict) else 0
+
+
+async def _tm_edit(p: dict, build, png: bytes | None) -> str:
+    """Edit the hunt's message. build(image) makes the card. Returns "ok", "gone" (message deleted) or "failed"."""
+    live, now = _tm_l(p["id"]), time.time()
+    routes = []
+    if live["press"] and now - live["press"][2] < _TM_TOKEN_S:
+        routes.append(Route("PATCH", "/webhooks/{application_id}/{token}/messages/@original", application_id=live["press"][0], token=live["press"][1]))
+    if live["post"] and p["msg"] and now - live["post"][2] < _TM_TOKEN_S:
+        routes.append(Route("PATCH", "/webhooks/{application_id}/{token}/messages/{message_id}", application_id=live["post"][0],
+                            token=live["post"][1], message_id=p["msg"]))
+    if p["chan"] and p["msg"]:
+        routes.append(Route("PATCH", "/channels/{channel_id}/messages/{message_id}", channel_id=p["chan"], message_id=p["msg"]))
+    for pic in ([png, None] if png else [None]):            # the picture is refused: the same card with the field as text
+        for route in routes:
+            try:
+                await _tm_request(route, build(pic is not None), pic)
+                live["fails"] = 0
+                return "ok"
+            except discord.HTTPException as e:
+                if getattr(e, "code", 0) == 10008:             # Unknown Message
+                    return "gone"
+                logger.info("team hunt edit refused (%s %s)", getattr(e, "status", ""), getattr(e, "code", ""))
+            except _TRANSIENT_NET_ERRORS:
+                logger.info("team hunt edit: no connection")
+    live["fails"] += 1
+    return "failed"
+
+
+# ── the clock and the rounds ──
+# Everything that changes a hunt is a plain function without "await", so two presses can never be half done at the same
+# time. "busy" = a picture is being drawn and sent: arrows pressed then are kept for the next round.
+
+TEAM_RUNNING = ("plan", "busy", "pay")
+
+
+def _tm_ready(p: dict) -> bool:
+    """Everybody who is here has chosen (someone on the ground has nothing to choose, but somebody must press)."""
+    crew = [p["hunters"][u] for u in _tm_active(p)]
+    return bool(crew) and all(h["act"] or h["down"] for h in crew) and any(h["act"] for h in crew)
+
+
+def _tm_busy(p: dict) -> None:
+    p["seq"] += 1
+    p["phase"], p["busy_ts"] = "busy", time.time()
+    _tm_cancel(p["id"], "timer", "plan")
+
+
+def _tm_let_in(p: dict) -> None:
+    """Everybody who pressed Join walks in."""
+    joining, p["joining"] = p["joining"], []
+    for u, name in joining:
+        if u in data and _team_of.get(u) == p["id"] and len(_tm_active(p)) < TEAM_MAX:
+            _tm_enter(p, u, name)
+
+
+def _tm_step(p: dict) -> None:
+    """Play the round that everybody chose, and set up whatever comes next: a round, a field, or the end."""
+    _tm_busy(p)
+    for u in _tm_active(p):
+        if u not in data or is_banned(u) or _ex_blocked(u):              # on a trip, in a fight, banned: they sit down
+            _tm_sit(p, u)
+    _tm_close_round(p)
+    if not _tm_field_over(p):
+        _tm_let_in(p)
+        return
+    _tm_bank_field(p)
+    if p["field"] == 2:
+        _tm_over(p)
+        return
+    news = p["news"][:3]
+    p["field"] += 1
+    p["seats"] = {}                                                      # after the first field a free place is for anyone
+    _tm_let_in(p)
+    _tm_new_field(p)
+    p["news"] = news + [f"✅ Field {p['field']} is done. This is field {p['field'] + 1}."]
+    p["field_t0"] = time.time()
+
+
+def _tm_over(p: dict, note: str = "") -> None:
+    """The trip is finished: write the headline and wait for the payout."""
+    _tm_cancel(p["id"], "timer", "plan")
+    p["seq"] += 1
+    big = next((a for a in (p.get("st") or {}).get("animals", []) if a["big"]), None) if p["field"] == 2 else None
+    last = p["fields"][-1]["caught"] if len(p["fields"]) == 3 else []
+    won = next((c[0] for c in last if any(c[0] == n for n in p.get("bigs", []))), None)
+    p.update(phase="pay", note=note, won=bool(won), rival=None)
+    if won:
+        p["title"] = f"🏆 You got the big {won}!"
+    elif big and len(p["fields"]) == 3:
+        p["rival"] = big["name"]
+        p["title"] = f"💨 The big {big['name']} got away"
+        p["note"] = f"It is back in the next hunt. Press **Again** and get it!{chr(10) + note if note else ''}"
+    else:
+        p["title"] = "🏹 The hunt is over"
+
+
+async def _tm_push(p: dict) -> None:
+    """Draw the new round, send it, open it for presses. If everybody already chose while it was drawn, play on."""
+    while p["phase"] == "busy":
+        seq, live = p["seq"], _tm_l(p["id"])
+        png = await _tm_draw(_tm_snapshot(p))
+        async with live["send"]:
+            if p["seq"] != seq or p["phase"] != "busy":
+                return
+            live["png"] = png
+            await _tm_budget(p["chan"])
+            _tm_deadline(p)
+            res = await _tm_edit(p, lambda image: build_team_components(p, image), png)
+        if p["seq"] != seq or p["phase"] != "busy":
+            return
+        if res == "gone" or (res == "failed" and live["fails"] >= 3):
+            if p["rounds"]:
+                _tm_bank_field(p)
+            _tm_over(p)
+            break
+        _tm_open_round(p)
+        if p["joining"] and len(_tm_active(p)) <= 1:                 # nobody to wait for: they walk in at once
+            _tm_walk_in(p)
+        elif _tm_ready(p):
+            _tm_step(p)
+    if p["phase"] == "pay":
+        await _tm_finish(p)
+
+
+def _tm_deadline(p: dict) -> None:
+    slow = any(p["hunters"][u]["miss"] for u in _tm_active(p))
+    first = p["field"] == 0 and p["rounds"] == 0
+    p["deadline"] = time.time() + 1 + (TEAM_FIRST_S if first else TEAM_SLOW_S if slow else TEAM_ROUND_S)
+
+
+def _tm_open_round(p: dict) -> None:
+    """The picture is out: arrows pressed meanwhile count now, and the clock starts (never while somebody hunts alone)."""
+    p["phase"] = "plan"
+    if p["rounds"] == 0 and p["round"] == 1:
+        p["field_t0"] = time.time()
+    crew = _tm_active(p)
+    for u in crew:
+        h = p["hunters"][u]
+        early = h.pop("early", None)
+        if early and not h["act"] and not h["down"] and _tm_walkable(p, h, early):
+            h["act"] = ["move", early]
+    _tm_cancel(p["id"], "timer")
+    if len(crew) >= 2:
+        _tm_l(p["id"])["timer"] = asyncio.get_running_loop().call_later(
+            max(.1, p["deadline"] - time.time()), lambda seq=p["seq"]: _tm_spawn(_tm_clock(p["id"], seq)))
+
+
+async def _tm_clock(pid: str, seq: int) -> None:
+    """The time is up. A clock of an old round does nothing."""
+    p = _teams.get(pid)
+    if p and p["seq"] == seq and p["phase"] == "plan":
+        _tm_step(p)
+        await _tm_push(p)
+
+
+def _tm_walk_in(p: dict) -> None:
+    """Somebody joined a hunter who is alone: no need to wait for a round. Nothing played yet? Then lay the field out for two."""
+    _tm_busy(p)
+    _tm_let_in(p)
+    if p["rounds"] == 0:
+        _tm_new_field(p, seed=p["st"]["seed"])
+
+
+def _tm_plan_soon(p: dict) -> None:
+    """Show the new plans in a moment, together with whatever else is pressed until then."""
+    live = _tm_l(p["id"])
+    if not live["plan"]:
+        live["plan"] = asyncio.get_running_loop().call_later(TEAM_PLAN_DELAY, lambda seq=p["seq"]: _tm_spawn(_tm_plan_edit(p["id"], seq)))
+
+
+async def _tm_plan_edit(pid: str, seq: int) -> None:
+    p, live = _teams.get(pid), _tm_l(pid)
+    if p and p["seq"] == seq:
+        live["plan"] = None
+    if not p or p["seq"] != seq or p["phase"] != "plan" or live["send"].locked() or _tm_used(p["chan"]) >= TEAM_EDITS - 2:
+        return                                                          # the next picture shows it anyway
+    async with live["send"]:
+        if p["seq"] == seq and p["phase"] == "plan":
+            await _tm_budget(p["chan"])
+            await _tm_edit(p, lambda image: build_team_components(p, image), live["png"])
+
+
+async def _tm_finish(p: dict) -> None:
+    """Pay the trip and show the end card. Safe to call again: the payout happens once."""
+    pid = p["id"]
+    async with _tm_lock(pid):
+        if p["phase"] != "pay":
+            return
+        if not await _tm_settle(p):
+            p["retry"] = time.time() + 15
+            return
+        p["phase"], p["over_ts"] = "over", time.time()
+        for u in [u for u, q in _team_of.items() if q == pid]:
+            _team_of.pop(u, None)
+    seq = p["seq"]
+    _tm_save_soon()
+    png = await _tm_draw_end(p)
+    live = _tm_l(pid)
+    async with live["send"]:
+        if p["seq"] == seq:                                             # nobody pressed Again meanwhile
+            live["png"] = png
+            await _tm_budget(p["chan"])
+            await _tm_edit(p, lambda image: build_team_end_components(p, image), png)
+    await _tm_activity(p)
+
+
+async def _tm_draw_end(p: dict) -> bytes | None:
+    """The picture on the end card: for now the last field as it was left."""
+    return _tm_l(p["id"])["png"]
+
+
+def _tm_save_soon() -> None:
+    """Write the running hunts to disk without making anybody wait."""
+    _tm_spawn(_save_runtime_now())
+
+
+# ── coming and going ──
+
+def _tm_places(p: dict, uid: str) -> int:
+    """Free places for this player: seats of the last trip stay reserved during the first field."""
+    here = set(_tm_active(p)) | {u for u, _n in p["joining"]}
+    kept = {u for u in p.get("seats", {}) if u not in here and u != uid} if p["field"] == 0 else set()
+    return TEAM_MAX - len(here - {uid}) - len(kept)
+
+
+def _tm_joinable(p: dict, uid: str) -> bool:
+    return (p["phase"] in ("plan", "busy") and _tm_places(p, uid) > 0
+            and (uid in p["hunters"] or len(p["hunters"]) + len(p["joining"]) < TEAM_MAX_PEOPLE))
+
+
+def _tm_last_rounds(p: dict) -> bool:
+    return p["field"] == 2 and TEAM_ROUNDS[2] - p["round"] + 1 <= 3
+
+
+def _tm_link(p: dict) -> str:
+    return f"https://discord.com/channels/{p['guild'] or '@me'}/{p['chan']}/{p['msg']}" if p["msg"] else ""
+
+
+def _tm_leave_old(uid: str, stay: str = "") -> tuple:
+    """One hunt per person. Returns (why not, hunt to pay out): an old hunt that waits for nobody else ends now."""
+    q = _teams.get(_team_of.get(uid, ""))
+    if not q or q["id"] == stay or q["phase"] not in TEAM_RUNNING:
+        if q and q["id"] != stay:
+            _team_of.pop(uid, None)
+        return "", None
+    others = [u for u in _tm_active(q) if u != uid] + [u for u, _n in q["joining"] if u != uid]
+    here = uid in _tm_active(q) or any(u == uid for u, _n in q["joining"])
+    if q["phase"] != "plan" and here:
+        return f"You are in another team hunt. {_tm_link(q)}", None
+    if others and here:
+        return f"Your team is waiting for you. {_tm_link(q)}", None
+    _team_of.pop(uid, None)
+    if others:
+        return "", None                                                  # they sat down there: that trip pays them when it ends
+    if q["rounds"]:
+        _tm_bank_field(q)
+    _tm_over(q, "The hunter went to another hunt.")
+    return "", q
+
+
+def _tm_join(p: dict, uid: str, name: str) -> tuple:
+    """Someone wants in. Returns (what to tell them, "push" when the picture changes now, else "")."""
+    if uid in _tm_active(p):
+        return "You are in this hunt already. Look at the picture for your number.", ""
+    if any(u == uid for u, _n in p["joining"]):
+        return "You walk in next round.", ""
+    if not _tm_joinable(p, uid):
+        return "This hunt is full. Press **Hunt together** in `/menu` to start your own.", ""
+    if uid not in p["hunters"] and _tm_last_rounds(p):
+        if any(u == uid for u, _n in p["next"]):
+            return "You are in the next hunt.", ""
+        if len(p["next"]) >= TEAM_MAX - 1:
+            return "This hunt is almost over. Try again in a minute.", ""
+        p["next"].append([uid, name])
+        return "This hunt is almost over. You are in the next one: it starts when somebody presses **Again**.", "plan"
+    _team_of[uid] = p["id"]
+    p["touched"] = time.time()
+    p["joining"].append([uid, name])
+    if p["phase"] == "plan" and len(_tm_active(p)) <= 1:
+        _tm_walk_in(p)
+        return f"You are in! {_tm_role_text(uid)}", "push"
+    return f"You walk in next round. {_tm_role_text(uid)}", "plan"
+
+
+def _tm_running(chan=None) -> list:
+    return [p for p in _teams.values() if p["phase"] in TEAM_RUNNING and (chan is None or p["chan"] == chan)]
+
+
+def _tm_no_room(chan) -> str:
+    if len(_tm_running(chan)) >= TEAM_CHANNEL_MAX:
+        return "Two team hunts are running here and both are full. Try again in a minute, or use another channel."
+    if len(_tm_running()) >= TEAM_BOT_MAX:
+        return "Too many team hunts are running right now. Try again in a minute."
+    return ""
+
+
+def _tm_start_trip(p: dict, uid: str, name: str) -> None:
+    """Lay out the first field for one hunter and the dog."""
+    p.update(field=0, fields=[], pay={}, news=[], note="", won=False, title="", hunters={}, dog=None, joining=[], unpaid=[], st=None,
+             phase="busy", busy_ts=time.time(), touched=time.time(), bigs=[])
+    p["seq"] += 1
+    _team_of[uid] = p["id"]
+    _tm_enter_new(p, uid, name)
+    _tm_new_field(p)
+    p["field_t0"] = time.time()
+
+
+async def team_go(interaction, uid: str) -> None:
+    """The Hunt together button and /team: join the hunt of this channel, or start one. A button is acknowledged already."""
+    name, chan = interaction.user.display_name, int(interaction.channel_id or 0)
+
+    async def say(text: str, ok: bool = False):
+        await send_ephemeral_v2(interaction, text, 0x2ECC71 if ok else 0xE67E22)
+
+    why = _ex_blocked(uid)
+    if why:
+        await say(why)
+        return
+    mine = _teams.get(_team_of.get(uid, ""))
+    if mine and mine["phase"] in TEAM_RUNNING and time.time() - mine.get("t0", 0) < TEAM_START_GAP_S and mine["chan"] == chan:
+        await say(f"Your hunt is already here. {_tm_link(mine)}", True)     # a double click
+        return
+    # From here to the first await nothing else can run, so two people who press together end up in one hunt.
+    here = [p for p in _tm_running(chan) if _tm_joinable(p, uid) and uid not in _tm_active(p)]
+    target = max(here, key=lambda p: (not _tm_last_rounds(p), len(_tm_active(p))), default=None)
+    if not target:
+        last = data[uid].get("_tm_start", 0)
+        if 0 <= time.time() - last < TEAM_START_GAP_S:
+            await say(f"You just started a hunt. Wait {int(TEAM_START_GAP_S - (time.time() - last)) + 1} seconds.")
+            return
+        why = _tm_no_room(chan) if not (mine and mine["chan"] == chan and len(_tm_active(mine)) <= 1) else ""
+        if why:
+            await say(why)
+            return
+    why, old = _tm_leave_old(uid, target["id"] if target else "")
+    if why:
+        await say(why)
+        return
+    if target:
+        text, effect = _tm_join(target, uid, name)
+        await say(f"{text} {_tm_link(target)}".rstrip(), True)
+        await _tm_effect(target, effect)
+        if old:
+            await _tm_finish(old)
+        return
+    p = _tm_new(data[uid].get("biome", "village"), chan, int(getattr(interaction, "guild_id", 0) or 0))
+    p["t0"] = data[uid]["_tm_start"] = time.time()
+    _teams[p["id"]] = p
+    _tm_start_trip(p, uid, name)
+    if old:
+        await _tm_finish(old)
+    if not interaction.response.is_done():
+        await interaction.response.defer()
+    if not await _tm_first_send(interaction, p):
+        await say("I could not post the hunt here. Try another channel.")
+        return
+    analytics(uid, "team_start")
+
+
+async def _tm_first_send(interaction, p: dict) -> bool:
+    """Post the hunt as a new message. If Discord refuses, the hunt never happened."""
+    seq, live = p["seq"], _tm_l(p["id"])
+    png = await _tm_draw(_tm_snapshot(p))
+    async with live["send"]:
+        live["png"], live["press"] = png, None
+        live["post"] = (interaction.application_id, interaction.token, time.time())
+        await _tm_budget(p["chan"])
+        _tm_deadline(p)
+        for pic in ([png, None] if png else [None]):
+            try:
+                p["msg"] = await _tm_post(interaction, build_team_components(p, pic is not None), pic)
+                break
+            except (discord.HTTPException, *_TRANSIENT_NET_ERRORS) as e:
+                logger.info("team hunt could not be posted: %s", e)
+        else:
+            for u in [u for u, q in _team_of.items() if q == p["id"]]:
+                _team_of.pop(u, None)
+            _tm_drop(p["id"])
+            return False
+    if p["seq"] != seq:
+        return True
+    _tm_open_round(p)
+    if p["joining"] and len(_tm_active(p)) <= 1:
+        _tm_walk_in(p)
+    elif _tm_ready(p):
+        _tm_step(p)
+    _tm_save_soon()
+    await _tm_push(p)
+    return True
+
+
+def _tm_drop(pid: str) -> None:
+    _tm_cancel(pid, "timer", "plan")
+    for store in (_teams, _tm_live, _tm_locks):
+        store.pop(pid, None)
+
+
+async def _tm_effect(p: dict, effect: str) -> None:
+    if effect == "push":
+        await _tm_push(p)
+    elif effect == "plan" and p["phase"] == "plan":
+        _tm_plan_soon(p)
+
+
+async def _tm_again(interaction, p: dict, uid: str) -> None:
+    """Another trip for the same people: their places stay free for one field, and any button brings them in."""
+    name, team = interaction.user.display_name, len(p["pay"]) > 1 or bool(p["next"])
+    why = _ex_blocked(uid) or _tm_no_room(p["chan"])
+    old = None
+    if not why:
+        why, old = _tm_leave_old(uid, p["id"])
+    if why:
+        await send_ephemeral_v2(interaction, why, 0xE67E22)
+        return
+    end = json.loads(json.dumps(p))                                       # the card of the finished trip stays in the channel
+    seats = {u: h["name"] for u, h in p["hunters"].items() if u != uid and u in p["pay"]}
+    seats.update({u: n for u, n in p["next"] if u != uid})
+    p["trip"] += 1
+    p["next"], p["seats"], p["t0"] = [], dict(list(seats.items())[:TEAM_MAX - 1]), time.time()
+    _tm_start_trip(p, uid, name)
+    if old:
+        await _tm_finish(old)
+    if not team:                                                         # alone: the same message goes on
+        await _tm_push(p)
+        _tm_save_soon()
+        return
+    old_msg, old_png, live = p["msg"], _tm_l(p["id"])["png"], _tm_l(p["id"])
+    p["news"] = [f"👋 {_clip(_tm_names_plain(p['seats'].values()), 90)}: your place is free. Press any button."] if p["seats"] else []
+    press = (interaction.application_id, interaction.token, time.time())
+    if not await _tm_first_send(interaction, p):
+        await send_ephemeral_v2(interaction, "I could not post the hunt here. Try another channel.", 0xE67E22)
+        return
+    # the old card without its button, through this press (it belongs to that message)
+    end.update(msg=old_msg, id=end["id"] + "x")
+    _tm_live[end["id"]] = {**live, "press": press, "post": None, "timer": None, "plan": None, "send": asyncio.Lock(), "fails": 0}
+    try:
+        await _tm_budget(p["chan"])
+        await _tm_edit(end, lambda image: build_team_end_components(end, image, again=False), old_png)
+    finally:
+        _tm_live.pop(end["id"], None)
+
+
+def _tm_names_plain(names) -> str:
+    names = [_tm_name(n) for n in names]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _tm_walkable(p: dict, h: dict, way: str) -> bool:
+    """Can this hunter step there? Other hunters may move away in the same round, so they do not count."""
+    n = (h["x"] + _EX_DIRS[way][0], h["y"] + _EX_DIRS[way][1])
+    return n in _tm_free(p["st"]["seed"], p["st"]["biome"]) and n not in {(a["x"], a["y"]) for a in p["st"]["animals"]}
+
+
+def _tm_press(p: dict, uid: str, name: str, sub: str) -> tuple:
+    """An arrow, Fire or Stay. Returns (private answer, effect: "push", "plan" or "")."""
+    if uid not in _tm_active(p):
+        if any(u == uid for u, _n in p["joining"]):
+            return "You walk in next round.", ""
+        if uid in p["hunters"] or uid in p.get("seats", {}):
+            return _tm_join(p, uid, name)
+        return "Press **Join** to hunt with them.", ""
+    h = p["hunters"][uid]
+    p["touched"] = time.time()
+    h["name"] = name
+    if p["phase"] == "busy":                                             # the next picture is on its way
+        if sub in _EX_DIRS:
+            h["early"] = sub
+        return "", ""
+    if h["down"]:
+        h["act"] = ["stay"]
+    elif sub == "fire":
+        a = _tm_aim(p, uid)
+        if not a:
+            return "You can not hit an animal from here. Go to 3 steps away from one, with no tree or rock between you.", ""
+        h["act"] = ["fire", a["id"]]
+    elif sub == "stay":
+        h["act"] = ["stay"]
+    else:
+        if not _tm_walkable(p, h, sub):
+            return "You can not walk there. Try another arrow.", ""
+        h["act"] = ["move", sub]
+    if _tm_ready(p):
+        _tm_step(p)
+        return "", "push"
+    return "", "plan"
+
+
+async def _team_component(interaction, parts: list) -> None:
+    """Every team:... button. Nobody owns them: the one who pressed is meant."""
+    uid, sub, pid = str(interaction.user.id), parts[1] if len(parts) > 1 else "", parts[2] if len(parts) > 2 else ""
+    init_user(uid)
+    if not FEATURE_TEAM_HUNT:
+        await send_ephemeral_v2(interaction, "Team Hunt is closed right now.", 0xE67E22)
+        return
+    if sub == "help":
+        await send_ephemeral_v2(interaction, _tm_help_text(uid), 0x3498DB)
+        return
+    if sub == "menu":
+        await send_v2_followup(interaction, build_menu_components(uid, interaction.user.display_name), ephemeral=True)
+        return
+    p = _teams.get(pid)
+    if sub == "go" or (not p and sub in ("again", "join")):
+        await team_go(interaction, uid)
+        return
+    if not p:
+        await send_ephemeral_v2(interaction, "This hunt is over. Type `/team` for a new one.", 0xE67E22)
+        return
+    msg = getattr(getattr(interaction, "message", None), "id", 0)
+    if not msg or not p["msg"] or int(msg) == p["msg"]:
+        p["msg"] = p["msg"] or int(msg or 0)
+        _tm_l(pid)["press"] = (interaction.application_id, interaction.token, time.time())
+    if p["phase"] == "over":
+        if sub in ("again", "join"):
+            await _tm_again(interaction, p, uid)
+        else:
+            await send_ephemeral_v2(interaction, "This hunt is over. Press **Again** for a new one.", 0xE67E22)
+        return
+    if p["phase"] == "pay":
+        await send_ephemeral_v2(interaction, "This hunt just ended. The pay comes in a moment.", 0xE67E22)
+        return
+    why = _ex_blocked(uid)
+    if why:
+        await send_ephemeral_v2(interaction, why, 0xE67E22)
+        return
+    old = None
+    if uid not in _tm_active(p) and (sub in ("join", "again") or uid in p["hunters"] or uid in p.get("seats", {})):
+        why, old = _tm_leave_old(uid, pid)
+        if why:
+            await send_ephemeral_v2(interaction, why, 0xE67E22)
+            return
+    text, effect = (_tm_join if sub in ("join", "again") else lambda q, u, n: _tm_press(q, u, n, sub))(p, uid, interaction.user.display_name)
+    if text:
+        await send_ephemeral_v2(interaction, text, 0x2ECC71 if effect else 0xE67E22)
+    await _tm_effect(p, effect)
+    if old:
+        await _tm_finish(old)
+
+
+# ── housekeeping, restart ──
+
+@tasks.loop(seconds=5)
+async def team_task():
+    """Ends hunts nobody plays any more, pays what could not be saved, and frees hunts that got stuck."""
+    now = time.time()
+    for pid, p in list(_teams.items()):
+        try:
+            if p["phase"] == "over":
+                if now - p.get("over_ts", 0) > 1800:
+                    _tm_drop(pid)
+            elif p["phase"] == "pay":
+                if now >= p.get("retry", 0):
+                    await _tm_finish(p)
+            elif now - p["touched"] > TEAM_IDLE_END_S:
+                if p["rounds"]:
+                    _tm_bank_field(p)
+                _tm_over(p, "Nobody pressed a button for 5 minutes.")
+                await _tm_finish(p)
+            elif p["phase"] == "busy" and now - p.get("busy_ts", 0) > 40:
+                _tm_busy(p)
+                await _tm_push(p)
+            elif p["phase"] == "plan" and len(_tm_active(p)) >= 2 and now > p["deadline"] + 8:      # its clock got lost
+                _tm_step(p)
+                await _tm_push(p)
+        except Exception:
+            logger.exception("team hunt tick failed for %s", pid)
+
+
+@team_task.error
+async def _tmte(error): print("Team hunt task error:", error)
+
+
+def _tm_saved() -> dict:
+    """What a restart needs: hunts with something to pay or to show. Tokens and pictures are never written down."""
+    return {k: p for k, p in _teams.items() if p["phase"] in TEAM_RUNNING}
+
+
+def _tm_load(raw) -> None:
+    for k, p in (raw.items() if isinstance(raw, dict) else ()):
+        if isinstance(p, dict) and p.get("phase") in TEAM_RUNNING and p.get("id") == k and isinstance(p.get("hunters"), dict):
+            _teams[k] = p
+
+
+async def teams_recover() -> None:
+    """After a restart: every hunt that was running is paid for its finished fields, once, and its card says so."""
+    for pid, p in list(_teams.items()):
+        try:
+            if p["phase"] in TEAM_RUNNING:
+                if p["phase"] != "pay":
+                    p["field"] = -1                                       # the field that was running is lost
+                    _tm_over(p)
+                p["note"] = "The bot restarted. You keep what you caught."
+                await _tm_finish(p)
+        except Exception:
+            logger.exception("team hunt recovery failed for %s", pid)
 
 
 if FEATURE_WORLD_SIGHTINGS:
