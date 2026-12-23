@@ -137,6 +137,55 @@ def test_a_won_explore_fight_pays_at_least_a_normal_explore_catch():
         app.rare_catch_chance = real
 
 
+# ── Fresh Tracks ─────────────────────────────────────────────
+def _use(name):
+    it = tr.FakeInteraction(U, "x")
+    with tr.Harness() as h:
+        run(app._use_generic_item_and_show(it, U, name))
+    return " ".join(h.ephemerals)
+
+
+def test_fresh_tracks_lead_a_quick_hunt_to_a_missing_species_as_a_perfect_catch():
+    roster = gd.BIOME_ANIMALS["village"]
+    real = app.animal_encounter_chance
+    app.animal_encounter_chance = lambda a: 1.0                     # every animal would start a fight, but not this one
+    try:
+        for missing in (roster[-1], ""):
+            d = _user(1, items={"Fresh Tracks": 2})
+            d["explore_mode"] = False
+            d["record"] = {a: {"count": 1, "total_earned": 1, "tools": {}, "best": 1} for a in roster if a != missing}
+            assert "Perfect Catch" in _use("Fresh Tracks")
+            _use("Fresh Tracks")                                        # a second one is not wasted
+            assert d["items"]["Fresh Tracks"] == 1
+            d["hunt_cd"] = 0
+            c = app.run_hunt(U)["catches"][0]
+            assert c["is_rare"] and not d.get("_fresh_tracks")
+            assert c["animal"] == (missing or max(roster, key=lambda a: gd.ANIMAL_DATA[a]["value"]))
+    finally:
+        app.animal_encounter_chance = real
+
+
+def test_fresh_tracks_put_the_animal_on_the_explore_map_until_you_catch_it():
+    d = _user(1, items={"Fresh Tracks": 1})
+    d["explore_mode"] = True
+    app._ex_state(U)
+    _use("Fresh Tracks")
+    st = app._ex_state(U)
+    assert [a for a in st["animals"] if a.get("fresh") and a.get("gold")]
+    app._ex_state(U)
+    assert sum(bool(a.get("fresh")) for a in st["animals"]) == 1
+    st["animals"].clear()                                           # it ran away: its tracks turn up again
+    a = next(a for a in app._ex_state(U)["animals"] if a.get("fresh"))
+    c = app.run_hunt(U, forced_animal=[a["name"]], fresh=a["name"])["catches"][0]
+    assert c["is_rare"] and not d.get("_fresh_tracks")
+
+
+def test_fresh_tracks_are_never_sold():
+    assert not gd.ITEMS["Fresh Tracks"]["tradable"]
+    for shop in (gd.ITEM_GOLD_SHOP, gd.ITEM_GEM_SHOP, gd.ITEM_TRIBE_SHOP, gd.CRAFT_ITEM_RECIPES):
+        assert "Fresh Tracks" not in json.dumps(shop)
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())

@@ -609,6 +609,7 @@ EMOJI = {
     "signal_flare":     "🔦",
     "bloodhound_scent": "🐾",
     "scent_lure":       "🧉",
+    "fresh_tracks":     "👣",
     "danger_whistle":   "📯",
     "rare_bait":        "🪱",
     "trail_map":        "🗺️",
@@ -5867,6 +5868,10 @@ ITEMS = {
         "emoji": "🐾", "tradable": True,
         "description": "A potent trail scent — a bigger, longer Luck boost than a Signal Flare.",
     },
+    "Fresh Tracks": {
+        "emoji": "👣", "tradable": False,
+        "description": "Your next hunt finds an animal you do not have yet in this region, as a Perfect Catch.",
+    },
     "Scent Lure": {
         "emoji": "🧉", "tradable": True,
         "description": "Draws animals in — a small temporary Luck boost.",
@@ -6026,7 +6031,7 @@ ITEM_EMOJI_KEYS = {
     "Smoke Bomb": "smoke_bomb", "Ammo Pouch": "ammo_pouch", "Camp Rations": "camp_rations",
     "Gift Box": "gift_box", "Iron Plating": "iron_plating", "Hunter's Stim": "hunters_stim",
     "Signal Flare": "signal_flare", "Bloodhound Scent": "bloodhound_scent",
-    "Scent Lure": "scent_lure", "Danger Whistle": "danger_whistle", "Rare Bait": "rare_bait",
+    "Scent Lure": "scent_lure", "Fresh Tracks": "fresh_tracks", "Danger Whistle": "danger_whistle", "Rare Bait": "rare_bait",
     "Trail Map": "trail_map", "Weather Vane": "weather_vane", "Forge Coal": "forge_coal",
     "Lucky Hammer": "lucky_hammer", "War Horn": "war_horn", "Haul Wagon": "haul_wagon",
     "Scratch Pad": "scratch_pad",

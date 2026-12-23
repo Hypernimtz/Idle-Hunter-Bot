@@ -8213,12 +8213,13 @@ def roll_hunt_materials(user_id: str, catches: list, tool_name: str, biome: str,
 
 
 def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | None" = None,
-             perfect_bonus: float = 0.0) -> dict:
+             perfect_bonus: float = 0.0, fresh: str = "") -> dict:
     """One hunt. ``guided=True`` is the onboarding's first hunt: the SAME code
     path as every other hunt (cooldown, verify, travel, XP, level-ups, records,
     quests, the Beginner Track checkpoint), only made beginner-safe and
     predictable — a fixed, safe village animal caught as a Perfect Catch, and no
-    tip, mythic, dangerous-animal encounter or shard/crate roll to upstage it."""
+    tip, mythic, dangerous-animal encounter or shard/crate roll to upstage it.
+    ``fresh``: the animal in ``forced_animal`` that Fresh Tracks led to (a sure Perfect Catch, never a fight)."""
     player_in_combat(user_id)          # expires a fight left hanging past the idle timeout
     init_user(user_id)
     # Explore: the animals a shot covers (one name, or a list when a shape hits several)
@@ -8328,6 +8329,11 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
         tip = random.choice(tips_for(user_id))
         data[user_id]["_last_tip_ts"] = now
 
+    # Fresh Tracks (item): this hunt finds one sure animal, so nothing else may take its place. In Explore the animal
+    # stands on the map instead, and the shot that hits it passes its name in.
+    if not guided and not _forced and data[user_id].get("_fresh_tracks"):
+        fresh = fresh_tracks_target(user_id, biome)[0]
+
     # ── Mythical-creature encounter — rolled FIRST. When a cryptid turns up, the
     #    hunt is nothing but the encounter: no ordinary catches, no ammo spent,
     #    no shard/crate drops. Only ever one at a time (the _boss guard above).
@@ -8340,7 +8346,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
     # (once "travel" is done) since the Path's own final step needs one to
     # actually fire, and rolls exactly as before once the Path is done, was
     # never active, or the feature is disabled.
-    if not guided and not forced_animal and not data[user_id].get("_boss") and hunters_path_myths_allowed(user_id):
+    if not guided and not forced_animal and not fresh and not data[user_id].get("_boss") and hunters_path_myths_allowed(user_id):
         myth_pool = BIOME_MYTHS.get(biome, [])
         _sight_roll = _sighting_encounter_roll(user_id, biome)
         _sg_here = get_active_sighting()
@@ -8428,6 +8434,11 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
               else list(_forced) if _forced
               else _capture_lure(user_id, biome, [pick_biome_animal(biome) for _ in range(multi)]))
 
+    if fresh:
+        if not _forced:
+            rolled[0] = fresh
+        data[user_id].pop("_fresh_tracks", None)
+
     # ── One dangerous animal, at most, becomes an interactive encounter ──
     # Every OTHER rolled animal (including any not selected) resolves as an
     # instant catch as always. Never fires on top of an existing fight/tracking,
@@ -8438,7 +8449,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
     if (FEATURE_ANIMAL_COMBAT and not guided and gap_ok and not data[user_id].get("fight")
             and not data[user_id].get("_boss") and not tracking_active(user_id)
             and not ko_cooldown_left(user_id)):
-        candidates = [a for a in rolled if random.random() < animal_encounter_chance(a)]
+        candidates = [a for a in rolled if a != fresh and random.random() < animal_encounter_chance(a)]
         if candidates:
             danger_pick = max(candidates, key=encounter_priority)
             rolled.remove(danger_pick)   # only that one occurrence
@@ -8456,6 +8467,8 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
         animal_xp    = ANIMAL_DATA.get(animal, {}).get("xp", 0)
         xp_earned    = int(animal_xp * (1 + xp_boost / 100))
         is_rare      = True if guided else random.random() < _rare_p   # "beginner's luck": the first catch is a Perfect Catch
+        if fresh and animal == fresh:
+            is_rare, fresh = True, ""                          # one sure Perfect Catch, not one for every animal of its kind
         if is_rare:
             sell_value *= 3; xp_earned *= 2
             trophy_heal(user_id, "perfect_catch_hp_restore")   # Chupacabra: Hollow Fang (rate-limited)
@@ -8719,6 +8732,16 @@ def _track_rule(biome: str) -> dict:
 
 def _fight_rule(biome: str | None) -> dict:
     return biome_rule(biome or "").get("fight", {}) if FEATURE_BIOME_RULES else {}
+
+
+def fresh_tracks_target(user_id: str, biome: str) -> tuple[str, bool]:
+    """(animal, is it new) that Fresh Tracks lead to: one of this region's species you don't have yet, else its rarest."""
+    roster  = BIOME_ANIMALS.get(biome, [])
+    seen    = data[user_id].get("record", {})
+    missing = [a for a in roster if seen.get(a, {}).get("count", 0) <= 0]
+    if missing:
+        return random.choice(missing), True
+    return max(roster, key=lambda a: (RARITY_KEYS.index(ANIMAL_DATA[a]["rarity"]), ANIMAL_DATA[a]["value"])), False
 
 
 def tracking_active(user_id: str) -> bool:
@@ -9677,10 +9700,10 @@ def _ex_make(st: dict, name: str, x: int, y: int) -> dict:
     return a
 
 
-def _ex_spawn(st: dict, easy: bool = False, group: bool = True, first: bool = False) -> bool:
+def _ex_spawn(st: dict, easy: bool = False, group: bool = True, first: bool = False, fresh: str = "") -> bool:
     """Put an animal on a tile the player can WALK to (never behind a wall of trees), out of view. `easy` places a
     gentle (passive) one a short walk away — the first animal of every expedition. Now and then a second animal
-    arrives right beside it (a gathering), or one leaves golden footprints."""
+    arrives right beside it (a gathering), or one leaves golden footprints. `fresh` names the animal of a Fresh Tracks item."""
     reach = _ex_reach(st)
     lo, hi = EXPLORE_FIRST_DIST if first else EXPLORE_EASY_DIST if easy else (EXPLORE_VIEW + 1, 10 ** 6)
     cands = [p for p in reach if lo <= _ex_dist(p[0], p[1], st["x"], st["y"]) <= hi and not _ex_animal_at(st, *p)
@@ -9697,7 +9720,9 @@ def _ex_spawn(st: dict, easy: bool = False, group: bool = True, first: bool = Fa
             if animal_combat_stats(name, _ex_home(st))["behavior"] == "passive":
                 break
             name = pick_biome_animal(_ex_home(st))
-    a = _ex_make(st, name, x, y)
+    a = _ex_make(st, fresh or name, x, y)
+    if fresh:
+        a["fresh"] = a["gold"] = True
     if not easy and random.random() < EXPLORE_GOLD_CHANCE:
         a["gold"] = True
     st["animals"].append(a)
@@ -9740,6 +9765,8 @@ def _ex_state(user_id: str) -> dict:
     st = d.get("explore")
     if not st or st.get("biome") != biome or "opened" not in st:
         st = _ex_new(user_id, biome, first=not st and not d.get("explore_record"))
+    if d.get("_fresh_tracks") and st.get("home") in BIOME_ANIMALS and not _ex_over(st) and not any(a.get("fresh") for a in st["animals"]):
+        _ex_spawn(st, group=False, fresh=fresh_tracks_target(user_id, st["home"])[0])
     return st
 
 
@@ -10451,7 +10478,8 @@ def explore_fire(user_id: str) -> dict:
         bonus = EXPLORE_GOLD_PERFECT if any(h.get("gold") for h in hits) else 0.0
         _mtok = _hunt_mode.set("explore")                 # this hunt counts for Explore quests
         try:
-            res = run_hunt(user_id, forced_animal=[h["name"] for h in hits], perfect_bonus=bonus)
+            res = run_hunt(user_id, forced_animal=[h["name"] for h in hits], perfect_bonus=bonus,
+                           fresh=next((h["name"] for h in hits if h.get("fresh") and d.get("_fresh_tracks")), ""))
         finally:
             _hunt_mode.reset(_mtok)
         if not res.get("ok"):
@@ -28372,6 +28400,7 @@ _ITEM_SOURCE_LINES = {
     "Hunter's Stim":    "Epic+ Crates · winning a danger encounter (~10%)",
     "Signal Flare":     "Locating a mythic while tracking (~15%) · Rare Crates",
     "Bloodhound Scent": "Craft 5 Epic Shards in `/craft` · Legendary Crates",
+    "Fresh Tracks":     "Your first crate · the /daily gift · some crates",
     "Scent Lure":       "Uncommon+ Crates · a daily quest reward",
     "Danger Whistle":   "Winning a danger encounter (~20%) · Rare Crates",
     "Rare Bait":        "Craft 3 Uncommon Crystals in `/craft` · Rare Crates",
@@ -28849,6 +28878,18 @@ async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: 
         elif item_name == "Hunter's Stim":
             set_item_buff(user_id, "hunters_stim", HUNTERS_STIM_MINUTES)
             msg = f"{it['emoji']} Jolted up — **+{HUNTERS_STIM_PCT}% damage dealt** for {HUNTERS_STIM_MINUTES} min, in any danger encounter."
+
+        elif item_name == "Fresh Tracks":
+            biome = data[user_id].get("biome", "village")
+            if data[user_id].get("_fresh_tracks"):
+                msg, color, consume = f"{emoji('cross_mark')} You already follow fresh tracks. Go hunting first.", 0xE74C3C, False
+            else:
+                data[user_id]["_fresh_tracks"] = True
+                _, is_new = fresh_tracks_target(user_id, biome)
+                where = "On the Explore map, follow the golden footprints to it." if explore_enabled(user_id) else "Go hunting now."
+                msg = (f"{it['emoji']} You found fresh tracks! Your next hunt in **{BIOME_NAMES[biome]}** finds "
+                       + ("an animal **you do not have yet**" if is_new else "the **rarest animal** there")
+                       + f", as a Perfect Catch. {where}")
 
         elif item_name in _TEMP_BOOST_ITEMS:
             stat, amount, minutes, verb = _TEMP_BOOST_ITEMS[item_name]
