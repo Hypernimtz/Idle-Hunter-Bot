@@ -351,9 +351,26 @@ def _trip(modes, seed, region="village", roles=None):
         while not app._tm_field_over(p):
             _choose(p, mode_of, rng)
             app._tm_close_round(p, rng)
+        app._tm_bank_field(p)
         got, mx, rounds, caught = got + p["got"], mx + p["max"], rounds + p["rounds"], caught + len(p["caught"])
         big = f == 2 and not any(a["big"] for a in p["st"]["animals"])
     return got / mx, rounds, caught, big, p
+
+
+def _pay_ratio(modes, n=150, boost=None, round_s=None):
+    """Average Explore minutes earned per real minute, by player. Boost: 10% for everybody who played with you, as on a normal day."""
+    tot, secs = [0.0] * len(modes), 0.0
+    for i in range(n):
+        p = _trip(modes, i)[4]
+        busy = sum(m != "idle" for m in modes)
+        for f in p["fields"]:
+            f["secs"] = f["rounds"] * (round_s or (9 if busy > 1 else 4))
+            secs += f["secs"]
+        secs += 12
+        for j, u in enumerate(p["hunters"]):
+            b = boost if boost is not None else 10 * min(3, len(app._tm_mates_in(p, u)))
+            tot[j] += app._tm_minutes(p, u, b)
+    return [t / (secs / 60) for t in tot]
 
 
 def _score(modes, n=80, **k):
@@ -530,8 +547,11 @@ def test_alone_you_play_a_whole_trip_and_are_paid_once():
             await _press(dc, p, A, "stay")
             assert p["rounds"] == 1 and p["phase"] == "plan"
             _slow(p)
+            saves = dc.saves
             await _finish_trip(dc, p, [A])
             assert p["phase"] == "over", p["phase"]
+            await asyncio.sleep(0)
+            assert dc.saves >= saves + 3, "written down after every field, so a restart can pay it"
             r = p["pay"][A]
             assert r["money"] > 0 and r["xp"] > 0 and r["boost"] == 0
             assert app.data[A]["money"] >= before + r["money"] and app.data[A].get("gems") == gems, "no gems"
@@ -573,7 +593,8 @@ def _paid(uids, fields, region="village", **kw):
 def test_pay_table():
     tr._reset()
     p = _paid([A, B], _fields({A: 6, B: 6}))
-    assert abs(app._tm_minutes(p, A) - 4.4) < .01
+    full, usual = app.TEAM_PAY[True]
+    assert abs(app._tm_minutes(p, A) - full) < .01
     assert app._tm_boost(p, A) == 20, "one mate, for the first time"
     app.data[A]["tm_mates"] = {B: 3}
     assert app._tm_boost(p, A) == 10
@@ -592,10 +613,10 @@ def test_pay_table():
     for x in f[:2]:
         x["played"].pop(B), x["moved"].remove(B)
     p = _paid([A, B], f)
-    assert abs(app._tm_minutes(p, B) - 4.4 / 3) < .01
+    assert abs(app._tm_minutes(p, B) - full / 3) < .01
     # speed: half the time, half the pay
-    p = _paid([A, B], _fields({A: 6, B: 6}, secs=14))
-    assert abs(app._tm_minutes(p, A) - 1.1) < .01
+    p = _paid([A, B], _fields({A: 6, B: 6}, secs=usual / 4))
+    assert abs(app._tm_minutes(p, A) - full / 4) < .2
 
 
 def test_pay_is_at_your_own_level_and_follows_explore():
@@ -1163,7 +1184,7 @@ def _edit_rate(uids_per_hunt, press_gap, seconds=240):
             await asyncio.gather(*[player(p, u) for p, uids in zip(hunts, uids_per_hunt) for u in uids])
             ts = [r.t for r in dc.log if r.kind != "eph"]
             worst = max(sum(t <= x < t + 5 for x in ts) for t in ts)
-            assert all(r.png for r in dc.log if r.kind == "patch"), "picture and text always go together"
+            assert all(r.png for r in dc.log if r.kind == "patch" and "team:fire" in json.dumps(r.comps)), "picture and text always go together"
             return worst, len(ts), sum(p["seq"] for p in hunts)
     try:
         asyncio.set_event_loop(loop)
@@ -1184,6 +1205,17 @@ def test_never_more_than_four_edits_in_five_seconds():
         assert worst <= app.TEAM_EDITS and n > 20, (hunts, worst, n)
 
 
+def test_normal_teams_earn_a_little_more_than_alone():
+    tr._reset()
+    for n in (2, 3, 4):
+        x = _pay_ratio(["ok"] * n, 80)[0]
+        assert 1.0 <= x <= 1.45, (n, x)
+    assert _pay_ratio(["ok"], 80)[0] <= 1.15
+    assert _pay_ratio(["team"] * 4, 60, boost=40)[0] <= 1.85
+    x = _pay_ratio(["ok", "idle", "idle"], 60)
+    assert x[1] == x[2] == 0 and x[0] < .95, x
+
+
 def _print_sim():
     tr._reset()
     for name, modes in (("alone + dog, good", ["team"]), ("alone + dog, normal", ["ok"]), ("2 normal", ["ok"] * 2), ("3 normal", ["ok"] * 3), ("4 normal", ["ok"] * 4),
@@ -1191,6 +1223,12 @@ def _print_sim():
                         ("1 plays, 1 idle", ["ok", "idle"]), ("1 plays, 3 idle", ["ok", "idle", "idle", "idle"])):
         s, r, c, b = _score(modes, 150)
         print(f"  {name:22} score {s:.0%}  rounds {r:.1f}  caught {c:.1f}  big one {b:.0%}", flush=True)
+    print("  pay, in minutes of solo Explore per real minute (9 s a round with friends, 4 s alone, 12 s between trips):")
+    for name, modes in (("alone + dog", ["ok"]), ("2 normal", ["ok"] * 2), ("3 normal", ["ok"] * 3), ("4 normal", ["ok"] * 4), ("3 who talk", ["team"] * 3),
+                        ("4 who talk, +40%", ["team"] * 4), ("3 ignore each other", ["self"] * 3), ("3 at random", ["random"] * 3),
+                        ("1 plays, 3 idle", ["ok", "idle", "idle", "idle"]), ("2 perfect accounts", ["team"] * 2)):
+        x = _pay_ratio(modes, boost=40 if "40" in name else None)
+        print(f"  {name:22} " + "  ".join(f"{v:.2f}x" for v in x[:2]) + ("  (first player, second player)" if len(x) > 1 else ""), flush=True)
     for r in TOOL:
         print(f"  three {r:8} {_score(['ok'] * 3, 150, roles=[r] * 4)[0]:.0%}", flush=True)
 

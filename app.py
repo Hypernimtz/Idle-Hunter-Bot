@@ -34361,7 +34361,7 @@ def _tm_text_field(p: dict) -> str:
 # Everybody earns minutes of their OWN Explore (M), so a level 5 and a level 900 can hunt together and nobody carries
 # anybody: money = Explore's money per minute x M. A field with two people is worth more minutes than one with the dog.
 
-TEAM_PAY = {True: (4.4, 56), False: (2.4, 28)}      # with friends / with the dog: (minutes for 3 full fields, seconds a field takes)
+TEAM_PAY = {True: (5.4, 60), False: (2.6, 28)}      # with friends / with the dog: (minutes for 3 full fields, seconds a field takes)
 TEAM_PAY_CEILING = 1.8                               # never more than this many Explore minutes per real minute
 TEAM_BOOST_MATE, TEAM_BOOST_TRIP, TEAM_BOOST_TRIP_MAX, TEAM_BOOST_NEW, TEAM_BOOST_MAX = 10, 2, 10, 10, 40
 TEAM_EXPLORE_X = 2.0                                 # Explore pays about this many times a Quick Hunt (tests/sim_explore_income.py) ...
@@ -34950,6 +34950,8 @@ async def _tm_push(p: dict) -> None:
             _tm_over(p)
             break
         _tm_open_round(p)
+        if p["field"] and p["rounds"] == 0:
+            _tm_save_soon()                                          # a field is done: a restart must still pay it
         if p["joining"] and len(_tm_active(p)) <= 1:                 # nobody to wait for: they walk in at once
             _tm_walk_in(p)
         elif _tm_ready(p):
