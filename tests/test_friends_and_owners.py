@@ -200,6 +200,25 @@ def test_vote_reminder_sends_one_dm_per_12_hours_for_both_sites_and_survives_a_r
         assert run(app.send_vote_reminders()) == 1 and len(v.dms) == 2
 
 
+# ── C2: the daily reminder ────────────────────────────────────
+def test_daily_reminder_button_switches_the_setting_and_the_dm_has_an_off_button():
+    d = _user(A, last_daily_date=app.today_utc(), daily_streak=3)
+    t = _blob(app.build_daily_components(A))
+    assert f"remind:on:daily:{A}" in t
+    assert f"remind:off:daily:{A}" in _click(A, f"remind:on:daily:{A}") and app.setting_on(A, "daily_dm")
+    with _Votes() as v:
+        run(app.daily_reminder_task.coro())
+        assert not v.dms                                            # claimed today
+        d["last_daily_date"] = "2020-01-01"
+        assert "remind:" not in _blob(app.build_daily_components(A))  # ready: claim it, nothing to remind
+        run(app.daily_reminder_task.coro())
+        _reload(A)                                                  # restart
+        run(app.daily_reminder_task.coro())
+        assert len(v.dms) == 1 and f"nav:daily:{A}" in v.dms[0][1] and f"remind:dm-off:daily:{A}" in v.dms[0][1]
+    assert "Daily reminder: off" in _click(A, f"remind:dm-off:daily:{A}") and not app.setting_on(A, "daily_dm")
+    assert app.setting_on(A, "daily_dm") is False
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 

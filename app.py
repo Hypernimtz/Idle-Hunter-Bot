@@ -16763,7 +16763,7 @@ async def _vote_claim(interaction, user_id: str, wanted: list) -> None:
 
 
 # "Remind me": what -> (setting, name on the button screens, how to open the panel it belongs to)
-_REMIND = {"vote": ("vote_dm", "Vote reminder", "nav:vote")}
+_REMIND = {"vote": ("vote_dm", "Vote reminder", "nav:vote"), "daily": ("daily_dm", "Daily reminder", "nav:daily")}
 
 
 def _remind_btn(user_id: str, what: str) -> dict:
@@ -16779,8 +16779,11 @@ def build_reminder_dm(user_id: str, what: str, off: bool = False) -> list:
         body = f"### {name}: off\nYou get no more of these messages."
         btns = [_mbtn("Turn it on again", f"remind:dm-on:{what}:{user_id}", "🔔")]
     else:
-        body = f"### {emoji('ballot_box')} You can vote again\nVote on the website, then claim your reward."
-        btns = [_mbtn("Vote", f"{panel}:{user_id}", "ballot_box", 3),
+        text, label, icon = {
+            "vote": ("You can vote again\nVote on the website, then claim your reward.", "Vote", "ballot_box"),
+            "daily": ("Your daily reward is ready\nClaim it today to keep your streak.", "Open Daily", "daily")}[what]
+        body = f"### {emoji(icon)} {text}"
+        btns = [_mbtn(label, f"{panel}:{user_id}", icon, 3),
                 _mbtn("Stop reminding me", f"remind:dm-off:{what}:{user_id}")]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body}, {"type": 1, "components": btns}]}]
@@ -16829,6 +16832,7 @@ def build_daily_components(user_id: str, claimed: bool = False,
     """/daily: what today's reward can be and a Claim button; once claimed, when the next one comes and what to do now."""
     d = data[user_id]
     last_date, cur_streak, pres = d.get("last_daily_date", ""), d.get("daily_streak", 0), d.get("prestige", 0)
+    remind: list = []
     if claimed or last_date == today_utc():
         streak = streak or cur_streak
         got = f"You got **{'◈' if reward_type == 'money' else emoji('gem')} {reward_amt:,}**.\n" if claimed else ""
@@ -16836,6 +16840,10 @@ def build_daily_components(user_id: str, claimed: bool = False,
                 f"{emoji('fire')} Streak: {_days(streak)} (**x{daily_multiplier(streak, pres):.2f}** reward)\n"
                 f"Next reward <t:{next_midnight_ts()}:R>")
         main = _next_thing_btn(user_id)
+        if FEATURE_REMIND_ME:
+            remind = [_remind_btn(user_id, "daily")]
+            body += ("\n-# You get a DM when it is ready." if setting_on(user_id, "daily_dm")
+                     else "\n-# **Remind me:** the bot sends you a DM when it is ready.")
     else:
         tier = get_daily_tier(d["level"])
         kept = calc_streak(last_date, cur_streak)
@@ -16854,7 +16862,7 @@ def build_daily_components(user_id: str, claimed: bool = False,
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": btns},
-        {"type": 1, "components": [_how_btn("daily", user_id), _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
+        {"type": 1, "components": [*remind, _how_btn("daily", user_id), _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
     ]}]
 
 
@@ -23039,7 +23047,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if parts[1] == "dm-off":
             await smart_update_v2(interaction, build_reminder_dm(owner_id, parts[2], off=True))
         else:
-            await smart_update_v2(interaction, build_vote_components(owner_id))
+            await smart_update_v2(interaction, build_vote_components(owner_id) if parts[2] == "vote" else build_daily_components(owner_id))
         return
 
     if parts[0] == "daily" and parts[1] == "claim":
@@ -32528,11 +32536,13 @@ async def daily_reminder_task():
             continue  # already claimed today
         if d.get("_daily_dm_date") == today_str:
             continue  # already reminded today
-        d["_daily_dm_date"] = today_str
-        await _dm_user(uid,
-            f"## {emoji('daily')} Your daily reward is ready!\n"
-            "Use `/daily` in Idle Hunter to claim it.\n"
-            f"-# Turn this off any time in `/menu` → Settings.")
+        async with user_transaction(uid):               # saved before it is sent: a restart can't send it twice
+            d = data[uid]
+            due = d.get("notif", {}).get("daily_dm") and today_str not in (d.get("last_daily_date"), d.get("_daily_dm_date"))
+            if due:
+                d["_daily_dm_date"] = today_str
+        if due:
+            await _dm_user_v2(uid, build_reminder_dm(uid, "daily"), "daily reminder")
 
 @daily_reminder_task.error
 async def _drte(error): print("Daily reminder task error:", error)
