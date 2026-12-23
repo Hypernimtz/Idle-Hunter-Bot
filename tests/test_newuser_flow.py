@@ -251,6 +251,67 @@ def test_the_return_line_is_on_the_explore_map_too():
         app.smart_update_v2, app.explore_image = saved
 
 
+# ── A5: every animal of a region found ────────────────────────
+def _almost_all(uid, biome="village"):
+    """Everything of the region caught before, except one animal: (the player, that animal)."""
+    d = _user(uid)
+    d["stats"]["lifetime_hunts"] = 500
+    species = app._region_species(biome)
+    d["record"] = {a: {"count": 1, "best": 1, "total_earned": 1, "tools": {}} for a in species[1:]}
+    return d, species[0]
+
+
+def test_the_last_animal_of_a_region_is_celebrated_once_with_the_next_step():
+    tr._reset()
+    d, last = _almost_all(A)
+    res = app.run_hunt(A, forced_animal=last)
+    assert res["region_found"] == "village"
+    text = json.dumps(app.build_hunt_components(A, res), ensure_ascii=False)
+    assert f"You found all {len(app._region_species('village'))} animals of the Village!" in text
+    assert "opens at level 10. You are level" in text and "world:go:" not in text     # not open yet: the level, no trip
+    d["hunt_cd"] = 0
+    res = app.run_hunt(A, forced_animal=last)
+    assert res["ok"] and not res["region_found"] and "You found all" not in json.dumps(app.build_hunt_components(A, res))
+
+
+def test_an_open_next_region_gets_a_travel_button():
+    tr._reset()
+    d, last = _almost_all(A)
+    d["level"], d["quests"] = 12, [_quest("q1")]
+    res = app.run_hunt(A, forced_animal=last)
+    b = _buttons(app.build_hunt_components(A, res))
+    assert b[f"world:go:forest:{A}"]["label"] == "Go to Forest"
+    with tg._Clicks() as c:
+        assert "Go now" in c.press(A, f"world:go:forest:{A}")[0][1]
+    d["record"].update({a: {"count": 1, "best": 1, "total_earned": 1, "tools": {}} for a in app._region_species("forest")})
+    assert "Woods** opens at level 25" in app.region_next(A, "village")[0]            # a finished region is skipped
+    d["record"] = {a: {"count": 1} for k in app.BIOME_NAMES for a in app._region_species(k)}
+    assert app.region_next(A, "village") == ("You have now found the animals of every region.", "")
+
+
+def test_a_fight_or_a_shot_can_find_the_last_animal_too():
+    tr._reset()
+    d, last = _almost_all(A)
+    d["level"], d["fight"] = 12, {"eid": "x", "animal": last, "hp": 0}
+    out = app._animal_fight_win(A, last, "village")
+    comps = app.build_animal_fight_outcome_components(A, out)
+    assert "You found all" in json.dumps(comps) and f"world:go:forest:{A}" in _buttons(comps)
+    d, last = _almost_all(B)
+    d["explore_mode"] = True
+    st = app._ex_state(B)
+    st["animals"] = [dict(app._ex_make(st, last, st["x"], st["y"] + 1))]
+    real = app._ex_hit_chance
+    app._ex_hit_chance = lambda *a, **k: 1.0
+    try:
+        for _ in range(30):                                                           # (now and then the shot starts a fight)
+            d["fight"], d["hunt_cd"] = None, 0
+            if app.explore_fire(B)["kind"] == "caught":
+                break
+    finally:
+        app._ex_hit_chance = real
+    assert "You found all" in st["msg"] and "opens at level 10" in st["msg"], st["msg"]
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 

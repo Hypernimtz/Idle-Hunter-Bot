@@ -391,6 +391,7 @@ FEATURE_EXPLORE          = _flag("FEATURE_EXPLORE")           # on-foot map hunt
 FEATURE_GUILD_WELCOME    = _flag("FEATURE_GUILD_WELCOME")     # one public card when the bot is added to a server
 FEATURE_JOIN_IN          = _flag("FEATURE_JOIN_IN")           # newcomers: tutorial from anyone's panel, then hunts others can see
 FEATURE_RETURN_CARD      = _flag("FEATURE_RETURN_CARD")       # back after a day: one line of what waits, once
+FEATURE_REGION_FOUND     = _flag("FEATURE_REGION_FOUND")      # all animals of a region found: say so once, and where to go next
 FEATURE_HUNT_CLAIM       = _flag("FEATURE_HUNT_CLAIM")        # "Claim quest" right on a hunt result
 
 # Feature-gated background loops defined later in the file register themselves
@@ -1811,6 +1812,43 @@ def _grant_region_decor(user_id: str, biome: str) -> str:
     mark_user_dirty(user_id)
     ico, name = REGION_DECOR[biome]
     return f"{ico} **{name}**"
+
+
+def region_found(user_id: str, biome: str, new: list) -> str:
+    """``biome`` when one of the ``new`` species just caught was the last one missing there, else ""."""
+    if not FEATURE_REGION_FOUND or not any(a in _region_species(biome) for a in new):
+        return ""
+    seen, total = _guide_species_seen(user_id, biome)
+    return biome if seen >= total else ""
+
+
+def region_next(user_id: str, biome: str) -> tuple:
+    """Where to go after ``biome``: (one line of text, the region to travel to or ""). The next region by level that still
+    has animals the player never caught."""
+    d = data[user_id]
+    order = [b for b, _lvl in BIOME_LEVELS]
+    todo = [b for b in order if b != biome and _guide_species_seen(user_id, b)[0] < len(_region_species(b))]
+    later = [b for b in todo if biome in order and order.index(b) > order.index(biome)]
+    if not todo:
+        return "You have now found the animals of every region.", ""
+    nxt = (later or todo)[0]
+    name, lvl = f"**{BIOME_NAMES.get(nxt, nxt)}**", biome_level(nxt)
+    if d.get("level", 1) < lvl:
+        return f"Next: {name} opens at level {lvl:,}. You are level {d.get('level', 1):,}. Keep hunting to get there.", ""
+    tier = BIOME_TOOL_TIER.get(nxt, 1)
+    need = f" You need a tier {tier} tool to hunt there." if best_tool_tier(user_id) < tier else ""
+    return f"Next: travel to {name}. New animals live there.{need}", nxt
+
+
+def region_found_line(user_id: str, biome: str) -> str:
+    return (f"{emoji('party_popper')} **You found all {len(_region_species(biome))} animals of the {BIOME_NAMES.get(biome, biome)}!**\n"
+            f"{region_next(user_id, biome)[0]}") if biome else ""
+
+
+def _region_go_btns(user_id: str, biome: str) -> list:
+    """[the button that opens the trip to the next region] after `region_found`, when it is already open."""
+    nxt = region_next(user_id, biome)[1] if biome and not is_traveling(user_id) else ""
+    return [_mbtn(f"Go to {BIOME_NAMES.get(nxt, nxt)}", f"world:go:{nxt}:{user_id}", "plane", 1)] if nxt else []
 
 
 def explore_keepsake_line(user_id: str) -> str:
@@ -8529,6 +8567,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
         "verify": False,
         "next_hunt_ts": int(data[user_id]["hunt_cd"]),
         "region_decor": _region_decor,
+        "region_found": region_found(user_id, biome, [c["animal"] for c in catches if c.get("is_new_species")]),
         "tool": tool_name, "ammo": ammo_name, "remaining_ammo": remaining_ammo,
         "shard_drops": shard_drops,
         "crate_drops": crate_drops,
@@ -10402,6 +10441,8 @@ def explore_fire(user_id: str) -> dict:
                      + (" · ✨ Perfect Catch" if c.get("is_rare") else "")
                      + (" · 🆕 **NEW SPECIES!**" if c.get("is_new_species")
                         else " · 🏆 Personal best!" if c.get("is_personal_best") else ""))
+    if res and res.get("region_found"):
+        lines.append(region_found_line(user_id, res["region_found"]))
     if res and res.get("region_decor"):
         lines.append(f"🏆 **Region complete!** You earned the {res['region_decor']} decoration for your profile.")
     if res and res.get("level_ups"):
@@ -12107,6 +12148,7 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     tool_ = d.get("tool", "Bare Hands")
     shard_drops, crate_drops, auto_opened, region_decor = {}, {}, [], ""
     mode_tok = _hunt_mode.set("explore" if from_explore else "quick")
+    new_species = [] if d.get("record", {}).get(name, {}).get("count", 0) > 0 else [name]
     try:
         record_catch(user_id, name, tool_, sell_value,
                      best=int(animal_value * (1 + boosts.get("sell", 0) / 100) * ev_sell_mult()))
@@ -12145,7 +12187,8 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     return {"kind": "win", "animal": name, "sell_value": sell_value, "xp": xp_earned,
             "level_ups": level_ups, "level": d["level"], "hp": hp, "max_hp": mx,
             "dropped_items": dropped, "explore": from_explore, "explore_mult": round(explore_x, 1),
-            "shard_drops": shard_drops, "crate_drops": crate_drops, "auto_opened": auto_opened, "region_decor": region_decor}
+            "shard_drops": shard_drops, "crate_drops": crate_drops, "auto_opened": auto_opened, "region_decor": region_decor,
+            "region_found": region_found(user_id, biome, new_species)}
 
 def _animal_fight_ko(user_id: str, name: str, biome: str) -> dict:
     data[user_id]["fight"] = None
@@ -12337,6 +12380,8 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
             drop_line = f"\n-# Also found: {names}"
         for line_ in material_lines(outcome.get("shard_drops"), outcome.get("crate_drops"), outcome.get("auto_opened")):
             drop_line += f"\n-# {line_}"
+        if outcome.get("region_found"):
+            drop_line += "\n" + region_found_line(user_id, outcome["region_found"])
         if outcome.get("region_decor"):
             drop_line += f"\n-# 🏆 **Region complete!** You earned the {outcome['region_decor']} decoration for your profile."
         bonus_note = (f" · ×{outcome['explore_mult']:g} Explore bonus"
@@ -12375,6 +12420,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
             {"type": 2, "style": 1, "label": "Sell All", "custom_id": f"hunt:sell_all:{user_id}", "disabled": not data[user_id].get("inv")},
             {"type": 2, "style": 2, "label": "◀ Back",   "custom_id": f"hunt:back:{user_id}"},
             *(_hunt_claim_btns(user_id) if kind == "win" else []),
+            *_region_go_btns(user_id, outcome.get("region_found", "")),
         ]},
     ]}]
 
@@ -12618,6 +12664,8 @@ async def _fight_hunt_notes(interaction: discord.Interaction, user_id: str, resu
     """A hunt that turned into a fight shows the fight panel instead of the hunt panel: say privately what it also found."""
     if result.get("event_lines"):
         await send_ephemeral_v2(interaction, "\n".join(result["event_lines"])[:1500], 0x3498DB)
+    if result.get("region_found"):
+        await send_ephemeral_v2(interaction, region_found_line(user_id, result["region_found"]), 0x2ECC71)
     await _hunters_path_notify(interaction, user_id, result.get("hunters_path_result"))
 
 # ── The optional Coyote challenge ────────────────────────────────────────────
@@ -14253,6 +14301,8 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         + progress_block + extra_block + "\n\n" + footer_block
     )
     drops_block = "\n".join(drop_bits)
+    if result.get("region_found") and not onboarding:
+        drops_block = "\n".join(filter(None, (region_found_line(user_id, result["region_found"]), drops_block)))
 
     if onboarding:
         # The guided first hunt: the same panel, with one clear next step instead of the full button set.
@@ -14267,6 +14317,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         {"type": 2, "style": 1, "label": "Sell All",   "custom_id": f"hunt:sell_all:{user_id}"},
         *([_open_crates_btn(user_id)] if crate_drops and crates_owned(user_id) else []),
         *_hunt_claim_btns(user_id),
+        *_region_go_btns(user_id, result.get("region_found", "")),
     ]}
     btn_row2 = {"type": 1, "components": [
         {"type": 2, "style": 2, "label": "Inventory", "emoji": emoji_partial("inventory"),
