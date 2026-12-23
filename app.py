@@ -33344,7 +33344,7 @@ FD_ROUND_SEC = 90
 FD_PENDING_SEC = 120
 FD_TAX = 0.10
 FD_MIN_BET = 500
-FD_MIN_LEVEL = 5
+FD_MIN_LEVEL = 5              # for a stake; a friendly duel is open from level 1
 FD_DAILY_LIMIT = 8
 FD_PAIR_DAILY = 2
 FD_SHARP_PTS, FD_SWEEP_PTS, FD_EVADE_PTS = 3, 1, 1
@@ -33665,8 +33665,8 @@ def _fd_check_challenge(a: str, b: str, bet: int) -> str:
         return "That hunter hasn't started playing yet."
     for u in (a, b):
         who = "You" if u == a else f"<@{u}>"
-        if data[u].get("level", 1) < FD_MIN_LEVEL:
-            return f"{who} must be level {FD_MIN_LEVEL}+ to duel."
+        if bet and data[u].get("level", 1) < FD_MIN_LEVEL:
+            return f"{who} must be level {FD_MIN_LEVEL} or higher to play for a stake. A friendly duel is open to everybody."
         if is_banned(u):
             return f"{who} can't duel right now."
         if player_in_combat(u):
@@ -33832,11 +33832,9 @@ def build_fight_hub(user_id: str, note: str = "") -> list:
     text = ("### ⚔️ Trail Standoff\n" + (f"{note}\n\n" if note else "")
             + "Hide and seek against another hunter. Play for fun, or both put up ◈ and the winner takes it.\n\n"
             f"Your rating: **{s['rating']:,}** · Wins: **{s['w']:,}** · Losses: **{s['l']:,}**\n"
-            + (f"{emoji('warning')} You can duel from **level {FD_MIN_LEVEL}**. Keep hunting!" if low else
-               f"Duels left today: **{left}**" if left else f"You had all {FD_DAILY_LIMIT} duels for today. New ones start at midnight UTC."))
-    first = ({"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"} if low else
-             {"type": 5, "custom_id": f"fight:hub:pick:{user_id}", "placeholder": "Challenge a hunter…",
-              "min_values": 1, "max_values": 1, "disabled": not left})
+            + (f"Duels left today: **{left}**" + (f"\n-# You can play for a stake from level {FD_MIN_LEVEL}." if low else "") if left else f"You had all {FD_DAILY_LIMIT} duels for today. New ones start at midnight UTC."))
+    first = {"type": 5, "custom_id": f"fight:hub:pick:{user_id}", "placeholder": "Challenge a hunter…",
+             "min_values": 1, "max_values": 1, "disabled": not left}
     return _fight_box([{"type": 10, "content": text},
         {"type": 1, "components": [first]},
         {"type": 1, "components": [
@@ -33853,6 +33851,13 @@ def build_fight_stake(user_id: str, target: str, note: str = "") -> list:
     """Who is chosen; now friendly or for a stake. Choosing sends the challenge."""
     cap = min(gamble_max_bet(user_id), gamble_max_bet(target))
     top = min(cap, data[user_id]["money"], data[target]["money"])
+    young = next((u for u in (user_id, target) if data[u].get("level", 1) < FD_MIN_LEVEL), "")
+    if young:                                              # one of the two is new: only for fun, no word about money
+        text = (f"### ⚔️ Challenge {get_username(target)}\n" + (f"{note}\n\n" if note else "")
+                + "A friendly duel: just for fun, nobody pays anything.\n"
+                f"-# {'You' if young == user_id else get_username(young)} can play for a stake from level {FD_MIN_LEVEL}.")
+        return _fight_box([{"type": 10, "content": text}, {"type": 1, "components": [
+            {"type": 2, "style": 3, "label": "Friendly duel", "custom_id": f"fight:go:{target}:0:{user_id}"}]}, _fight_back(user_id)])
     btns = [{"type": 2, "style": 1, "label": lbl, "custom_id": f"fight:go:{target}:{amount}:{user_id}"}
             for amount, lbl in _bet_steps(FD_MIN_BET, top)]
     text = (f"### ⚔️ Challenge {get_username(target)}\n" + (f"{note}\n\n" if note else "")
@@ -33904,7 +33909,7 @@ def build_fight_rules(user_id: str) -> list:
         f"- **Sweep** checks it and the next one, for **{FD_SWEEP_PTS}** point.\n\n"
         "You can't use the same place twice in a row. A tie goes to sudden death; a second tie is a draw.\n\n"
         f"**Stakes:** you both put up the same ◈. The winner takes it, minus {int(FD_TAX * 100)}% that is burned. A draw gives it back.\n"
-        f"-# From level {FD_MIN_LEVEL}. {FD_DAILY_LIMIT} duels a day, {FD_PAIR_DAILY} with the same hunter. The highest stake is the lower of your two "
+        f"-# Friendly duels from level 1, stakes from level {FD_MIN_LEVEL}. {FD_DAILY_LIMIT} duels a day, {FD_PAIR_DAILY} with the same hunter. The highest stake is the lower of your two "
         f"highest bets in Gamble. If the bot restarts, you both get your stake back.")}, _fight_back(user_id)])
 
 

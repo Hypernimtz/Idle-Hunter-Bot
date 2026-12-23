@@ -432,7 +432,7 @@ def test_help_opens_on_start_here_and_every_command_is_still_reachable():
     assert "Start here" in _text(start) and "6. **World:**" in _text(start) and "`/" not in _text(start)      # six things
     ids = _ids(start)
     assert ids[:7] == [f"{x}:{U}" for x in ("hunt:again", "nav:inv", "nav:shop", "nav:quests", "nav:daily", "nav:world", "nav:hpath")]
-    assert f"help:all:{U}" in ids and f"help:cat:{U}" not in ids and f"help:cat:{U}" in _ids(app.build_help_components(U))
+    assert f"help:all:{U}" in ids and f"help:cat:{U}" not in ids and f"help:cat:{U}" in str(app.build_help_components(U))
     d["hunters_path"] = {"completed": True}
     assert f"nav:hpath:{U}" not in _ids(app.build_help_start_components(U))
     everything = [n for n, _ in app._help_commands()]

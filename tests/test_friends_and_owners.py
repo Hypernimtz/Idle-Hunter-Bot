@@ -621,6 +621,21 @@ def test_no_channel_rights_means_money_back_and_limits_hold():
         assert "as you can" in run(app.gw_grab(g["id"], B))[1] and app.data[B]["money"] == 0
 
 
+# ── C8: friendly duels from level 1 ───────────────────────────
+def test_friendly_duel_from_level_1_but_stakes_from_level_5():
+    _user(A, level=1, money=50_000)
+    _user(B, level=30, money=50_000)
+    assert app._fd_check_challenge(A, B, 0) == "" and app._fd_check_challenge(B, A, 0) == ""
+    assert "level 5" in app._fd_check_challenge(A, B, 1000) and "level 5" in app._fd_check_challenge(B, A, 1000)
+    hub = _blob(app.build_fight_hub(A))
+    assert f"fight:hub:pick:{A}" in hub and "from level 5" in hub
+    for a, b in ((A, B), (B, A)):
+        t = _blob(app.build_fight_stake(a, b))
+        assert f"fight:go:{b}:0:{a}" in t and "fight:custom" not in t and t.count("fight:go") == 1 and "◈" not in t
+    app.data[A]["level"] = 5
+    assert "fight:custom" in _blob(app.build_fight_stake(A, B)) and app._fd_check_challenge(A, B, 1000) == ""
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 
