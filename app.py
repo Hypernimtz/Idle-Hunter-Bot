@@ -397,6 +397,7 @@ FEATURE_HUNT_CLAIM       = _flag("FEATURE_HUNT_CLAIM")        # "Claim quest" ri
 FEATURE_GOAL_ON_CARDS    = _flag("FEATURE_GOAL_ON_CARDS")     # the server's weekly goal on hunt cards, one card when it is reached
 FEATURE_OWNER_SCREEN     = _flag("FEATURE_OWNER_SCREEN")      # "For server owners": from /help and the welcome card
 FEATURE_OWN_DROPS        = _flag("FEATURE_OWN_DROPS")         # "Start a drop" there, paid from the presser's own money
+FEATURE_SHARE_FIRSTS     = _flag("FEATURE_SHARE_FIRSTS")      # Show Off for the first Rare, first Epic and every finished region, once each
 FEATURE_REMIND_ME        = _flag("FEATURE_REMIND_ME")         # "Remind me" buttons on /vote and /daily (a DM, only for players who press it)
 
 # Feature-gated background loops defined later in the file register themselves
@@ -8524,6 +8525,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
                           and not data[user_id]["stats"].get("first_rare_ts"))
         if is_first_rare:
             data[user_id]["stats"]["first_rare_ts"] = int(now)
+        first_of = note_first(user_id, animal)
 
         if forced_animal:                                       # Explore: paid per tool point, shared out over what one shot hit
             _n = max(1, len(_forced))
@@ -8536,7 +8538,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
                         "xp_earned": pay_xp, "is_rare": is_rare,
                         "is_new_species": is_new_species,
                         "is_personal_best": is_personal_best,
-                        "is_first_rare": is_first_rare})
+                        "is_first_rare": is_first_rare, "first_of": first_of})
         total_xp  += pay_xp
         total_val += pay_val
         data[user_id]["inv"].append(animal)
@@ -11828,11 +11830,46 @@ def make_share(owner_id: str, kind: str, **fields) -> str:
 # Show Off ("flex") rules. Only a PERFECT legendary catch or a mythical is worth a channel post, and the rarer the moment the
 # more of them a player may post: (max posts, per seconds) by tier, plus a minimum gap between any two posts so a lucky
 # streak can't flood the channel.
-SHARE_LIMITS = {"legendary": (2, 86400), "mythic": (5, 86400)}
+SHARE_LIMITS = {"legendary": (2, 86400), "mythic": (5, 86400), "first": (1, 86400)}
 SHARE_MIN_GAP = 900
 
 
+def note_first(user_id: str, animal: str) -> str:
+    """"rare" or "epic" when this is the player's first animal of that rarity ever, else "". Call it BEFORE the catch goes
+    into the record. (`firsts` stays through a prestige; the record tells who already had one before this existed.)"""
+    rarity = ANIMAL_DATA.get(animal, {}).get("rarity", "common")
+    d = data[user_id]
+    seen = d.setdefault("firsts", {}).setdefault("seen", [])
+    if rarity not in ("rare", "epic") or rarity in seen:
+        return ""
+    seen.append(rarity)
+    had = any(ANIMAL_DATA.get(a, {}).get("rarity") == rarity and r.get("count", 0) > 0 for a, r in d.get("record", {}).items())
+    return "" if had or d.get("prestige", 0) else rarity
+
+
+def first_share_row(user_id: str, first: str = "", animal: str = "", region: str = "") -> dict | None:
+    """The Show Off button for a first: a finished region, else the first Epic or Rare animal. Each only once per player."""
+    key = f"region:{region}" if region else first
+    if not FEATURE_SHARE_FIRSTS or not FEATURE_SHARE_CARDS or not key or key in data[user_id].get("firsts", {}).get("posted", []):
+        return None
+    sid = make_share(user_id, "first", first=key, animal=animal, biome=region or data[user_id].get("biome", ""))
+    return _share_row(sid, user_id, "Show Off")
+
+
+async def explore_first_note(interaction, user_id: str, result: dict) -> None:
+    """Explore Mode has no room on the map for it: a private line with the Show Off button."""
+    c = next((c for c in result.get("catches", []) if c.get("first_of")), None)
+    region = result.get("region_found", "")
+    row = first_share_row(user_id, c["first_of"] if c else "", c["animal"] if c else "", region)
+    if row:
+        what = f"You found every animal of the {BIOME_NAMES.get(region, region)}" if region else f"Your first {c['first_of'].title()} animal"
+        await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xF1C40F, "spoiler": False, "components": [
+            {"type": 10, "content": f"{emoji('sparkles')} **{what}!** Show the others in this channel."}, row]}], ephemeral=True)
+
+
 def _share_tier(sh: dict) -> str:
+    if sh.get("kind") == "first":
+        return "first"
     return "mythic" if sh.get("kind") == "myth_kill" or sh.get("rarity") == "mythic" else "legendary"
 
 
@@ -11882,14 +11919,23 @@ def build_share_public_components(sid: str) -> list:
     kind  = sh.get("kind", "")
     biome_nm = BIOME_NAMES.get(sh.get("biome", ""), sh.get("biome", ""))
 
-    if kind == "myth_kill":
+    if kind == "first":
+        animal, key = sh.get("animal", ""), sh.get("first", "")
+        if key.startswith("region:"):
+            body = (f"## {emoji('party_popper')} Region finished\n**{name}** found all {len(_region_species(sh.get('biome', '')))} "
+                    f"animals of the **{biome_nm}**.")
+        else:
+            body = f"## {animal_emoji(animal)} First {key.title()} animal\n**{name}** caught a **{animal}**, the first {key.title()} one."
+        body += "\n\nPress **Start Hunting** to play too."
+        color = 0xF1C40F
+    elif kind == "myth_kill":
         creature = sh.get("creature", "a mythical creature")
         ico = creature_emoji(creature)
         hp = sh.get("php")
         hp_line = f" with only **{hp} HP** to spare" if isinstance(hp, int) and hp > 0 else ""
         drop_line = f"\n-# {emoji('trophy')} {sh['drop']}" if sh.get("drop") else ""
         body = (f"## {ico} Mythical Hunt\n"
-                f"**{name}** tracked down and killed **{creature}**{hp_line}.\n"
+                f"**{name}** tracked down and killed **{creature}**{hp_line}.{' The first Mythical ever!' if sh.get('first_kill') else ''}\n"
                 f"-# {emoji('location_pin')} {biome_nm}{drop_line}\n\n"
                 "Think you can find one?")
         color = 0x9B59B6
@@ -12253,6 +12299,7 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     shard_drops, crate_drops, auto_opened, region_decor = {}, {}, [], ""
     mode_tok = _hunt_mode.set("explore" if from_explore else "quick")
     new_species = [] if d.get("record", {}).get(name, {}).get("count", 0) > 0 else [name]
+    first_of = note_first(user_id, name)
     try:
         record_catch(user_id, name, tool_, sell_value,
                      best=int(animal_value * (1 + boosts.get("sell", 0) / 100) * ev_sell_mult()))
@@ -12292,7 +12339,7 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
             "level_ups": level_ups, "level": d["level"], "hp": hp, "max_hp": mx,
             "dropped_items": dropped, "explore": from_explore, "explore_mult": round(explore_x, 1),
             "shard_drops": shard_drops, "crate_drops": crate_drops, "auto_opened": auto_opened, "region_decor": region_decor,
-            "region_found": region_found(user_id, biome, new_species)}
+            "region_found": region_found(user_id, biome, new_species), "first_of": first_of}
 
 def _animal_fight_ko(user_id: str, name: str, biome: str) -> dict:
     data[user_id]["fight"] = None
@@ -12513,6 +12560,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
                 + (f"It catches you with a parting strike — **-{outcome['hurt']} HP**.\n" if outcome.get("hurt") else "")
                 + "-# No catch this time — but you live to hunt again.")
         color = 0xE67E22
+    show_off = first_share_row(user_id, outcome.get("first_of", ""), name, outcome.get("region_found", "")) if kind == "win" else None
     if _emoji_cdn_url(ico, size=256):          # the art sits top right, so drop the inline emoji from the heading
         body = body.replace(f"### {ico} ", "### ", 1)
     return [{"type": 17, "accent_color": color, "spoiler": False, "components": [
@@ -12526,6 +12574,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
             *(_hunt_claim_btns(user_id) if kind == "win" else []),
             *_region_go_btns(user_id, outcome.get("region_found", "")),
         ]},
+        *([show_off] if show_off else []),
     ]}]
 
 # ═══════════════════════════════════════════════════════════════
@@ -13114,7 +13163,7 @@ def _myth_fight_win(user_id: str, name: str, c: dict, biome: str, b: dict) -> di
     if level_ups:
         quest_progress(user_id, "levels_gained_quest", level_ups)
     mark_user_dirty(user_id)
-    _sid = make_share(user_id, "myth_kill", creature=name, biome=biome, drop=drop, php=php_left)
+    _sid = make_share(user_id, "myth_kill", creature=name, biome=biome, drop=drop, php=php_left, first_kill=is_first_kill)
     return {"kind": "kill", "creature": name, "bounty": bounty, "gems": gems_gain, "xp": xp_gain,
             "drop": drop, "drop_value": c.get("drop_value", 0), "myth_shard": myth_shard,
             "trophy_count": trophy_count, "is_new_discovery": is_new_discovery,
@@ -14449,6 +14498,11 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
                           rarity=_share_rarity, biome=result.get("biome", ""),
                           personal_first=(d.get("record", {}).get(_share_animal, {}).get("count", 0) <= 1))
         _sr = _share_row(_sid, user_id, f"Show Off ({_share_rarity.title()})")
+        if _sr:
+            comps.append(_sr)
+    else:
+        _fc = next((c for c in result["catches"] if c.get("first_of")), {})
+        _sr = first_share_row(user_id, _fc.get("first_of", ""), _fc.get("animal", ""), result.get("region_found", ""))
         if _sr:
             comps.append(_sr)
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
@@ -22133,6 +22187,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await smart_update_v2(interaction, comps)
         if result and result.get("ok") and comps is None:
             await maybe_send_feature_note(interaction, owner_id, result)
+            await explore_first_note(interaction, owner_id, result)
         if result and result.get("ok"):
             await check_everything(interaction, owner_id)
         return
@@ -22541,8 +22596,16 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         tier_ = _share_tier(sh)
         async with user_transaction(owner_id):                  # check + record under the lock: no double-click burst
             wait_ = _share_wait(owner_id, tier_)
-            if not wait_:
+            posted = data[owner_id].setdefault("firsts", {}).setdefault("posted", []) if tier_ == "first" else []
+            if sh.get("first") in posted:
+                sh["shared"] = True
+            elif not wait_:
                 _share_record(owner_id, tier_)
+                if tier_ == "first":
+                    posted.append(sh["first"])
+        if sh.get("shared"):
+            await send_ephemeral_v2(interaction, "-# You already showed this one.", 0xE67E22)
+            return
         if wait_:
             mins = max(1, -(-wait_ // 60))
             await send_ephemeral_v2(interaction,

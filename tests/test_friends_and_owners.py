@@ -645,6 +645,53 @@ def test_invite_and_refer_have_a_message_to_copy_with_the_code():
     assert "/refer" not in app.friend_message("") and "integration_type=1" in app.friend_message("")
 
 
+# ── C10: Show Off for firsts ──────────────────────────────────
+def _animal(rarity):
+    return next(a for a, v in gd.ANIMAL_DATA.items() if v.get("rarity") == rarity)
+
+
+def _catch(uid, animal):
+    first = app.note_first(uid, animal)
+    app.record_catch(uid, animal, "Bare Hands", 10)
+    return first
+
+
+def test_first_rare_and_epic_are_seen_once_and_not_for_players_who_had_one():
+    _user(A)
+    assert [_catch(A, _animal(r)) for r in ("common", "rare", "rare", "epic", "epic")] == ["", "rare", "", "epic", ""]
+    d = _user(B)
+    d["record"] = {_animal("rare"): {"count": 3, "total_earned": 9, "best": 3, "tools": {}}}      # had one before this existed
+    assert _catch(B, _animal("rare")) == "" and _catch(B, _animal("epic")) == "epic"
+    d["record"] = {}                                                 # a new run doesn't make it a first again
+    assert _catch(B, _animal("epic")) == ""
+
+
+def test_a_first_is_posted_only_by_the_button_once_and_one_a_day():
+    d = _user(A)
+    row = app.first_share_row(A, "rare", _animal("rare"))
+    again = app.first_share_row(A, "rare", _animal("rare"))          # a second button for the same first
+    region = app.first_share_row(A, region="village")
+    ids = [r["components"][0]["custom_id"] for r in (row, again, region)]
+    t = _click(A, ids[0])
+    assert "First Rare animal" in t and d["firsts"]["posted"] == ["rare"]
+    assert "Already shared" in _click(A, ids[0]) and "already showed" in _click(A, ids[1]) and "limited to 1 a day" in _click(A, ids[2])
+    assert app.first_share_row(A, "rare", _animal("rare")) is None and app.first_share_row(A, "epic", _animal("epic")) is None
+    d["stats"]["share_log"] = [[time.time() - 90000, "first"]]       # the next day
+    assert "Region finished" in _click(A, ids[2]) and d["firsts"]["posted"] == ["rare", "region:village"]
+    assert app.first_share_row(A, "", "") is None
+
+
+def test_the_hunt_card_offers_show_off_for_a_first():
+    d = _user(A)
+    a = _animal("epic")
+    c = {"animal": a, "sell_value": 1, "xp_earned": 1, "is_rare": False, "first_of": "epic"}
+    res = {"ok": True, "catches": [c], "tool": d["tool"], "biome": "village", "biome_name": "Village", "xp": 0, "xp_needed": 10, "level": 1}
+    comps = app.build_hunt_components(A, res)
+    assert "share:post" in _blob(comps) and _count(comps) <= 40
+    c["first_of"] = ""
+    assert "share:post" not in _blob(app.build_hunt_components(A, res))
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 
