@@ -137,6 +137,131 @@ def test_a_won_explore_fight_pays_at_least_a_normal_explore_catch():
         app.rare_catch_chance = real
 
 
+# ── daily ────────────────────────────────────────────────────
+def _day(ago):
+    return (app.datetime.now(app.timezone.utc) - app.timedelta(days=ago)).strftime("%Y-%m-%d")
+
+
+def _press(cid, times=1):
+    async def go():
+        await asyncio.gather(*(app._dispatch_component_inner(tr.FakeInteraction(U, cid)) for _ in range(times)))
+    with tr.Harness():
+        run(go())
+
+
+def test_the_daily_is_worth_30_real_hunts_with_the_best_coin_ammo():
+    for level, tool, vehicle in STAGES:
+        d = _user(level, tool, vehicle, money=0)
+        biome = next(b for b, lv in reversed(gd.BIOME_LEVELS) if level >= lv and gd.BIOME_TOOL_TIER[b] <= gd.TOOLS[tool]["tier"])
+        real = _net_per_hunt(tool, biome)
+        lowest = random.randint
+        random.randint = lambda a, b: a
+        try:
+            assert app.claim_daily(U)
+        finally:
+            random.randint = lowest
+        assert d["money"] >= 30 * real, (level, d["money"], real)
+
+
+def test_a_card_of_dailies_gives_as_many_gems_as_before_and_at_most_ten_percent_more():
+    in_crates = sum(gd.crate_average_gems(c) for stamp in gd.DAILY_CARD for c in stamp)
+    for level in (1, 50, 100, 250, 500, 1000, 1200):
+        t = gd.get_daily_tier(level)
+        for mult in (1.0, 1.07, 1.3, 1.5, 2.0, 2.75, 3.75):
+            before = 7 * 0.5 * (t["gems_min"] + t["gems_max"]) / 2 * mult
+            now = sum(gd.daily_card_gems(level, mult).values()) + in_crates
+            assert before <= now <= before * 1.10, (level, mult, before, now)
+
+
+def test_the_card_has_seven_stamps_and_never_resets():
+    d = _user(1, crate_inv={})
+    got = []
+    for i in range(8):
+        d["last_daily_date"] = _day(2 + i % 3) if i else ""          # days in between are missed
+        before = dict(d["crate_inv"])
+        assert app.claim_daily(U)
+        got.append(sorted(c for c, n in d["crate_inv"].items() for _ in range(n - before.get(c, 0))))
+    assert got == [sorted(c) for c in gd.DAILY_CARD] + [sorted(gd.DAILY_CARD[0])] and all(got)
+    assert d["daily_streak"] == 8 and d["daily_card"] == 1
+
+
+def test_missed_days_add_hunts_but_never_more_than_claiming():
+    lowest = random.randint
+    random.randint = lambda a, b: a
+    try:
+        for ago, hunts in ((1, 50), (2, 60), (4, 80), (400, 80)):
+            d = _user(1, last_daily_date=_day(ago), daily_streak=40)
+            app.claim_daily(U)
+            assert d["daily_last"]["hunts"] == hunts and d["daily_streak"] == 41
+    finally:
+        random.randint = lowest
+
+
+def test_double_clicks_on_claim_and_gift_pay_once():
+    d = _user(1, money=0, gems=0, items={}, healing_inv={}, crate_inv={})
+    _press(f"daily:claim:{U}", 3)
+    last = d["daily_last"]
+    assert d["money"] == last["money"] > 0 and d["daily_streak"] == 1 and len(last["gifts"]) == 3
+    names = [g[0] for g in last["gifts"]]
+    assert "Fresh Tracks" in names and len(set(names)) == 3
+    i = names.index("Fresh Tracks")
+    _press(f"daily:gift:{last['tag']}:{i}:{U}", 3)
+    _press(f"daily:gift:{last['tag']}:{(i + 1) % 3}:{U}")            # only one of the three
+    assert d["items"] == {"Fresh Tracks": 1} and not d["healing_inv"] and last["got"] == "Fresh Tracks"
+    assert "Use Fresh Tracks" in json.dumps(app.build_daily_components(U))
+
+
+def test_the_gifts_stay_the_same_after_a_restart_and_are_always_usable():
+    d = _user(300, "Bare Hands")
+    app.claim_daily(U)
+    first = json.dumps(app.build_daily_components(U), ensure_ascii=False)
+    app.data[U] = app.backend.User.from_dict(json.loads(json.dumps(d))).to_dict() if hasattr(app, "backend") else json.loads(json.dumps(d))
+    assert json.dumps(app.build_daily_components(U), ensure_ascii=False) == first
+    for tool in ("Bare Hands", "Nuke Launcher", "Longbow"):
+        d = _user(300, tool)
+        for i in range(120):
+            opts = app.daily_gift_options(U, f"day {i}")
+            assert opts == app.daily_gift_options(U, f"day {i}") and len(opts) == 3
+            assert not any(n == "Camp Rations" or n == "Haul Wagon" for n, *_ in opts)
+            for name, bag, qty in opts:
+                if bag == "ammo":
+                    assert tool == "Longbow" and gd.AMMO[name]["currency"] == "money" and qty == 100
+
+
+def test_an_unpicked_gift_is_not_lost_and_yesterdays_button_still_works():
+    d = _user(1, items={}, healing_inv={})
+    app.claim_daily(U)
+    old = d["daily_last"]
+    old["tag"], d["last_daily_date"] = _day(1), _day(1)               # midnight passed
+    assert app.give_daily_gift(U, _day(1), 1)                         # the open message still pays the pick ...
+    app.claim_daily(U)
+    assert not d["daily_last"]["late"]
+    d["daily_last"]["tag"], d["last_daily_date"] = _day(1), _day(1)
+    name = app._daily_gift_name(d["daily_last"]["gifts"][0])
+    app.claim_daily(U)                                                # ... and with no pick the first one is yours
+    assert d["daily_last"]["late"] == name and not app.give_daily_gift(U, _day(1), 0)
+
+
+def test_a_daily_claimed_just_before_the_update():
+    d = _user(1, last_daily_date=app.today_utc(), daily_streak=12)    # no card and no saved claim yet
+    text = json.dumps(app.build_daily_components(U), ensure_ascii=False)
+    assert "empty for today" in text and "daily:claim" not in text and "daily:gift" not in text
+    assert not app.claim_daily(U) and d["daily_streak"] == 12
+    d["last_daily_date"] = _day(1)
+    assert app.claim_daily(U) and d["daily_card"] == 1 and d["daily_streak"] == 13
+
+
+def test_an_old_streak_quest_counts_claims_now():
+    d = _user(300)
+    d["weekly_quests_last_roll"] = time.time()
+    d["weekly_quests"] = [{"id": "s", "template": "maintain_streak", "stat": "daily_streak_reached", "target": 7, "progress": 6, "completed": False,
+                           "claimed": False, "xp_reward": 1, "money_reward": 1, "requires": {}, "description": "old", "icon": "x",
+                           "created_date": app.today_utc(), "created_ts": time.time()}]
+    app.quest_weekly_roll_if_needed(U)
+    q = d["weekly_quests"][0]
+    assert q["target"] == 5 and q["progress"] == 4 and q["stat"] == "dailies_claimed_quest" and "5" in q["description"]
+
+
 # ── Fresh Tracks ─────────────────────────────────────────────
 def _use(name):
     it = tr.FakeInteraction(U, "x")

@@ -163,10 +163,8 @@ def test_streak_payout_bonus_tapers_but_the_streak_still_counts():
     assert app.daily_multiplier(0, 40) == 1 + app.PRESTIGE_DAILY_MAX * 0.1
 
 
-def test_the_level_1200_daily_jump_is_smoothed():
-    a, b = gd.get_daily_tier(1000), gd.get_daily_tier(1200)
-    avg = lambda t: (t["money_min"] + t["money_max"]) / 2
-    assert avg(b) / avg(a) < 3 and b["money_max"] <= 20_000_000 and b["gems_max"] <= 80
+def test_the_level_1200_daily_gems_stay_capped():
+    assert gd.get_daily_tier(1200)["gems_max"] <= 80
 
 
 def test_daily_preview_shows_the_real_multiplier_and_payout():
@@ -174,9 +172,8 @@ def test_daily_preview_shows_the_real_multiplier_and_payout():
     d = tt._mk_user(U, level=300, prestige=2)
     d["daily_streak"], d["last_daily_date"] = 49, ""
     txt = json.dumps(app.build_daily_components(U), ensure_ascii=False)
-    mult = app.daily_multiplier(1, 2)             # last date empty -> a fresh streak of 1
-    tier = gd.get_daily_tier(300)
-    assert f"{int(tier['money_max'] * mult):,}" in txt
+    mult = app.daily_multiplier(50, 2)            # the days claimed never fall
+    assert f"{int(gd.DAILY_HUNTS[0] * app.one_hunt_money(U) * mult):,} to {int(gd.DAILY_HUNTS[1] * app.one_hunt_money(U) * mult):,}" in txt
     how = json.dumps(app.build_howto_components(U, "daily"), ensure_ascii=False)
     assert "Yours: **+20%**" in how                # the prestige part, and the multiplier of the streak you hold
     assert f"x{app.daily_multiplier(49, 2):.2f}" in how

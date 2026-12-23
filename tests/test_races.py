@@ -187,7 +187,7 @@ def test_double_click_daily_pays_once():
     with Harness():
         run(_double_click(uid, f"daily:claim:{uid}"))
     assert d["daily_streak"] == 1, d["daily_streak"]
-    assert (d["money"] > 0) != (d["gems"] > 0), "exactly one reward, not two"
+    assert d["money"] == d["daily_last"]["money"] > 0 and d["crate_inv"] == {"Rare Crate": 1}, "exactly one claim, not two"
 
 
 def test_double_click_prestige_once():

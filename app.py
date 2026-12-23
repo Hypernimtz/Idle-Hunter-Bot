@@ -16781,9 +16781,10 @@ def daily_gift_options(user_id: str, day: str) -> list:
     rng = random.Random(f"{user_id}:{day}:gift")
     idle = d.get("idle", {})
     camp = bool(idle.get("active") and idle.get("stacks", 0) > 0)
-    tool_ammo = tool_needs_ammo(d.get("tool", "Bare Hands"))
+    basic = min((n for n in get_ammo_for_tool(d.get("tool", "Bare Hands")) if AMMO[n]["currency"] == "money"),
+                key=lambda n: AMMO[n]["price"], default="")                                          # never gem ammo
     missing = fresh_tracks_target(user_id, d.get("biome", "village"))[1]
-    ok = lambda g: ((g[3] != "camp" or camp) and (g[3] != "ammo" or tool_ammo)
+    ok = lambda g: ((g[3] != "camp" or camp) and (g[3] != "ammo" or basic)
                     and (g[1] != "items" or item_count(user_id, g[0]) + g[2] <= ITEM_STACK_CAP))
     pool = [g for g in DAILY_GIFTS if ok(g)]
     first = [g for g in pool if g[3] == "species" and missing]
@@ -16792,13 +16793,7 @@ def daily_gift_options(user_id: str, day: str) -> list:
     rare = [g for g in DAILY_GIFTS_RARE if ok(g)]
     if rare and rng.random() < DAILY_GIFT_RARE_CHANCE:
         picks[-1] = rng.choice(rare)
-    out = []
-    for name, bag, qty, _need, _what in picks:
-        if bag == "ammo":
-            name = _pouch_ammo_for(user_id) if ammo_compatible_with_tool(d.get("equipped_ammo") or "", d["tool"]) else ""
-            name = name or min(get_ammo_for_tool(d["tool"]), key=lambda n: (AMMO[n]["currency"] != "money", AMMO[n]["price"]))
-        out.append([name, bag, qty])
-    return out
+    return [[basic if bag == "ammo" else name, bag, qty] for name, bag, qty, _need, _what in picks]
 
 
 def _daily_gift_what(name: str) -> str:
@@ -20817,8 +20812,7 @@ def load_runtime_state() -> None:
             _record_outage(_alive, time.time())
             if _outages and _outages[-1][1] >= time.time() - 5:
                 _boot_info["down_secs"] = int(time.time() - _alive)
-                print(f"⏱️ Bot was down ~{int((time.time() - _alive) // 60)} min "
-                      f"(days with >=1h downtime don't break daily streaks)")
+                print(f"⏱️ Bot was down ~{int((time.time() - _alive) // 60)} min")
     except (TypeError, ValueError):
         _outages.clear()
     print(f"✅ Runtime state loaded "
