@@ -1540,6 +1540,17 @@ ANIMAL_DATA = {
     "Tibetan Brown Bear":   {"value": 75_000, "xp": 22500, "rarity": "legendary","emoji": "🐻"},
 }
 
+# Rare animals sell for far more than common ones, so the cheapest rare of a region beats an average perfect common.
+# Only the money: XP stays. The last three regions have no commons, so their step is smaller. Crates, bet limits, camp
+# and quests read the values below, so they follow by themselves.
+RARE_VALUE_X     = 2.2
+RARE_VALUE_X_TOP = 1.5
+RARE_TOP_BIOMES  = ("rainbow", "abyssal_depths", "celestial_peaks")
+for _b, _roster in BIOME_ANIMALS.items():
+    for _a in _roster:
+        if ANIMAL_DATA[_a]["rarity"] in ("rare", "epic", "legendary"):
+            ANIMAL_DATA[_a]["value"] = round(ANIMAL_DATA[_a]["value"] * (RARE_VALUE_X_TOP if _b in RARE_TOP_BIOMES else RARE_VALUE_X))
+
 # Fallback icon for any animal whose own "emoji" is blank (currently all of them),
 # so inventory / profile / record lines don't render a gap where an icon belongs.
 ANIMAL_EMOJI = EMOJI["animal_fallback"]
@@ -1763,6 +1774,23 @@ TOOLS = {
         "ammo_type": "nuke_only",
     },
 }
+
+# What a tool multiplies the MONEY of every hunted animal by (never XP, never the camp). Each tool earns more than the one
+# before it, best coin ammo bought and paid, with no sell boost and with +500% (tests/test_better_pay.py checks this).
+# The number drops where a tool starts to catch one more animal, so players are shown money per hunt, never this number.
+TOOL_PAY = {
+    "Bare Hands": 1.00, "Slingshot": 1.20, "Hunting Knife": 1.40, "Spear": 1.70,
+    "Shortbow": 1.25, "Longbow": 1.35, "Crossbow": 1.30, "Musket": 1.50,
+    "Hunting Rifle": 1.25, "Shotgun": 1.35, "Sniper Rifle": 1.45, "Tranq Gun": 1.95,
+    "Plasma Caster": 1.42, "Gravity Trap": 1.50, "Soul Snare": 1.58, "Void Bow": 1.65,
+    "Celestial Lance": 1.40, "Mythic Net": 1.50, "Dragon Cannon": 1.60, "Cosmic RPG": 1.50,
+    "Nuke Launcher": 1.00,
+}
+
+
+def tool_pay(tool_name: str) -> float:
+    return TOOL_PAY.get(tool_name, 1.0)
+
 
 BIOME_TOOL_TIER = {
     "village":             1,
@@ -3060,9 +3088,9 @@ MYTHIC_CREATURES = {
 
 # ── Cash-bounty rescale (2026-09-09) ────────────────────────────
 # `value` (the cash paid on a fight win) is retuned so the Celestial Peaks
-# roster pays a 10M base; every other biome keeps its relative shape, scaled by
+# roster pays a 20M base; every other biome keeps its relative shape, scaled by
 # the same factor. `xp` and `drop_value` (the sellable trophy) are untouched.
-MYTH_BOUNTY_PEAKS_BASE = 10_000_000
+MYTH_BOUNTY_PEAKS_BASE = 20_000_000
 _myth_top_value = max(c["value"] for c in MYTHIC_CREATURES.values())   # celestial_peaks
 _myth_bounty_scale = MYTH_BOUNTY_PEAKS_BASE / _myth_top_value
 for _c in MYTHIC_CREATURES.values():
@@ -3500,7 +3528,7 @@ COINFLIP_PAYOUT        = 2.0
 COINFLIP_WIN_CHANCE    = 0.475            # 47.5% x 2 = 95% return
 RPS_PAYOUT             = 2.0              # ties refund the stake
 RPS_ODDS               = (31, 33, 36)     # win / tie / lose weights -> 0.31*2 + 0.33*1 = 95% return
-GAMBLE_BET_PER_SCALE   = 400    # max bet = this many 'x' (crate_value_scale) ...
+GAMBLE_BET_PER_SCALE   = 250    # max bet = this many 'x' (crate_value_scale) ...
 GAMBLE_BET_FLOOR       = 5_000  # ... never below this ...
 GAMBLE_BET_WEALTH_PCT  = 0.02   # ... but at least this share of the player's balance (so the rich can still play)
 GAMBLE_MAX_WIN_MULT    = 12     # net profit on a single wager is capped at this x the max bet
@@ -3614,8 +3642,8 @@ CRATE_RARITY = {k: v["rarity"] for k, v in CRATE_TIERS.items()}
 
 CRATE_REWARDS = {
     "Common Crate": [
-        (36, "money",      {"min_x": 5,    "max_x": 20}),
-        (27, "money",      {"min_x": 10,   "max_x": 40}),
+        (36, "money",      {"min_x": 6,   "max_x": 25}),
+        (27, "money",      {"min_x": 12,   "max_x": 50}),
         (5,  "gems",       {"min": 3,            "max": 8}),
         (9,  "temp_boost", {"stat": "luck",  "amount": 10, "minutes": 15}),
         (9,  "temp_boost", {"stat": "sell",  "amount": 10, "minutes": 15}),
@@ -3630,8 +3658,8 @@ CRATE_REWARDS = {
         (4,  "item",       {"name": "Ammo Pouch",   "qty": 1, "bag": "items"}),
     ],
     "Uncommon Crate": [
-        (34, "money",      {"min_x": 10,   "max_x": 40}),
-        (23, "money",      {"min_x": 20,   "max_x": 80}),
+        (34, "money",      {"min_x": 12,   "max_x": 50}),
+        (23, "money",      {"min_x": 25,   "max_x": 100}),
         (6,  "gems",       {"min": 5,            "max": 12}),
         (11, "temp_boost", {"stat": "luck",  "amount": 15, "minutes": 30}),
         (11, "temp_boost", {"stat": "sell",  "amount": 15, "minutes": 30}),
@@ -3645,7 +3673,7 @@ CRATE_REWARDS = {
         (5,  "item",       {"name": "Scent Lure",   "qty": 1, "bag": "items"}),
     ],
     "Rare Crate": [
-        (23, "money",      {"min_x": 40,   "max_x": 160}),
+        (23, "money",      {"min_x": 50,   "max_x": 200}),
         (8,  "gems",       {"min": 8,            "max": 18}),
         (12, "temp_boost", {"stat": "luck",  "amount": 20, "minutes": 45}),
         (12, "temp_boost", {"stat": "sell",  "amount": 20, "minutes": 45}),
@@ -3664,7 +3692,7 @@ CRATE_REWARDS = {
         (3,  "item",       {"name": "Weather Vane",   "qty": 1, "bag": "items"}),
     ],
     "Epic Crate": [
-        (31, "money",      {"min_x": 60,   "max_x": 240}),
+        (31, "money",      {"min_x": 75,   "max_x": 300}),
         (10, "gems",       {"min": 12,           "max": 30}),
         (13, "temp_boost", {"stat": "luck",  "amount": 40, "minutes": 90}),
         (13, "temp_boost", {"stat": "sell",  "amount": 40, "minutes": 90}),
@@ -3682,7 +3710,7 @@ CRATE_REWARDS = {
         (3,  "item",       {"name": "Haul Wagon",    "qty": 1, "bag": "items"}),
     ],
     "Legendary Crate": [
-        (34, "money",      {"min_x": 150,  "max_x": 600}),
+        (34, "money",      {"min_x": 190,   "max_x": 750}),
         (12, "gems",       {"min": 20,           "max": 45}),
         (8,  "temp_boost", {"stat": "luck",  "amount": 60, "minutes": 120}),
         (8,  "temp_boost", {"stat": "sell",  "amount": 60, "minutes": 120}),
@@ -3702,7 +3730,7 @@ CRATE_REWARDS = {
         (3,  "item",       {"name": "Trail Map",        "qty": 1, "bag": "items"}),
     ],
     "Mythic Crate": [
-        (25, "money",      {"min_x": 400,  "max_x": 1_600}),
+        (25, "money",      {"min_x": 500,  "max_x": 2_000}),
         (15, "gems",       {"min": 40,           "max": 90}),
         (9,  "temp_boost", {"stat": "luck",  "amount": 100, "minutes": 180}),
         (9,  "temp_boost", {"stat": "sell",  "amount": 100, "minutes": 180}),
@@ -3740,9 +3768,9 @@ def crate_value_scale(level: int) -> int:
 # Hunting in person pays more than the same animal brought in by the idle camp, and every
 # level gained pays a cash bonus sized to the biome that level has unlocked. Neither touches
 # crate_value_scale, so crates, quests and bet caps keep their old size.
-ACTIVE_HUNT_SELL_MULT = 1.5
+ACTIVE_HUNT_SELL_MULT = 1.65
 ACTIVE_HUNT_XP_MULT   = 1.5
-LEVEL_UP_CASH_X       = 8      # catches' worth of ◈ per level gained
+LEVEL_UP_CASH_X       = 10     # catches' worth of ◈ per level gained
 
 
 # The camp lodge: something endless to spend ◈ on. Purely for show (camp screen + profile); it survives a prestige.
@@ -4960,7 +4988,7 @@ QUEST_TEMPLATES = [
         "icon":        emoji('money_bag'),
         "stat":        "money_earned_quest",
         "base_count":  100_000,   # fallback only; the real target is money_catches x crate_value_scale
-        "money_catches": 60,
+        "money_catches": 90,
         "base_xp":     600,
         "base_money":  8_000,
         # No max_count: a currency threshold scales with the player's actual
@@ -5091,7 +5119,7 @@ WEEKLY_QUEST_TEMPLATES = [
         "icon":        emoji('money_bag'),
         "stat":        "money_earned_quest",
         "base_count":  1_000_000,
-        "money_catches": 400,
+        "money_catches": 600,
         "base_xp":     3500,
         "base_money":  35_000,
         "bonus_gems":  5, "bonus_chance": 0.5,
@@ -5133,6 +5161,14 @@ def daily_quest_money(template_id: str, income_per_min: float) -> int:
         return 0
     lo, hi = QUEST_WEIGHT_RANGE
     return _round_nice(income_per_min * QUEST_DAY_INCOME_MIN / QUESTS_PER_DAY * max(lo, min(hi, base / _QUEST_BASE_MONEY_AVG)))
+
+
+# Each weekly quest pays this many minutes of the player's own Quick Hunt income, fixed when the quest is made.
+WEEKLY_QUEST_INCOME_MIN = 10
+
+
+def weekly_quest_money(income_per_min: float) -> int:
+    return _round_nice(income_per_min * WEEKLY_QUEST_INCOME_MIN)
 
 
 # A rare+ crate tier is only quested if at least this % of drops at the player's best biome are it

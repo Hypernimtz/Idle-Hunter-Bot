@@ -52,7 +52,7 @@ from game_data import (
     MARKET_TAX, MARKET_MAX_LISTINGS, MARKET_LISTING_HOURS, MARKET_PRICE_CAP_X, crate_average_money,
     MARKET_MIN_LEVEL, MARKET_MIN_AGE_DAYS,
     # Tools
-    TOOLS, get_tool_tier, can_hunt_biome, get_all_tools_sorted,
+    TOOLS, TOOL_PAY, tool_pay, get_tool_tier, can_hunt_biome, get_all_tools_sorted,
     tool_needs_ammo, get_tool_ammo_type, get_ammo_for_tool, ammo_compatible_with_tool, tool_emoji,
     # Ammo
     AMMO, AMMO_TYPE_TOOLS, AMMO_TYPE_LABELS, AMMO_MAX_STACK, ammo_emoji,
@@ -128,7 +128,7 @@ from game_data import (
     QUEST_TEMPLATES, QUEST_TIERS, QUESTS_PER_DAY, QUESTS_MAX,
     WEEKLY_QUEST_TEMPLATES, QUESTS_PER_WEEK, WEEKLY_QUESTS_MAX, DAILY_QUEST_MILESTONES,
     DAILY_QUEST_WEEKLY_TARGET, DAILY_QUEST_WEEKLY_GEMS,
-    LODGE_MIN_LEVEL, LODGE_STAGES, lodge_price, lodge_name, TOOL_MONEY_PRICE, TOOL_MONEY_PRESTIGE, generate_quest, daily_quest_money, biome_catch_value, roll_daily_quests, roll_weekly_quests, get_quest_tier,
+    LODGE_MIN_LEVEL, LODGE_STAGES, lodge_price, lodge_name, TOOL_MONEY_PRICE, TOOL_MONEY_PRESTIGE, generate_quest, daily_quest_money, weekly_quest_money, biome_catch_value, roll_daily_quests, roll_weekly_quests, get_quest_tier,
     # Tribe progression
     TRIBE_XP_HUNT, TRIBE_XP_HUNT_CAP_DAY, TRIBE_XP_HUNT_SLOW_EVERY, TRIBE_XP_HUNT_SLOW_CAP_DAY, TRIBE_XP_DAILY, TRIBE_XP_TASK,
     TRIBE_XP_TASK_CAP_DAY, TRIBE_XP_CONTRACT, TRIBE_LEVEL_CAP, tribe_xp_to_next,
@@ -294,14 +294,15 @@ IDLE_STACK_MULTIPLIER = 2
 # retired the old rosters but kept their ANIMAL_DATA rows for back-compat).
 _CATCHABLE_ANIMALS = {a for lst in BIOME_ANIMALS.values() for a in lst}
 
+PAY_VERSION           = 2      # raised when animals start to sell for more: the first catch of a species after that sets its record quietly
 HUNT_COOLDOWN         = 3
 MYTH_ENCOUNTER_BASE   = 0.005   # base per-hunt chance to meet a cryptid (before luck / event)
 MYTH_ENCOUNTER_LUCK   = 0.02    # extra chance approached asymptotically with luck
 MYTH_ENCOUNTER_MAX    = 0.05    # hard cap after luck + event multiplier
 MYTH_KILL_BASE        = 25      # base KILL success % (before tool tier / luck / difficulty)
 MYTH_RUN_BASE         = 50      # base clean-getaway % on flee
-MYTH_DEATH_LOSS_CASH  = 0.02    # losing the fight costs min(2% of cash, 3% of the bounty)
-MYTH_DEATH_LOSS_VALUE = 0.03
+MYTH_DEATH_LOSS_CASH  = 0.02    # losing the fight costs min(2% of cash, 1.5% of the bounty)
+MYTH_DEATH_LOSS_VALUE = 0.015
 
 # ── Mythic boss fight (turn-based) ──────────────────────────
 # The creature shows its next move and the right answer changes every round (FIGHT_TELLS /
@@ -1073,13 +1074,20 @@ def hunt_income_per_min(user_id: str) -> float:
     sell  = b.get("p_sell", 0) + b.get("t_sell", 0) + b.get("prestige_b", 0)
     luck  = b.get("p_luck", 0) + b.get("t_luck", 0) + b.get("prestige_b", 0) + TOOLS.get(tool, {}).get("boost_luck", 0)
     cd    = max(1.0, HUNT_COOLDOWN - VEHICLES.get(d.get("vehicle"), {}).get("boost_cd", 0))
-    return (biome_catch_value(biome) * TOOLS.get(tool, {}).get("multi_catch", 1) * ACTIVE_HUNT_SELL_MULT
+    return (biome_catch_value(biome) * TOOLS.get(tool, {}).get("multi_catch", 1) * tool_pay(tool) * ACTIVE_HUNT_SELL_MULT
             * (1 + sell / 100) * (1 + 2 * rare_catch_chance(luck)) * 60 / (cd + HUNT_CLICK_SEC))
 
 def explore_vehicle_mult(user_id: str) -> float:
     """A vehicle shortens only the Quick Hunt wait, so Explore's pay grows by what that is worth: about 2x Quick Hunt per
     minute with every vehicle (x1 without one, x1.8 with a Hovercraft)."""
     return (HUNT_COOLDOWN + HUNT_CLICK_SEC) / (min(HUNT_COOLDOWN, hunt_cooldown_s(user_id)) + HUNT_CLICK_SEC)
+
+def explore_pay(user_id: str, tool_name: str, hits: int = 1) -> tuple[float, float]:
+    """(money, XP) multiplier of ONE animal caught in Explore by a shot that covered `hits` animals."""
+    m = (explore_vehicle_mult(user_id) * TOOLS.get(tool_name, {}).get("multi_catch", 1)
+         * (1 + EXPLORE_MULTI_GAIN * (hits - 1)) / hits)
+    return EXPLORE_MONEY_MULT * m, EXPLORE_REWARD_MULT * m
+
 
 # ── CRATE LEVELS ──  Crate money scales with level, and a crate is worth what it was worth when you GOT it, so saving
 # crates up pays nothing extra. d["crate_lv"] = {crate: {level: count}}. Only level-ups raise a level, so it is enough
@@ -6643,7 +6651,7 @@ IDLE_CAPACITY_PER_UPGRADE  = 12
 IDLE_MAX_CAPACITY_UPGRADES = 15     # -> up to 195 slots
 IDLE_MAX_HUNTERS           = 12
 IDLE_BASE_CATCH_RATE       = 4.0    # catches / hour / hunter in a tier-1 biome
-IDLE_HAUL_VALUE_X          = 11     # ◈ (not XP) per camp animal, in ordinary catches: a full haul is worth about 10 minutes of the
+IDLE_HAUL_VALUE_X          = 15     # ◈ (not XP) per camp animal, in ordinary catches: a full haul is worth about 10 minutes of the
                                     # player's own hunting at every stage, because storage grows along with catches per hunt
 IDLE_STORAGE_COST          = 25_000 # first storage upgrade; each next one costs IDLE_STORAGE_COST_GROWTH times more
 IDLE_STORAGE_COST_GROWTH   = 1.65
@@ -8408,7 +8416,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
     total_val = 0
 
     # Hunting in person out-earns the same animal from the idle camp (ACTIVE_HUNT_*).
-    _sell_ev = ev_sell_mult() * world_mods["sell_mult"] * ACTIVE_HUNT_SELL_MULT
+    _sell_ev = ev_sell_mult() * world_mods["sell_mult"] * ACTIVE_HUNT_SELL_MULT * tool_pay(tool_name)
     _xp_ev   = ev_xp_mult()   * world_mods["xp_mult"] * theme_xp_mult(user_id) * ACTIVE_HUNT_XP_MULT   # Training Tuesday
     _rare_p  = min(RARE_CATCH_MAX_WORLD if world_mods["rare_mult"] > 1 else 1.0,
                    rare_catch_chance(luck_boost) * world_mods["rare_mult"]
@@ -8460,7 +8468,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
         _rarity   = ANIMAL_DATA.get(animal, {}).get("rarity", "common")
         _prior    = data[user_id].get("record", {}).get(animal)
         is_new_species  = _prior is None
-        is_personal_best = (not is_new_species and _prior.get("best", 0) > 0
+        is_personal_best = (not is_new_species and _prior.get("best", 0) > 0 and _prior.get("pv") == PAY_VERSION
                              and sell_value > _prior.get("best", 0))
         is_first_rare = (_rarity in ("rare", "epic")
                           and not data[user_id]["stats"].get("first_rare_ts"))
@@ -8469,11 +8477,10 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
 
         if forced_animal:                                       # Explore: paid per tool point, shared out over what one shot hit
             _n = max(1, len(_forced))
-            _pm = (EXPLORE_REWARD_MULT * explore_vehicle_mult(user_id) * TOOLS.get(tool_name, {}).get("multi_catch", 1)
-                   * (1 + EXPLORE_MULTI_GAIN * (_n - 1)) / _n)
+            _pm, _px = explore_pay(user_id, tool_name, _n)
         else:
-            _pm = 1
-        pay_val, pay_xp = int(sell_value * _pm), int(xp_earned * _pm)
+            _pm = _px = 1
+        pay_val, pay_xp = int(sell_value * _pm), int(xp_earned * _px)
         catches.append({"animal": animal, "sell_value": pay_val, "explore_mult": round(_pm, 1) if forced_animal else 1,
                         "xp_earned": pay_xp, "is_rare": is_rare,
                         "is_new_species": is_new_species,
@@ -8483,6 +8490,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
         total_val += pay_val
         data[user_id]["inv"].append(animal)
         record_catch(user_id, animal, tool_name, sell_value)
+        data[user_id]["record"][animal]["pv"] = PAY_VERSION
         _rs = data[user_id].setdefault("stats", {})
         _rs["race_catches"] = _rs.get("race_catches", 0) + 1       # hunted catches only (Hunt Race scoring)
         if tool_name not in data[user_id]["stats"].get("tools_used", []):
@@ -9207,9 +9215,10 @@ EXPLORE_FOX_CHANCE    = 0.012 # per step, once per expedition: a curious fox fol
 EXPLORE_FOX_FOLLOW    = 5
 EXPLORE_EASY_DIST     = (4, 5)   # the first animal of an expedition is a gentle one this far away
 EXPLORE_FIRST_DIST    = (2, 3)   # ...and on a player's very first expedition it stands in plain sight
-EXPLORE_REWARD_MULT   = 14    # money AND XP multiplier per catch in Explore, PER POINT of the tool's multi_catch. Classic Hunt pays
+EXPLORE_MONEY_MULT    = 16    # the money multiplier (XP has its own, next line)
+EXPLORE_REWARD_MULT   = 14    # XP multiplier per catch in Explore, PER POINT of the tool's multi_catch. Classic Hunt pays
                               # multi_catch animals per click; Explore pays one shot at a time and needs attention, so it pays
-                              # about 2x what the same minutes of Classic Hunt pay (measured with tests/sim_explore_income.py:
+                              # up to 2x what the same minutes of Classic Hunt pay (measured with tests/sim_explore_income.py:
                               # an Explore minute yields ~2.4 catches whatever the tool, a Classic minute ~17 x multi_catch)
 EXPLORE_MULTI_GAIN    = 0.5   # a shot that covers several animals pays each a bit less, but the shot as a whole more:
                               # total = one catch's pay x (1 + this x (animals hit - 1))
@@ -17474,8 +17483,10 @@ def quest_weekly_roll_if_needed(user_id: str):
     existing_templates = [q["template"] for q in active_quests if not q.get("claimed")]
     level  = d.get("level", 1)
     new_qs = roll_weekly_quests(level, existing_templates, _quest_tool_tier(user_id))
+    income = hunt_income_per_min(user_id)
     for q in new_qs:
         q["created_ts"] = now
+        q["money_reward"] = max(q["money_reward"], weekly_quest_money(income))
 
     new_qs = new_qs[:slots_free]
     d["weekly_quests"].extend(new_qs)
@@ -27877,7 +27888,7 @@ GIFT_GEMS_DAILY_CAP    = 500
 # level (crate_value_scale) — roomy for real friends, but a fresh account can't funnel a fortune,
 # and a freshly prestiged level-1 account can't take back a billion from an alt in one go: the
 # RECEIVER's cap is sized by the receiver's level too.
-GIFT_MONEY_DAILY_X     = 2000
+GIFT_MONEY_DAILY_X     = 1300
 GIFT_CONFIRM_TTL_S     = 600      # an unconfirmed /gift expires after 10 minutes
 
 
