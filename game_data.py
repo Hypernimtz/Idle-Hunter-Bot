@@ -6057,7 +6057,7 @@ HUNTERS_PATH_STEPS = [
      "reward": {"gems": 5}},
     {"key": "complete_quest",   "label": "Complete a quest",
      "emoji": "quests", "panel": "quests",
-     "hint": "Finish any one of your quests, then press **Claim**.",
+     "hint": "A quest is a small job. Finish one, then press **Claim all**.",
      "reward": {"money": 750}},
     {"key": "discover_5",       "label": "Discover 5 species",
      "emoji": "book", "panel": "hunt",

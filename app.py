@@ -8976,7 +8976,7 @@ def _gear_select_row(user_id: str, ctx: str, ref: str) -> dict | None:
     for n in owned[:25]:
         r = tool_role_info(n)
         opts.append({"label": f"{n} · {r['label']}"[:100], "emoji": emoji_partial(tool_emoji(n)), "value": n,
-                     "description": _clip(r["blurb"], 100), "default": n == equipped})
+                     "description": _clip(tool_shop_blurb(n), 100), "default": n == equipped})
     return {"type": 1, "components": [{"type": 3, "custom_id": f"hunt:gear:{ctx}:{ref}:{user_id}",
             "placeholder": "Swap gear (use another tool)", "min_values": 1, "max_values": 1, "flows": {}, "options": opts}]}
 
@@ -14773,7 +14773,7 @@ def build_onboarding_components(user_id: str, tour: int | None = None) -> list:
         body = (
             f"### {emoji('gift')} Pick a free gift\n"
             f"{got}"
-            "It helps you for 30 minutes. All three are good.\n\n" + lines
+            "The gift helps you for 30 minutes. All three are good.\n\n" + lines
         )
         rows = [{"type": 1, "components": [
             _onb_btn(user_id, f"pack:{k}", STARTER_PACKS[k]["label"], 2, STARTER_PACKS[k]["emoji"])
@@ -15387,7 +15387,7 @@ def build_equip_components(user_id: str) -> list:
         menus.append(menu("equip", "Change tool", [
             {"label": f"{t} · Power {get_tool_tier(t)}" + (f" · {tool_role_info(t)['label']}" if FEATURE_GEAR_ROLES else ""), "value": t,
              "emoji": emoji_partial(tool_emoji(t)), "default": t == tool,
-             "description": _clip(tool_role_info(t)["blurb"] if FEATURE_GEAR_ROLES else TOOLS[t]["description"], 100)} for t in owned]))
+             "description": _clip(tool_shop_blurb(t) if FEATURE_GEAR_ROLES else TOOLS[t]["description"], 100)} for t in owned]))
     if my_ammo:
         menus.append(menu("ammo_equip", f"Load {kind.lower()}", [
             {"label": f"{a} ×{inv[a]:,}", "value": a, "emoji": emoji_partial(ammo_emoji(a)), "default": a == ammo,
@@ -17566,7 +17566,7 @@ def build_gamble_menu(user_id: str) -> list:
         f"### {_gi('dice')}Gamble\n"
         f"Balance: **◈ {data[user_id]['money']:,}**\n"
         f"Bet limit: **◈ {gamble_max_bet(user_id):,}** (it grows with your level)\n\n"
-        f"Choose a game. The odds are shown before you play, and they always lean a little to the house."
+        f"Choose a game. The odds are shown before you play, and most players lose a little over time."
     )
     btns = [{"type": 2, "style": 1, "label": lbl, "emoji": emoji_partial(ico), "custom_id": f"gamble:menu:{g}:{user_id}"}
             for g, (lbl, ico, _, _) in GAMBLE_INFO.items()]
@@ -18063,7 +18063,7 @@ def build_help_start_components(user_id: str, cat: int | None = None) -> list:
     else:
         cat = None
         body = (f"### {emoji('book')} Start here\n"
-                "Hunt animals, sell them, buy a better tool, repeat. Everything else opens up as you level.")
+                "Hunt animals, sell them, buy a better tool, repeat. Everything else opens when you level up.")
         first = None
     go = [{"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
           {"type": 2, "style": 1, "label": "Daily Reward", "emoji": emoji_partial("gift"), "custom_id": f"nav:daily:{user_id}"},
