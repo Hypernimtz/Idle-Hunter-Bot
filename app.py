@@ -98,7 +98,7 @@ from game_data import (
     TRACK_DOUBT_IF_MISLED, TRACK_DOUBT_IF_TRUE, TRACK_DOUBT_LINES, TRACK_SQUALL_RISK,
     FIGHT_TELLS, FIGHT_REPLIES, FIGHT_STYLES, CREATURE_FIGHT_STYLE, FIGHT_BLUR_HINT, FIGHT_HINTS_UNTIL,
     FIGHT_CORNERED_BELOW, FIGHT_CORNERED_DMG, FIGHT_CORNERED_OPENS, FIGHT_CORNERED_BLUR, fight_next_tell,
-    BIOME_RULES, biome_rule, biome_rule_line, ROLE_INFO, tool_role, tool_role_info, EXPLORE_ART,
+    BIOME_RULES, biome_rule, biome_rule_line, ROLE_INFO, tool_role, tool_role_info, tool_shop_blurb, EXPLORE_ART,
     EXPLORE_PROPS, EXPLORE_BIOME_PROPS, EXPLORE_BIG_ALWAYS, EXPLORE_BIG_SOMETIMES, EXPLORE_KIND_ART, EXPLORE_STAMPS,
     EXPLORE_GROUND, EXPLORE_GROUND_LAVA, EXPLORE_GROUND_WATER, EXPLORE_REALM_GROUND, EXPLORE_LANDMARK_PERMILLE_BY,
     HALLOWEEN_BIOME, HALLOWEEN_CANDY_DAILY_CAP, HALLOWEEN_TITLES,
@@ -1877,7 +1877,7 @@ def _ev3_buy(uid: str, spec: dict, idx: int) -> str:
     if idx in st["bought"]:
         return f"{emoji('cross_mark')} You already bought that."
     if _ev3_balance(st) < it["cost"]:
-        return f"{emoji('cross_mark')} Not enough {spec['token'][1]}s."
+        return f"{emoji('cross_mark')} Not enough {_token_name(spec)}."
     if it.get("crate"):
         if st["crates"] >= spec.get("crates", 0):
             return f"{emoji('cross_mark')} This event's crate limit is reached."
@@ -2168,7 +2168,7 @@ def _ev3_clue_answer(uid: str, ev: dict, spec: dict, slot: int, value: str) -> d
         cs["pts"] = pts
         lines = _ev3_award(uid, spec, pts)
         name = BIOME_NAMES.get(puz["answer"], puz["answer"])
-        return {"msg": f"{emoji('check_mark')} **Correct — {name}!** You needed **{cs['n']}** clue(s): **+{pts} {spec['token'][1]}{'s' if pts != 1 else ''}**.", "lines": lines}
+        return {"msg": f"{emoji('check_mark')} **Correct — {name}!** You needed **{cs['n']}** clue(s): **+{pts} {_token_name(spec, pts)}**.", "lines": lines}
     name = BIOME_NAMES.get(puz["answer"], puz["answer"])
     return {"msg": f"{emoji('cross_mark')} Not quite — it was **{name}**. Try tomorrow's.", "lines": []}
 
@@ -2259,7 +2259,7 @@ def _ev3_pick_open(uid: str, ev: dict, spec: dict, slot: int) -> dict:
             tokens = 8
     if tokens:
         got = min(tokens, spec["token_cap"] - st["prog"])
-        bits.append(f"**{got} {spec['token'][1]}{'s' if got != 1 else ''}**" if got > 0 else "(you've hit this event's token budget)")
+        bits.append(f"**{got} {_token_name(spec, got)}**" if got > 0 else "(you've hit this event's token budget)")
         lines += _ev3_award(uid, spec, tokens)
     days = _ev3_days_total(spec)
     if st["opened"] >= days and "box_all" not in st["claimed"]:
@@ -2537,6 +2537,12 @@ def _ev3_reward_label(r: dict) -> str:
     return " + ".join(bits) or "a reward"
 
 
+def _token_name(spec: dict, n: int = 2) -> str:
+    """'3 clues', '1 clue', '3 firewood'."""
+    noun = spec["token"][1]
+    return noun if n == 1 or noun == "firewood" else noun + "s"
+
+
 def _ev3_howto(spec: dict, *, compact: bool = False) -> str:
     """What to do, how it finishes and what it pays — shown on the event panel so nobody has to guess."""
     tok = spec["token"][0]
@@ -2559,7 +2565,7 @@ def _ev3_howto(spec: dict, *, compact: bool = False) -> str:
     if limits:
         lines.append("-# Daily limit: " + ", ".join(limits) + ".")
     if spec.get("shop"):
-        lines.append(f"-# Spend {spec['token'][1]}s in the **Shop** (button below) on cosmetics. Nothing here changes your income.")
+        lines.append(f"-# Spend {_token_name(spec)} in the **Shop** (button below) on cosmetics. Nothing here changes your income.")
     return "\n".join(lines)
 
 
@@ -2815,14 +2821,14 @@ def _build_ev3_panel(uid: str, ev: dict, spec: dict, *, reserve: int = 0) -> lis
 def _build_ev3_shop(uid: str, spec: dict, note: str = "") -> list:
     st = _ev3_st(uid)
     rows = [{"type": 10, "content": f"### {spec['emoji']} {spec['name']} — Shop\n"
-                                    f"-# You have **{_ev3_balance(st)}** {spec['token'][1]}s. Cosmetics only"
+                                    f"-# You have **{_ev3_balance(st)}** {_token_name(spec)}. Cosmetics only"
                                     f"{' (plus one capped crate)' if spec.get('crates') else ''} — tokens can't be traded or converted.\n"
                                     + (f"\n{note}" if note else "")},
             {"type": 14, "divider": True, "spacing": 1}]
     for i, it in enumerate(spec.get("shop", [])):
         bought = i in st["bought"]
         can = _ev3_balance(st) >= it["cost"] and not bought
-        rows.append({"type": 9, "components": [{"type": 10, "content": f"**{it['label']}** — {it['cost']} {spec['token'][1]}s"
+        rows.append({"type": 9, "components": [{"type": 10, "content": f"**{it['label']}** — {it['cost']} {_token_name(spec)}"
                                                                        + (" · ✅ owned" if bought else "")}],
                      "accessory": {"type": 2, "style": 1 if can else 2, "label": "Buy",
                                    "custom_id": f"ev3:buy:{i}:{uid}", "disabled": not can}})
@@ -2958,7 +2964,7 @@ async def _handle_ev3(interaction: discord.Interaction, parts: list, values: lis
                             else f"{emoji('cross_mark')} **You had to turn back.**")
                     st = _ev3_st(owner_id)
                     st["lastres"] = (f"{head} {out['text']}\n{mA}: **{out['a']}** · {mB}: **{out['b']}** → "
-                                     f"**+{out['pts']} {spec['token'][1]}{'s' if out['pts'] != 1 else ''}**"
+                                     f"**+{out['pts']} {_token_name(spec, out['pts'])}**"
                                      + (" ✨ *flawless*" if out["flawless"] else "")
                                      + (f"\n-# Your run: " + " → ".join(out["journey"]) if out.get("journey") else ""))
                 res["lines"] = out.get("lines", [])
@@ -7487,8 +7493,57 @@ async def maybe_send_hunt_tip(interaction: discord.Interaction, result: dict) ->
     private followup rather than crowding the hunt panel itself."""
     tip = result.get("tip")
     if not tip:
+        await maybe_send_feature_note(interaction, str(interaction.user.id), result)
         return
     await send_ephemeral_v2(interaction, f"{emoji('tip')} **Tip:** {tip}", 0x3498DB)
+
+
+FEATURE_NOTE_GAP_S = 600      # at least this long between two "new for you" lines
+
+
+def _feature_notes(user_id: str) -> list:
+    """(key, is it time?, the line, button label, button id): shown once each, the first that fits."""
+    d = data[user_id]
+    hunts, lvl = d.get("stats", {}).get("lifetime_hunts", 0), d.get("level", 1)
+    return [
+        ("explore", FEATURE_EXPLORE and 10 <= hunts < 200 and not explore_enabled(user_id) and not d.get("explore"),
+         "🧭 **Want to walk while you hunt?** Explore Mode puts you on a small map: move, aim, fire. Switch back any time.",
+         "Try Explore Mode", f"explore:on:{user_id}"),
+        ("camp", 5 <= lvl < 20 and not d.get("idle", {}).get("stacks", 0),
+         f"{emoji('idle_camp')} **New for you: Hunting Camp.** Station a hunter for ◈ {IDLE_COST:,} and they catch animals while you're away.",
+         "Open Camp", f"nav:idle:{user_id}"),
+        ("trophies", HUNTERS_PATH_MYTH_LEVEL <= lvl < 30 and not d.get("myth_items"),
+         f"{emoji('trophy')} **New for you: trophies.** Beat a Mythical creature and keep its trophy: use it for a boost that lasts hours.",
+         "Open Collection", f"nav:guide:{user_id}"),
+        ("party", 20 <= lvl < 35,
+         f"{emoji('tribe')} **New for you: hunting parties.** Hunt the same region as a tribemate within {TRIBE_PARTY_WINDOW_MIN} minutes "
+         "and rare animals show up more.", "Open Tribe", f"nav:tribe:{user_id}"),
+    ]
+
+
+def next_feature_note(user_id: str, result: dict) -> tuple | None:
+    """The one-time line to show after this hunt, marked as shown. Never next to a tip or a Beginner Track reward,
+    never to someone who has prestiged (they know the game), and never two close together."""
+    d = data.get(user_id)
+    if not d or onboarding_active(user_id) or d.get("prestige", 0) or result.get("tip") \
+            or (result.get("hunters_path_result") or {}).get("newly_done"):
+        return None
+    seen, now = d.setdefault("feature_notes", {}), time.time()
+    if now - max(seen.values(), default=0) < FEATURE_NOTE_GAP_S:
+        return None
+    note = next((n for n in _feature_notes(user_id) if n[0] not in seen and n[1]), None)
+    if note:
+        seen[note[0]] = int(now)
+        mark_user_dirty(user_id)
+    return note
+
+
+async def maybe_send_feature_note(interaction: discord.Interaction, user_id: str, result: dict) -> None:
+    note = next_feature_note(user_id, result)
+    if note:
+        await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
+            {"type": 10, "content": note[2]},
+            {"type": 1, "components": [{"type": 2, "style": 1, "label": note[3], "custom_id": note[4]}]}]}], ephemeral=True)
 
 # ─────────────────────────────────────────────
 # MAIL NOTIFICATION
@@ -7617,6 +7672,24 @@ def travel_time_min(from_biome: str, to_biome: str) -> int:
     mins = max(1, min(TRAVEL_MAX_MIN, round(abs(a - b) * (TRAVEL_MAX_MIN / 100.0))))
     return max(1, round(mins * theme_travel_mult()))      # Explorer's Monday: half the time
 
+FIRST_TRIP_MIN = 2
+
+
+def first_trip(user_id: str) -> bool:
+    """The very first trip of an account is a quick one. ``first_trip_used`` survives a prestige; players who
+    prestiged or hunted in a second region before this existed have had their first trip already."""
+    d = data[user_id]
+    if (d.get("travel") or {}).get("first") and is_traveling(user_id):
+        return True                                       # changing your mind on the way doesn't use it up
+    return not (d.get("first_trip_used") or d.get("prestige", 0) or len(d.get("guide_seen", [])) >= 2)
+
+
+def trip_minutes(user_id: str, dest: str) -> int:
+    """How long a trip from here to ``dest`` takes this player: what the screens show and start_travel uses."""
+    mins = travel_time_min(data[user_id]["biome"], dest)
+    return min(mins, FIRST_TRIP_MIN) if first_trip(user_id) else mins
+
+
 def is_traveling(user_id: str) -> bool:
     t = data[user_id].get("travel")
     return bool(t and time.time() < t.get("arrive_ts", 0))
@@ -7641,7 +7714,9 @@ def start_travel(user_id: str, dest: str) -> dict:
     the new travel dict. Re-routing mid-trip restarts the clock from the origin
     biome (the last place actually stood on)."""
     origin = data[user_id]["biome"]
-    mins   = travel_time_min(origin, dest)
+    mins   = trip_minutes(user_id, dest)
+    first  = first_trip(user_id)
+    data[user_id]["first_trip_used"] = True
     now    = time.time()
     prev   = data[user_id].get("travel")
     rerouting = bool(prev and now < prev.get("arrive_ts", 0))
@@ -7661,6 +7736,8 @@ def start_travel(user_id: str, dest: str) -> dict:
                 "arrive_ts": now, "mins": 0}
     tr = {"dest": dest, "origin": origin, "depart_ts": now,
           "arrive_ts": now + mins * 60, "mins": mins}
+    if first:
+        tr["first"] = True
     data[user_id]["travel"] = tr
     mark_user_dirty(user_id)
     return tr
@@ -11364,9 +11441,6 @@ def build_explore_info_components(user_id: str, image: bool = True) -> list:
     rng = tool_range(tool)
     cap = _ex_cap(tool)
     odds = " · ".join(f"{k} tile{'s' if k != 1 else ''} **{round(_ex_hit_chance(tool, k) * 100)}%**" for k in range(1, rng + 1))
-    by_shape: dict = {}
-    for n in TOOLS:
-        by_shape.setdefault(SHAPE_NAMES[tool_shape(n)[0]], []).append(n)
     st = _ex_state(user_id)
     x0, y0, x1, y1 = _ex_bounds(st)
     role = tool_role_info(tool)
@@ -11375,7 +11449,6 @@ def build_explore_info_components(user_id: str, image: bool = True) -> list:
         f"🗺 This map is **{x1 - x0 + 1}×{y1 - y0 + 1}** tiles",
         region_goal_line(user_id), next_goal_line(user_id)) if ln)
     trip = "\n".join(dict.fromkeys(trip.split("\n")))          # the next goal is often the region itself
-    others = "\n".join(f"-# **{k}:** " + (", ".join(v) if len(v) <= 8 else ", ".join(v[:8]) + " …") for k, v in by_shape.items())
     blocks: list = [{"type": 10, "content": f"### 🎯 {tool} — {SHAPE_NAMES[shape]}"}]
     if image:
         blocks.append({"type": 12, "items": [{"media": {"url": "attachment://range.png"},
@@ -11384,30 +11457,15 @@ def build_explore_info_components(user_id: str, image: bool = True) -> list:
         {"type": 14, "divider": False, "spacing": 2},
         {"type": 10, "content": f"**{shape_blurb(tool)}**\n"
                                 f"Reach **{rng}** tile{'s' if rng != 1 else ''} · up to **{cap}** animal{'s' if cap != 1 else ''} per shot.\n"
-                                f"**Hit chance** (each animal rolls on its own distance): {odds} (never below 35%)."},
+                                f"**Hit chance:** {odds}"},
         {"type": 10, "content": trip},
         {"type": 14, "divider": True, "spacing": 2},
-        {"type": 10, "content": "**On the map**\n"
-                                "- 🟡 **Yellow circle** — your target. **Fire** aims your weapon at it by itself; tap **Target** to switch.\n"
-                                "- 🟧 **Orange tiles** — exactly what the next shot will hit.\n"
-                                "- 🟨 **Yellow outlines** — tiles you can step onto.\n"
-                                "- ⚪ A faint circle: in view but out of reach — walk closer. Animals tire when they run and stop to graze.\n"
-                                "- 🌿 Bushes hide an animal until you're next to it. Walk onto 🎒 bags, 🫐 berries, ⛺ camps, 🗿 monuments, 🌼 clearings and chests.\n"
-                                "- 🔫 Every animal a shot covers costs one round and every shot (hit or miss) uses your cooldown."},
-        {"type": 10, "content": "**The land bites back (a little)**\n"
-                                "- 🧊 Ice slides you one more tile · ♨️ steam vents, 🌫️ mud and 🏔️ snowdrifts throw you back to where you were\n"
-                                "- 🌵🌋 prickly cactus and hot rock hurt when you bump them · molten lava costs 5 HP (it never knocks you out)\n"
-                                "- 🌿 reeds, ferns and bushes hide animals until you're beside them · water can't be crossed\n"
-                                "- ✨ glowing coral, crystals and arches show where animals are; some landmarks give a small find or a discovery stamp. "
-                                "Each one only pays out once."},
-        {"type": 10, "content": "**Weather**\n"
-                                "- 🌦️🌧️🌊 drizzle / rain / monsoon: animals bolt less (aim −3% to −5%) · ⛈️⚡ storms: they bolt more, aim −6% to −8%, a thunderbolt can scatter them\n"
-                                "- 🌫️🌁 fog / mist: you only see animals within 2 / 3 tiles · 🏜️ sandstorm: within 3, aim −4% · 🌬️ blizzard: within 2, tracks last longer\n"
-                                "- ❄️ snow: tracks last 2 steps longer · 🔥 heatwave: animals tire sooner · 🌨️ hail, 💨 gale, 🌋 ashfall, 🌕 blood moon: small aim changes\n"
-                                "- ✨ aurora, ☄️ meteor shower and 🌤️ clear skies are just pretty\n"
-                                "-# The sky of each region changes every 10 minutes. It never changes what a catch pays."},
-        {"type": 14, "divider": False, "spacing": 1},
-        {"type": 10, "content": f"**Every tool's shape**\n{others}"},
+        {"type": 10, "content": "- 🟡 **Yellow circle**: your target. **Fire** aims by itself, **Target** switches.\n"
+                                "- 🟧 **Orange tiles**: what the shot will hit. Each animal in them uses one round.\n"
+                                "- 🟨 **Yellow outlines**: where you can step.\n"
+                                "- 🌿 Bushes hide animals until you're next to them. Walk onto bags, berries, camps and chests to use them.\n"
+                                "- 🌵 Cactus and hot rock hurt a little, and water can't be crossed.\n"
+                                "-# Weather changes your aim or view a little, never what a catch pays."},
     ]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": blocks}]
 
@@ -12178,25 +12236,27 @@ def three_goals_lines(user_id: str) -> list[str]:
 # real the moment it completes — see HUNTERS_PATH_STEPS[i]["reward"].
 
 def _hunters_path_done_flags(user_id: str) -> list[bool]:
+    """Done or not for every step, in the order of HUNTERS_PATH_STEPS."""
     d = data.get(user_id, {})
     stats = d.get("stats", {})
     tools_used = set(stats.get("tools_used", []))
     record = d.get("record", {})
     village_animals = set(BIOME_ANIMALS.get("village", []))
-    return [
-        bool(set(d.get("owned_tools", [])) - {"Bare Hands"}),         # buy_tool
-        bool(tools_used - {"Bare Hands"}),                            # hunt_with_tool
-        bool(d.get("last_daily_date")),                               # claim_daily
-        bool(stats.get("first_quest_claim_ts")),                      # complete_quest
-        len(record) >= 5,                                             # discover_5
-        stats.get("crates_opened", 0) >= 1,                           # open_crate
-        len(d.get("guide_seen", [])) >= 2,                            # travel
-        any(a not in village_animals for a in record),               # catch_new_region
-        d.get("idle", {}).get("stacks", 0) > 0,                       # start_camp
-        stats.get("idle_collects", 0) >= 1,                           # check_camp
-        bool(stats.get("first_rare_ts")),                             # first_rare
-        stats.get("myth_encounters", 0) >= 1,                         # myth_lead
-    ]
+    done = {
+        "buy_tool":         bool(set(d.get("owned_tools", [])) - {"Bare Hands"}),
+        "hunt_with_tool":   bool(tools_used - {"Bare Hands"}),
+        "claim_daily":      bool(d.get("last_daily_date")),
+        "complete_quest":   bool(stats.get("first_quest_claim_ts")),
+        "discover_5":       len(record) >= 5,
+        "open_crate":       stats.get("crates_opened", 0) >= 1,
+        "travel":           len(d.get("guide_seen", [])) >= 2,
+        "catch_new_region": any(a not in village_animals for a in record),
+        "start_camp":       d.get("idle", {}).get("stacks", 0) > 0,
+        "check_camp":       stats.get("idle_collects", 0) >= 1,
+        "first_rare":       bool(stats.get("first_rare_ts")),
+        "myth_lead":        stats.get("myth_encounters", 0) >= 1,
+    }
+    return [done[s["key"]] for s in HUNTERS_PATH_STEPS]
 
 def hunters_path_active(user_id: str) -> bool:
     if not FEATURE_HUNTERS_PATH:
@@ -12223,7 +12283,8 @@ def hunters_path_myths_allowed(user_id: str) -> bool:
         return True
     if data[user_id].get("level", 1) >= HUNTERS_PATH_MYTH_LEVEL:      # ordinary progression unlocks them too
         return True
-    return hunters_path_current_step(user_id) >= HUNTERS_PATH_MYTH_UNLOCK_STEP
+    keys = [s["key"] for s in HUNTERS_PATH_STEPS]
+    return _hunters_path_done_flags(user_id)[keys.index(HUNTERS_PATH_MYTH_UNLOCK_STEP)]
 
 def _grant_hunters_path_reward(user_id: str, step: dict) -> str:
     """Pay out one step's reward, return a short display line for the toast."""
@@ -12317,7 +12378,13 @@ def beginner_objective(user_id: str) -> dict | None:
         if d.get("level", 1) < lvl:
             hint = f"New regions open at **level {lvl}** (you're level {d.get('level', 1)}). Keep hunting."
             go, go_label = f"hunt:again:{user_id}", "Hunt"
-    return {"index": i, "total": len(HUNTERS_PATH_STEPS), "step": step, "label": step["label"],
+    elif key == "start_camp" and d.get("money", 0) < IDLE_COST:
+        hint = f"Your first hunter costs **◈ {IDLE_COST:,}** (you have ◈ {d.get('money', 0):,}). Hunt and sell."
+        go, go_label = f"hunt:again:{user_id}", "Hunt"
+    elif key == "check_camp" and not idle_pending_preview(user_id):
+        hint = "Your camp catches its first animal in about 15 minutes. Keep hunting meanwhile."
+        go, go_label = f"hunt:again:{user_id}", "Hunt"
+    return {"index": sum(_hunters_path_done_flags(user_id)), "total": len(HUNTERS_PATH_STEPS), "step": step, "label": step["label"],
             "hint": hint, "reward": _reward_bits(step.get("reward") or {}), "go": go, "go_label": go_label}
 
 def hunters_path_line(user_id: str) -> str:
@@ -14738,9 +14805,11 @@ def _travel_confirm_components(user_id: str, biome_key: str) -> list:
     select on /world, and the 'Travel Now' button on world-condition / global
     sighting announcements alike — so a stray click never commits a hunter to
     a multi-minute trip by accident."""
-    mins = travel_time_min(data[user_id]["biome"], biome_key)
+    mins = trip_minutes(user_id, biome_key)
     r = biome_region(biome_key)
     trip_line = "You're already here — hunt away." if mins <= 0 else f"~{mins} min · no hunting or camp collection until you land."
+    if mins > 0 and first_trip(user_id):
+        trip_line += "\n-# Your first trip is a quick one. Later trips take longer the farther you go."
     body = (
         f"### {emoji('plane')} Travel to {BIOME_EMOJIS.get(biome_key,'')} {BIOME_NAMES.get(biome_key, biome_key)}?\n"
         f"-# {r['region']}, {r['continent']}\n\n"
@@ -14772,7 +14841,7 @@ def _biome_select_row(user_id: str) -> dict:
         r          = biome_region(biome_key)
         locked     = user_level < lvl_req
         needs_tool = tool_tier < BIOME_TOOL_TIER.get(biome_key, 1)
-        mins       = travel_time_min(current_biome, biome_key)
+        mins       = trip_minutes(user_id, biome_key)
         # Option descriptions are plain text — no custom-emoji markup here.
         if locked:
             desc = f"Unlocks at Level {lvl_req}"
@@ -15370,7 +15439,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                          if FEATURE_GEAR_ROLES else "")
             content = (f"{t['emoji']} **{name}** · {status_line}\n"
                        f"-# Tier {t['tier']}{_role_tag} · {detail_line}"
-                       + (f"\n-# {tool_role_info(name)['blurb']}" if FEATURE_GEAR_ROLES else ""))
+                       + (f"\n-# {tool_shop_blurb(name)}" if FEATURE_GEAR_ROLES else ""))
             accessory = {"type": 2, "style": acc_style,
                 "label": acc_label,
                 "custom_id": f"shop:tool_buy_acc:{name}:{user_id}",
@@ -18043,16 +18112,69 @@ def build_rps_panel(user_id: str, state: str = "pick", result: dict = None) -> l
 
 HELP_PER_PAGE = 12
 
-def build_help_components(user_id: str, page: int = 0) -> list:
-    cmds  = sorted(bot.tree.get_commands(), key=lambda c: c.name)
-    rows  = []
-    for c in cmds:
-        if isinstance(c, app_commands.Group):
-            for sub in sorted(c.commands, key=lambda s: s.name):
-                rows.append(f"`/{c.name} {sub.name}` — {sub.description or 'No description'}")
-        else:
-            rows.append(f"</{c.name}:{COMMAND_ID.get(c.name,'0')}> — {c.description or 'No description'}")
+# The categories on the first /help page: (name, emoji, commands). A command that isn't registered is simply left out,
+# and everything else is still under "All commands".
+HELP_CATEGORIES = [
+    ("Hunting",          "🏹", ["hunt", "equip", "world", "idle", "guide", "record", "log", "session start"]),
+    ("Money & items",    "💰", ["inventory", "shop", "balance", "craft", "use", "market browse", "market sell", "gift"]),
+    ("Daily & goals",    "🎯", ["daily", "quests daily", "quests weekly", "season view", "events", "vote", "progression", "prestige"]),
+    ("Tribe & friends",  "🤝", ["tribe menu", "tribe create", "expedition", "servergoal", "fight challenge", "leaderboard", "refer"]),
+    ("Games of chance",  "🎲", ["gamble menu", "lottery"]),
+    ("You & support",    "⚙️", ["profile", "settings", "tutorial", "info", "rules", "report", "suggest", "invite"]),
+]
+_STAFF_COMMAND_NAMES = {"bot", "giveaway", "inspect", "updates", "showcmd"}
 
+
+def _help_commands() -> list[tuple[str, str]]:
+    """(full name, description) of every command, the staff ones last."""
+    out = []
+    for c in sorted(bot.tree.get_commands(), key=lambda c: (c.name in _STAFF_COMMAND_NAMES, c.name)):
+        subs = sorted(c.commands, key=lambda s: s.name) if isinstance(c, app_commands.Group) else [None]
+        for s in subs:
+            out.append((f"{c.name} {s.name}" if s else c.name, (s or c).description or "No description"))
+    return out
+
+
+def _help_category_row(user_id: str, chosen: int | None = None) -> dict:
+    return {"type": 1, "components": [{"type": 3, "custom_id": f"help:cat:{user_id}", "min_values": 1, "max_values": 1,
+        "placeholder": "What do you want to know about?",
+        "options": [{"label": name, "value": str(i), "emoji": {"name": e}, "default": i == chosen}
+                    for i, (name, e, _) in enumerate(HELP_CATEGORIES)]}]}
+
+
+def build_help_start_components(user_id: str, cat: int | None = None) -> list:
+    """/help: where to start, plus one category at a time. The full list is one button away."""
+    if cat is not None and 0 <= cat < len(HELP_CATEGORIES):
+        name, icon, names = HELP_CATEGORIES[cat]
+        desc = dict(_help_commands())
+        body = f"### {icon} {name}\n" + "\n".join(f"`/{n}` — {desc[n]}" for n in names if n in desc)
+        first = {"type": 2, "style": 2, "label": "◀ Start here", "custom_id": f"help:start:{user_id}"}
+    else:
+        cat = None
+        body = (f"### {emoji('book')} Start here\n"
+                "Hunt animals, sell them, buy a better tool, repeat. Everything else opens up as you level.")
+        first = None
+    go = [{"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
+          {"type": 2, "style": 1, "label": "Daily Reward", "emoji": emoji_partial("gift"), "custom_id": f"nav:daily:{user_id}"},
+          {"type": 2, "style": 1, "label": "Quests", "emoji": emoji_partial("quests"), "custom_id": f"nav:quests:{user_id}"}]
+    if hunters_path_active(user_id):
+        go.append({"type": 2, "style": 1, "label": "Beginner Track", "emoji": emoji_partial("world_map"),
+                   "custom_id": f"nav:hpath:{user_id}"})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": body},
+        *([] if first else [{"type": 1, "components": go}]),
+        {"type": 14, "divider": True, "spacing": 1},
+        _help_category_row(user_id, cat),
+        {"type": 1, "components": [
+            *([first] if first else []),
+            {"type": 2, "style": 2, "label": "All commands", "custom_id": f"help:all:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]},
+    ]}]
+
+
+def build_help_components(user_id: str, page: int = 0) -> list:
+    """The full command list, a page at a time."""
+    rows = [f"`/{n}` — {d}" for n, d in _help_commands()]
     total_pages = max(1, (len(rows) + HELP_PER_PAGE - 1) // HELP_PER_PAGE)
     page        = max(0, min(page, total_pages - 1))
     page_rows   = rows[page * HELP_PER_PAGE:(page + 1) * HELP_PER_PAGE]
@@ -18075,7 +18197,7 @@ def build_help_components(user_id: str, page: int = 0) -> list:
         {"type": 10, "content": content},
         {"type": 14, "divider": True, "spacing": 1},
         nav_row,
-        _back_row(user_id),
+        {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Start here", "custom_id": f"help:start:{user_id}"}]},
     ]}]
 
 # ─────────────────────────────────────────────
@@ -19663,8 +19785,7 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
     elif panel == "mail":
         await smart_update_v2(interaction, build_mail_components(user_id, "tribe"))
     elif panel == "help":
-        _help_page[user_id] = 0
-        await smart_update_v2(interaction, build_help_components(user_id, 0))
+        await smart_update_v2(interaction, build_help_start_components(user_id))
     elif panel in ("crates", "craft"):
         await smart_update_v2(interaction, build_craft_components(user_id))
     elif panel == "update":
@@ -20699,7 +20820,7 @@ _CROSS_USER_PANELS = {
     "mail":           lambda uid, it: build_mail_components(uid),
     "lb":             lambda uid, it: build_leaderboard_v2_components(uid, it.guild),
     "rules":          lambda uid, it: build_rules_components(uid, 0),
-    "help":           lambda uid, it: build_help_components(uid, 0),
+    "help":           lambda uid, it: build_help_start_components(uid),
     "update":         lambda uid, it: build_update_components(uid),
     "tutorial_guide": lambda uid, it: build_tutorial_guide_components(uid, 0),
     "record_cmd":     lambda uid, it: build_record_standalone_v2_components(uid, uid, 0),
@@ -21005,7 +21126,14 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
-        if parts[1] == "prev":
+        if parts[1] in ("start", "cat"):
+            vals = (interaction.data or {}).get("values") or []
+            cat = int(vals[0]) if parts[1] == "cat" and vals and str(vals[0]).isdigit() else None
+            await smart_update_v2(interaction, build_help_start_components(owner_id, cat))
+            return
+        if parts[1] == "all":
+            _help_page[owner_id] = 0
+        elif parts[1] == "prev":
             _help_page[owner_id] = max(0, _help_page.get(owner_id, 0) - 1)
         elif parts[1] == "next":
             _help_page[owner_id] = _help_page.get(owner_id, 0) + 1
@@ -21689,6 +21817,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await explore_show(interaction, owner_id)
         else:
             await smart_update_v2(interaction, comps)
+        if result and result.get("ok") and comps is None:
+            await maybe_send_feature_note(interaction, owner_id, result)
         if result and result.get("ok"):
             await check_everything(interaction, owner_id)
         return
@@ -22020,8 +22150,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 return
 
         if parts[1] == "help":
-            _help_page[owner_id] = 0
-            await smart_update_v2(interaction, build_help_components(owner_id, 0))
+            await smart_update_v2(interaction, build_help_start_components(owner_id))
             return
         return
 
@@ -25590,8 +25719,17 @@ def season_level(xp: int) -> int:
     return min(SEASON_PASS["levels"], max(0, int(xp)) // SEASON_PASS["xp_per_level"])
 
 
+def _season_newcomer(user_id: str) -> bool:
+    d = data[user_id]
+    return d.get("level", 1) < 10 and not d.get("prestige", 0)
+
+
 def _season_eligible(user_id: str, t: dict) -> bool:
     need = t.get("need")
+    if t.get("days", 0) > 8 - datetime.now(timezone.utc).isoweekday():      # days left this week, today included
+        return False
+    if need == "grown":
+        return not _season_newcomer(user_id)
     if need == "ammo":
         return tool_needs_ammo(data[user_id].get("tool", "Bare Hands"))
     if need == "camp":
@@ -25606,7 +25744,13 @@ def _season_pick(user_id: str, pool: list, k: int, salt: str) -> list:
     ok = [t for t in pool if _season_eligible(user_id, t)]
     rng = random.Random(_zlib.crc32(f"{user_id}:{salt}".encode()))
     rng.shuffle(ok)
-    return [dict(t, progress=0, done=False) for t in ok[:k]]
+    picks = [dict(t, progress=0, done=False) for t in ok[:k]]
+    if _season_newcomer(user_id):
+        for t in picks:
+            if t.get("new_target"):
+                t["desc"] = t["desc"].replace(f"**{t['target']}**", f"**{t['new_target']}**")
+                t["target"] = t["new_target"]
+    return picks
 
 
 def _week_key() -> str:
@@ -28042,7 +28186,7 @@ def _info_render_event(key: str):
         if r.get("keepsake"):
             e, label, _ = ED.KEEPSAKES[r["keepsake"]]
             bits.append(f"keepsake {e} {label}")
-        rewards.append(f"-# At **{at}** {sp['token'][1]}s: " + " + ".join(bits))
+        rewards.append(f"-# At **{at}** {_token_name(sp)}: " + " + ".join(bits))
     crate_txt = f", plus at most {sp['crates']} crate" if sp.get("crates") else ", and no crates"
     body = (f"{sp['blurb']}\n\n**How it plays:** {_MECH_BLURB.get(sp['mech'], '')}\n"
             + "\n".join(f"- {a}" for a in sp["actions"])
@@ -28171,15 +28315,14 @@ async def info_cmd(interaction: discord.Interaction,
     await check_everything(interaction, user_id)
 
 
-@bot.tree.command(name="help", description="View all available commands")
+@bot.tree.command(name="help", description="Where to start, and every command by topic")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def help_cmd(interaction: discord.Interaction):
     user_id = str(interaction.user.id)
     init_user(user_id)
-    _help_page[user_id] = 0
     await interaction.response.defer()
-    await send_v2_followup(interaction, build_help_components(user_id, 0))
+    await send_v2_followup(interaction, build_help_start_components(user_id))
     await check_everything(interaction, user_id)
 
 @bot.tree.command(name="craft", description="Fuse shards into crystals and buy Hunting Crates")
