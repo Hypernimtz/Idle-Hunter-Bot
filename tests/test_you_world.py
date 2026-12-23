@@ -464,7 +464,7 @@ def test_use_lists_what_you_own_and_uses_it_once_per_click():
     with tr.Harness() as h:
         run(tr._double_click(U, f"use:go:2:1:Bandage:{U}"))
     app._use_busy.clear()
-    assert d["healing_inv"] == {"Bandage": 1} and d["health"]["hp"] == 35 and "35/" in fits(h.panels[-1])
+    assert d["healing_inv"] == {"Bandage": 1} and 35 <= d["health"]["hp"] < 50 and "You use a" in fits(h.panels[-1])   # (HP also comes back over time)
     with tr.Harness() as h:
         run(tr._double_click(U, f"use:go:2:1:Lucky Hammer:{U}"))
     app._use_busy.clear()
@@ -550,6 +550,19 @@ def test_collection_screens_put_progress_first_and_lead_to_the_pages():
     assert "1,234" in fits(sp) and f"info:name:{U}" in ids(sp)
     assert m in fits(app.build_collection_mythicals_components(U, "village"))
     assert "1,234" in fits(app.info_open(U, "animals", a))
+
+
+# ───────── all of them ─────────
+def test_commands_are_short_and_no_text_names_one_that_is_gone():
+    gone = {"travel", "biomes", "record", "log", "session", "idle", "color", "cleardm", "info"}
+    assert not gone & names()
+    for c in ("world", "profile", "balance", "camp", "settings", "equip", "use", "guide", "id"):
+        assert len(app.bot.tree.get_command(c).description) <= 60, c
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for name in ("app.py", "game_data.py", "event_data.py", "README.md"):
+        with open(os.path.join(root, name), encoding="utf-8") as fh:
+            text = "\n".join(line for line in fh if not line.strip().startswith("#"))
+        assert not re.findall(r"(?<![\w/.:}])/(?:%s)(?![\w/])" % "|".join(gone), text), name
 
 
 if __name__ == "__main__":

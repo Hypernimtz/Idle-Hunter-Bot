@@ -27741,10 +27741,10 @@ async def refer_cmd(interaction: discord.Interaction, code: str = None):
         stats = {"invited": 0, "qualified": 0}
     await send_v2_followup(interaction, build_refer_components(user_id, my_code, stats))
 
-@bot.tree.command(name="id", description="Get a user's Discord ID")
+@bot.tree.command(name="id", description="Show your Discord ID, or another player's")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(user="User to look up")
+@app_commands.describe(user="Whose ID? Leave empty for your own")
 async def id_cmd(interaction: discord.Interaction, user: discord.User = None):
     viewer_id = str(interaction.user.id)
     init_user(viewer_id)
@@ -27757,8 +27757,8 @@ async def id_cmd(interaction: discord.Interaction, user: discord.User = None):
         "flags": V2_FLAGS | 64,
         "components": [{"type": 17, "accent_color": _accent(viewer_id), "spoiler": False,
             "components": [{"type": 10, "content":
-                f"### {target.name}'s ID\n`{target.id}`\n"
-                f"-# Use this to invite players to your tribe."
+                f"### {'Your' if str(target.id) == viewer_id else discord.utils.escape_markdown(target.name) + chr(39) + 's'} Discord ID\n`{target.id}`\n"
+                f"-# A tribe leader needs it to invite you, and support may ask for it."
             }]}],
         "allowed_mentions": {"parse": []},
     })
