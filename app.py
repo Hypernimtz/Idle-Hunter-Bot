@@ -394,6 +394,7 @@ FEATURE_RETURN_CARD      = _flag("FEATURE_RETURN_CARD")       # back after a day
 FEATURE_REGION_FOUND     = _flag("FEATURE_REGION_FOUND")      # all animals of a region found: say so once, and where to go next
 FEATURE_HUNT_CLAIM       = _flag("FEATURE_HUNT_CLAIM")        # "Claim quest" right on a hunt result
 FEATURE_GOAL_ON_CARDS    = _flag("FEATURE_GOAL_ON_CARDS")     # the server's weekly goal on hunt cards, one card when it is reached
+FEATURE_OWNER_SCREEN     = _flag("FEATURE_OWNER_SCREEN")      # "For server owners": from /help and the welcome card
 FEATURE_REMIND_ME        = _flag("FEATURE_REMIND_ME")         # "Remind me" buttons on /vote and /daily (a DM, only for players who press it)
 
 # Feature-gated background loops defined later in the file register themselves
@@ -18323,8 +18324,61 @@ def build_help_start_components(user_id: str, cat: int | None = None) -> list:
         {"type": 1, "components": [
             *([first] if first else []),
             {"type": 2, "style": 2, "label": "All commands", "custom_id": f"help:all:{user_id}"},
+            *([_mbtn("For server owners", f"owner:info:{user_id}")] if FEATURE_OWNER_SCREEN else []),
             {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]},
     ]}]
+
+
+OWNER_PITCH = "There is a hunting game in this server. Type /hunt, catch animals, sell them, buy better gear. Sometimes Bigfoot fights back."
+
+
+def can_manage_server(interaction) -> bool:
+    """The presser may change this server's settings (Discord says so with every click)."""
+    if getattr(interaction, "guild", None) is None:
+        return False
+    for p in (getattr(interaction, "permissions", None), getattr(interaction.user, "guild_permissions", None)):
+        if p is not None and (getattr(p, "manage_guild", False) or getattr(p, "administrator", False)):
+            return True
+    return False
+
+
+def build_owner_components(user_id: str, manager: bool = False, back: bool = True, note: str = "") -> list:
+    """For server owners: what the bot does by itself in their server and what they can do with it."""
+    body = (f"### {emoji('hammer_and_wrench')} For server owners\n"
+            "**What the bot posts by itself**\n"
+            "- One hello card when you add it.\n"
+            "- One card when your server reaches its weekly goal.\n"
+            "Everything else is an answer to a player who used a command or a button.\n"
+            "**Pings:** never @everyone and never a role. Only a fight request pings the one player it is for.\n"
+            "**Permissions:** see the channel, send messages, show pictures and emoji. The bot can't read what people write.\n"
+            "**Only in some channels?** Open **Server Settings > Integrations > Idle Hunter** and choose the channels. "
+            "You can also switch off single commands there, for example `/gamble` (it uses game money only, never real money).\n\n"
+            "**What your server gets**\n"
+            "- A **weekly goal** you all hunt for together.\n"
+            "- Your own **top list**: `/leaderboard` shows the best hunters of this server first.\n\n"
+            f"**Tell your server about it** (copy this):\n```\n{OWNER_PITCH}\n```")
+    rows = [{"type": 1, "components": [
+        _mbtn("Weekly goal", f"sgoal:view:{user_id}", "earth"),
+        _mbtn("Top list", f"nav:leaderboard:{user_id}", "leaderboard"),
+        {"type": 2, "style": 5, "label": "Support Server", "url": SUPPORT_SERVER_URL}]}]
+    rows.append({"type": 1, "components": [*([_mbtn("◀ Help", f"help:start:{user_id}")] if back else []),
+                                           _mbtn("Menu", f"nav:menu:{user_id}", "home")]})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        *([{"type": 10, "content": note}] if note else []), {"type": 10, "content": body},
+        {"type": 14, "divider": True, "spacing": 1}, *rows]}]
+
+
+async def _owner_component(interaction: discord.Interaction, parts: list[str], values: list) -> None:
+    """owner:<what>:...:<owner>, and welcome:owners:go on the public hello card (then the screen is only for the presser)."""
+    uid = str(interaction.user.id)
+    if parts[0] == "welcome":
+        init_user(uid)
+        await send_v2_followup(interaction, build_owner_components(uid, can_manage_server(interaction), back=False), ephemeral=True)
+        return
+    if parts[-1] != uid:
+        await send_ephemeral_v2(interaction, show_incorrect_user_message(parts[-1]), 0xE74C3C)
+        return
+    await smart_update_v2(interaction, build_owner_components(uid, can_manage_server(interaction)))
 
 
 def build_help_components(user_id: str, page: int = 0) -> list:
@@ -21082,6 +21136,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
     # ── /inspect panels (admins) ──────────────
     if parts[0] == "insp":
         await _insp_component(interaction, parts, values)
+        return
+
+    if parts[0] == "owner" or parts[:2] == ["welcome", "owners"]:
+        await _owner_component(interaction, parts, values)
         return
 
     # ── GIVEAWAY / DROP / GUESS / RACE ────────
@@ -30964,6 +31022,7 @@ def build_guild_welcome_components() -> list:
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
             _mbtn("Start Hunting", "welcome:hunt:go", "bow", 3),
+            *([_mbtn("For server owners", "welcome:owners:go")] if FEATURE_OWNER_SCREEN else []),
             {"type": 2, "style": 5, "label": "Support Server", "url": SUPPORT_SERVER_URL},
         ]},
     ]}]

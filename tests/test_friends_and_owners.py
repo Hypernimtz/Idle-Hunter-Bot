@@ -53,9 +53,19 @@ def _reload(*uids):
     run(go())
 
 
-def _click(uid, cid, values=None):
+def _click(uid, cid, values=None, guild=None, manager=False):
+    async def follow(interaction, comps, **k):
+        h.panels.append(comps)
+
+    async def go():
+        it = tr.FakeInteraction(uid, cid, values)
+        it.guild, it.guild_id = guild, getattr(guild, "id", None)
+        it.channel_id = 555
+        it.permissions = types.SimpleNamespace(manage_guild=manager)
+        await app._dispatch_component(it)
     with tr.Harness() as h:
-        run(tr._click(uid, cid, values))
+        app.send_v2_followup = follow
+        run(go())
     return _blob(h.ephemerals) + _blob(h.panels)
 
 
@@ -405,6 +415,21 @@ def test_leaderboard_opens_on_your_server_and_says_what_passes_the_next_player()
     assert "Global Leaderboard" in _blob(app.open_leaderboard(A, None))
     outside = types.SimpleNamespace(id=97002, name="X", members=[])       # Discord didn't tell us who is here
     assert "Global Leaderboard" in _blob(app.open_leaderboard(A, outside))
+
+
+# ── C5: the screen for server owners ──────────────────────────
+def test_owner_screen_opens_from_help_and_from_the_welcome_card():
+    _user(A)
+    assert f"owner:info:{A}" in _blob(app.build_help_start_components(A))
+    assert "welcome:owners:go" in _blob(app.build_guild_welcome_components())
+    t = _click(A, f"owner:info:{A}")
+    for want in ("never @everyone", "Server Settings > Integrations", "/hunt", "Weekly goal", "Support Server"):
+        assert want in t, want
+    assert "—" not in t
+    t = _click(B, "welcome:owners:go")                               # a stranger on the public card: their own screen
+    assert f"nav:menu:{B}" in t and "For server owners" in t
+    comps = app.build_owner_components(A, True)
+    assert _count(comps) <= 40 and sum(len(c.get("content", "")) for c in comps[0]["components"]) < 4000
 
 
 def _all_tests():
