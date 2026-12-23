@@ -9489,6 +9489,12 @@ def _ex_seen(st: dict, a: dict) -> bool:
     return _ex_in_view(st, a) and d <= _ex_sight(st) and (_ex_kind(st, a["x"], a["y"]) != "bush" or d <= 1)
 
 
+def _ex_bush_shown(st: dict, a: dict) -> bool:
+    """This animal hides in a bush the player can see on the map right now (in the picture, not behind the fog)."""
+    return (_ex_in_view(st, a) and _ex_dist(a["x"], a["y"], st["x"], st["y"]) <= _ex_sight(st)
+            and _ex_kind(st, a["x"], a["y"]) == "bush")
+
+
 def _ex_visible(st: dict) -> list[dict]:
     return sorted((a for a in st["animals"] if _ex_seen(st, a)),
                   key=lambda a: _ex_dist(a["x"], a["y"], st["x"], st["y"]))
@@ -9814,6 +9820,8 @@ def _ex_advance(user_id: str, st: dict) -> list[str]:
             lines.append("⚡ A thunderbolt cracks down nearby — something crashes away through the brush.")
     if len(st["animals"]) < EXPLORE_MAX_ANIMALS and random.random() < 0.25:
         _ex_spawn(st)
+    st["steps"] = st.get("steps", 0) + 1            # counted before the clues: a step can widen the land and move the picture,
+    #                                                 and a clue must speak of the map the player is about to see
     # clues: appear when something unseen is near, stay fresh while you close in, fade otherwise
     for a in st["animals"]:
         d = _ex_dist(a["x"], a["y"], px, py)
@@ -9823,7 +9831,7 @@ def _ex_advance(user_id: str, st: dict) -> list[str]:
             continue
         if _ex_in_view(st, a):                      # on screen, but hidden: in a bush, or beyond what the weather lets you see
             if a["clue"] == 0:
-                lines.append("🌿 A bush nearby is rustling — something is hiding in it." if _ex_kind(st, a["x"], a["y"]) == "bush"
+                lines.append("🌿 A bush nearby is rustling — something is hiding in it." if _ex_bush_shown(st, a)
                              else f"{wx['emoji']} Something moves out in the murk.")
             a["clue"], a["pd"] = ttl, d
             continue
@@ -9854,7 +9862,6 @@ def _ex_advance(user_id: str, st: dict) -> list[str]:
                 lines.append("👁 Something watches you from the edge of the clearing — then it is gone.")
         a["pd"] = d
     _ex_fox_tick(st, lines)
-    st["steps"] = st.get("steps", 0) + 1
     return lines
 
 
@@ -11540,7 +11547,7 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
             dd = _ex_dist(a["x"], a["y"], px, py)
             beh = animal_combat_stats(a["name"], _ex_home(st))["behavior"]
             arrow = _EX_ARROWS[_ex_sector(a["x"] - px, a["y"] - py)]
-            label = "Rustling bush" if dd <= EXPLORE_VIEW else _EX_CLUE_LABEL.get(beh, "Nearby movement")
+            label = "Rustling bush" if _ex_bush_shown(st, a) else _EX_CLUE_LABEL.get(beh, "Nearby movement")
             if a.get("gold"):
                 label = "✨ Golden footprints"
             nearby.append(f"{arrow}  **{label}** · roughly {max(2, 2 * round(dd / 2))} tiles away")

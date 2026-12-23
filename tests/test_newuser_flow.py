@@ -328,6 +328,50 @@ def test_opening_the_map_again_does_not_repeat_the_last_catch():
             assert app._ex_state(A) is st and st["steps"] == steps                    # the same trip goes on
 
 
+# ── A7: a rustling bush is a bush you can see ─────────────────
+def test_a_rustling_bush_is_always_on_the_picture():
+    tr._reset()
+    d = _user(A, explore_mode=True)
+    d["level"], said, fogged = 200, 0, 0
+    random.seed(7)
+    for trip in range(60):
+        d["biome"] = ("village", "forest", "swamp", "sunken_coast", "small_desert")[trip % 5]
+        d["explore"] = None
+        st = app._ex_state(A)
+        for _ in range(35):
+            d["fight"], d["health"]["hp"], d["_boss"], d["tracking"] = None, 100, None, None
+            if app.explore_move(A, random.choice("nsew"))["kind"] != "moved":
+                continue
+            snap = app._ex_snapshot(A)
+            near = {(tx, ty) for ty, row in enumerate(snap["cells"]) for tx, k in enumerate(row) if k == "bush"
+                    and app._ex_dist(tx, ty, snap["hx"], snap["hy"]) <= snap["sight"]}
+            hidden = {(a["x"] - snap["cx"], a["y"] - snap["cy"]) for a in st["animals"] if a["clue"] > 0}
+            fogged += snap["sight"] < 99
+            if "bush nearby is rustling" in st["msg"]:
+                said += 1
+                assert near & hidden, (d["biome"], snap["sight"], st["msg"])
+            if "Rustling bush" in json.dumps(app.build_explore_components(A, image=False)):
+                assert near & hidden, (d["biome"], snap["sight"])
+    assert said >= 10, said
+
+
+def test_an_animal_in_the_fog_is_no_rustling_bush():
+    tr._reset()
+    _user(A, explore_mode=True)
+    st = app._ex_state(A)
+    st["animals"] = [app._ex_make(st, "Rabbit", st["x"], st["y"] + 3)]
+    saved = app._ex_weather, app._ex_kind
+    app._ex_kind = lambda s, x, y: "bush" if (x, y) == (st["x"], st["y"] + 3) else "grass"
+    try:
+        real = dict(saved[0](st))
+        app._ex_weather = lambda s: dict(real, sight=99)
+        assert app._ex_bush_shown(st, st["animals"][0])
+        app._ex_weather = lambda s: dict(real, sight=2)
+        assert not app._ex_bush_shown(st, st["animals"][0])
+    finally:
+        app._ex_weather, app._ex_kind = saved
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 
