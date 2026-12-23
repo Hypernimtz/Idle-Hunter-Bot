@@ -177,5 +177,67 @@ def test_the_tutorial_shop_is_one_tool_and_skip_is_always_last():
     assert next(c for c in walk(p) if c.get("label") == "Buy Slingshot")["disabled"] and "more" in text(p)
 
 
+# ── B3: words a beginner knows ──
+HARD = r"—|–|\b(loop|edge|flavou?r|equal in strength|spook\w*|ambush\w*|lighter|haul|station|modest|speciality|bolted|cryptid|lead)\b"
+
+
+def _beginner_screens():
+    d = _setup(money=600, level=1, hunters_path={"completed": False, "rewarded": []})
+    out = {}
+    for step in ("intro", "sell", "upgrade", "pack", "done"):
+        d["onboarding"] = {"version": 2, "completed": step == "done", "step": step, "starter_pack": "scout" if step == "done" else None}
+        d["inv"] = ["Cottontail Rabbit"] if step == "sell" else []
+        if step == "pack":
+            d.update(owned_tools=["Bare Hands", "Slingshot"], tool="Slingshot")
+        out[step] = app.build_onboarding_components(U)
+    out["hunt"] = app.build_hunt_components(U, app.run_hunt(U, guided=True))
+    d["hunt_cd"] = 0
+    out["first hunt"] = app.build_hunt_components(U, app.run_hunt(U, guided=True), onboarding=True)
+    for tab in ("tools", "ammo", "healing", "vehicles"):
+        out["shop " + tab] = app.build_shop_components(U, tab)
+    out.update(equip=app.build_equip_components(U), camp=app.build_idle_components(U), camp_how=app.build_camp_how_components(U),
+               daily=app.build_daily_components(U), quests=app.build_quests_components(U), track=app.build_hunters_path_components(U),
+               menu=app.build_menu_components(U, "Lea"))
+    d["last_daily_date"] = app.today_utc()
+    out["claimed"] = app.build_daily_components(U, True, "money", 500, 1)
+    for i in range(len(app.TUTORIAL_GUIDE)):
+        out[f"topic {i}"] = app.build_tutorial_guide_components(U, i)
+    for i in range(4):
+        out[f"tour {i}"] = app.build_tour_components(U, i)
+    d["idle"].update(stacks=1, active=True)
+    out["camp running"] = app.build_idle_components(U)
+    app._start_beginner_challenge(U)
+    out["fight"] = app.build_animal_fight_components(U, intro=True)
+    for kind in ("win", "ko", "escape"):
+        o = {"kind": kind, "animal": "Western Coyote", "hp": 40, "sell_value": 5, "xp": 5, "hurt": 4, "rookie_save": True}
+        out["fight " + kind] = app.build_animal_fight_outcome_components(U, o)
+    return out
+
+
+def test_the_first_screens_have_no_hard_words_and_no_long_dashes():
+    import re
+    bad = []
+    for name, p in _beginner_screens().items():
+        if name in ('equip', 'track', 'fight', 'shop ammo'):
+            continue
+        check_caps(p)
+        words = text(p) + " ".join(str(c.get("label", "")) for c in walk(p))
+        bad += [(name, words[max(0, m.start() - 60):m.end() + 40]) for m in re.finditer(HARD, words, re.I)]
+    assert not bad, bad
+
+
+def test_every_line_of_a_fight_and_every_region_rule_is_plain():
+    import re
+    import game_data as gd
+    said = [t["hint"] for t in gd.FIGHT_TELLS.values()] + [gd.FIGHT_BLUR_HINT] + list(app._ANIMAL_BONUS_BLURB.values())
+    said += [r["blurb"] + r.get("fight_blurb", "") for r in gd.BIOME_RULES.values()] + [f'{s["label"]} {s["hint"]}' for s in gd.HUNTERS_PATH_STEPS]
+    said += [p["blurb"] for p in gd.STARTER_PACKS.values()]
+    for a in ("attack", "power", "defend", "dodge"):
+        for m in gd.FIGHT_TELLS:
+            said += [app._fight_hit_line(a, m, 5), app._fight_taken_line("x", a, m, 5), app._fight_taken_line("x", a, m, 0)]
+    for s in said:
+        assert not re.search(HARD + r"|\bsaps?\b", s, re.I), s
+
+
 if __name__ == "__main__":
     tc.main(globals())

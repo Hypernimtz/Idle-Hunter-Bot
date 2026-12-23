@@ -1627,9 +1627,9 @@ def test_the_panel_shows_one_next_goal():
     d["quests"], d["weekly_quests"] = [], []
     assert "region" in app.next_goal_line(U) or "Next upgrade" in app.next_goal_line(U)
     d["money"] = int(gd.TOOLS["Slingshot"]["price"] * 0.8)
-    assert "Next upgrade: **Slingshot** — 80% saved" in app.next_goal_line(U)
+    assert "Next upgrade: **Slingshot**, you have 80% of the price" in app.next_goal_line(U)
     d["money"] = gd.TOOLS["Slingshot"]["price"]
-    assert "You can afford **Slingshot**" in app.next_goal_line(U)
+    assert "You can buy **Slingshot** now" in app.next_goal_line(U)
     d["money"], d["explore_mode"] = 0, False
     assert "caught in Explore" not in app.next_goal_line(U)                         # Explore's own counter stays in Explore
     d["quests"] = [{"id": "q", "completed": True, "claimed": False}]

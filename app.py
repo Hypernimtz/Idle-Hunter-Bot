@@ -3094,27 +3094,27 @@ def _theme_brief(uid: str) -> tuple[str, dict]:
         txt = "Travel takes **half the time** today. It's automatic."
         if len(_ev3_unlocked_biomes(uid)) < 2:
             lvl = min(req for _, req in BIOME_LEVELS if req > 1)
-            return (f"{txt}\n-# Your first new region opens at **level {lvl}** — hunt to get there.",
+            return (f"{txt}\n-# Your first new region opens at **level {lvl}**. Hunt to get there.",
                     btn("Hunt", f"hunt:again:{uid}", "bow"))
         return txt, btn("Travel", f"nav:world:{uid}", "earth")
     if k == "training":
         return (f"Your first **{ED.TRAINING_HUNT_CAP} hunts** today give **+{ED.TRAINING_XP_BONUS:.0%} XP**. It's automatic — just hunt.\n"
                 f"-# Used: **{min(td['hunts'], ED.TRAINING_HUNT_CAP)}/{ED.TRAINING_HUNT_CAP}**", btn("Hunt", f"hunt:again:{uid}", "bow"))
     if k == "workshop":
-        return (f"Your first **{ED.WORKSHOP_CRAFT_CAP} crystals** today finish **{ED.WORKSHOP_TIME_CUT:.0%} faster**. It's automatic — just craft.\n"
+        return (f"Your first **{ED.WORKSHOP_CRAFT_CAP} crystals** today finish **{ED.WORKSHOP_TIME_CUT:.0%} faster**. Just craft, it works by itself.\n"
                 f"-# Used: **{min(td['crafts'], ED.WORKSHOP_CRAFT_CAP)}/{ED.WORKSHOP_CRAFT_CAP}**", btn("Craft", f"nav:craft:{uid}", "hammer_and_wrench"))
     if k == "tribe":
         tn = data[uid].get("tribe")
         thu = tribe_data.get(tn, {}).get("thu", {}) if tn else {}
         txt = f"Finished tribe contracts pay **+{ED.TRIBE_THURSDAY_BONUS:.0%} tribe XP** today."
         if not tn:
-            return f"{txt}\n-# You need a tribe for this one — join a friend's or start your own.", btn("Find a Tribe", f"nav:tribe:{uid}", "tribe")
+            return f"{txt}\n-# You need a tribe for this. Join a friend's tribe or start your own.", btn("Find a Tribe", f"nav:tribe:{uid}", "tribe")
         used = thu.get("n", 0) if thu.get("d") == today_utc() else 0
         return f"{txt}\n-# Your tribe's bonus so far: **{used}/{ED.TRIBE_THURSDAY_CAP}** XP", btn("Open Tribe", f"nav:tribe:{uid}", "tribe")
     if k == "wanted":
         if td.get("fri", {}).get("done"):
-            return "You've made your guess for today. A new fugitive escapes next Friday.", btn("See the Case", theme_id, "target", 2)
-        return (f"A dangerous animal is hiding in one region. Read the clues and **guess where** — you get one try.\n"
+            return "You made your guess for today. The next one is on Friday.", btn("See the Case", theme_id, "target", 2)
+        return (f"A dangerous animal is hiding in one region. Read the clues and **guess where**. You can guess once.\n"
                 f"-# Everyone who guesses gets 1× {ED.FRIDAY_PARTICIPATION_CRATE}.", btn("Make Your Guess", theme_id, "target"))
     if k == "rampage":
         ss, R = _sat_state(), ED.RAMPAGE
@@ -6300,11 +6300,11 @@ _item_shop_page:       dict[str, int]  = {}
 SHOP_PER_PAGE = 4       # tools / items on one shop page (a phone screen's worth)
 # What an item does in under ~50 characters, for the shop list; the /guide page has the full text.
 _SHOP_ITEM_SHORT = {
-    "Smoke Bomb":   "Escape a danger encounter with no HP lost",
+    "Smoke Bomb":   "Run away from a fight and lose no HP",
     "Ammo Pouch":   "20 basic ammo for your weapon type",
     "Camp Rations": "Next 15 camp animals: +25% money and XP",
     "Gift Box":     "Opens into a small random reward",
-    "Haul Wagon":   "A few extra hours of camp haul right away",
+    "Haul Wagon":   "A few extra hours of camp animals right away",
     "Trail Map":    "Finishes the trip you're on instantly",
     "Forge Coal":   "Finishes the crystal at the front of your queue",
 }
@@ -7036,7 +7036,7 @@ def session_hunt_line(user_id: str) -> str:
     bits = [f"{emoji('stats')} This session: **{sess['hunts']}** hunts · ◈ **{sess['value_earned']:,}** earned"]
     if sess.get("recent_catches"):
         bits.append("Recent: " + " · ".join(sess["recent_catches"][:3]))
-    return " — ".join(bits)
+    return " · ".join(bits)
 
 def add_log_entry(user_id: str, entry: dict):
     log = data[user_id].setdefault("log", [])
@@ -7636,7 +7636,7 @@ def _feature_notes(user_id: str) -> list:
          "🧭 **Want to walk while you hunt?** Explore Mode puts you on a small map: move, aim, fire. Switch back any time.",
          "Try Explore Mode", f"explore:on:{user_id}"),
         ("camp", 5 <= lvl < 20 and not d.get("idle", {}).get("stacks", 0),
-         f"{emoji('idle_camp')} **New for you: Hunting Camp.** Station a hunter for ◈ {IDLE_COST:,} and they catch animals while you're away.",
+         f"{emoji('idle_camp')} **New for you: Hunting Camp.** Hire a hunter for ◈ {IDLE_COST:,}. They catch animals while you are away.",
          "Open Camp", f"nav:idle:{user_id}"),
         ("trophies", HUNTERS_PATH_MYTH_LEVEL <= lvl < 30 and not d.get("myth_items"),
          f"{emoji('trophy')} **New for you: trophies.** Beat a Mythical creature and keep its trophy: use it for a boost that lasts hours.",
@@ -8997,7 +8997,7 @@ def build_tracking_components(user_id: str, line: str = "") -> list:
     first = not tr.get("step")                        # the standing facts once, then only what just happened
     if first and FEATURE_BIOME_RULES and biome_rule(tr.get("biome", "")):
         r = biome_rule(tr["biome"])
-        region = f"-# {BIOME_EMOJIS.get(tr['biome'], '')} **{r['name']}** — {r['blurb']}\n"
+        region = f"-# {BIOME_EMOJIS.get(tr['biome'], '')} **{r['name']}:** {r['blurb']}\n"
     left_ = max(0, tr["need"] + _track_extra_steps(tr) - tr["step"])
     body = (
         f"### {ico} On the Trail — {scene['title']}\n"
@@ -11285,7 +11285,7 @@ def quest_claim_line(user_id: str) -> str:
     """"Quest complete - claim your reward" while a finished quest is waiting, else ""."""
     d = data[user_id]
     n = sum(1 for key in ("quests", "weekly_quests") for q in d.get(key, []) if q.get("completed") and not q.get("claimed"))
-    return f"{emoji('check_mark')} **Quest complete** — claim your reward" + (f" ({n} ready)" if n > 1 else "") if n else ""
+    return f"{emoji('check_mark')} **Quest complete:** claim your reward" + (f" ({n} ready)" if n > 1 else "") if n else ""
 
 
 def region_goal_line(user_id: str) -> str:
@@ -11309,10 +11309,10 @@ def next_goal_line(user_id: str) -> str:
         have = d.get("gems", 0) if v["currency"] == "gems" else d.get("money", 0)
         if have >= v["price"]:
             need_lv = tool_min_level(t)
-            return (f"⬆️ You can afford **{t}** — get it in `/shop` → Tools" if d.get("level", 1) >= need_lv
-                    else f"⬆️ Next upgrade: **{t}** — unlocks at level **{need_lv:,}**")
+            return (f"⬆️ You can buy **{t}** now. Open `/shop`, Tools" if d.get("level", 1) >= need_lv
+                    else f"⬆️ Next upgrade: **{t}**, opens at level **{need_lv:,}**")
         pct = int(min(99, have * 100 / max(1, v["price"])))
-        up = f"⬆️ Next upgrade: **{t}** — {pct}% saved"
+        up = f"⬆️ Next upgrade: **{t}**, you have {pct}% of the price"
         if pct >= 50:
             return up
     return (region_goal_line(user_id) if explore_enabled(user_id) or not up else "") or up
@@ -12014,8 +12014,8 @@ def _animal_encounter_roll(user_id: str, stats: dict, biome: str | None = None) 
     return "normal"
 
 _ANIMAL_BONUS_BLURB = {
-    "ambush": f"{emoji('target')} **Ambush** — you got the drop on it. It starts hurt.",
-    "shaken": f"{emoji('warning')} **Ambushed!** — it got the jump on you first.",
+    "ambush": f"{emoji('target')} **You saw it first.** It starts with less HP.",
+    "shaken": f"{emoji('warning')} **It saw you first** and hit you.",
     "normal": "",
 }
 
@@ -12186,7 +12186,7 @@ def animal_fight_turn(user_id: str, action: str) -> dict:
             dealt = max(1, int(R(dmin, dmax) * stim_mult * rep["counter"]))
             log.append(f"{_fa_icon('defend')} Blocked! You hit back for **{dealt}**.")
     elif action == "dodge" and move in ("guard", "open"):
-        log.append(f"{_fa_icon('dodge')} You dive aside. Nothing was coming.")
+        log.append(f"{_fa_icon('dodge')} You dodge, but it did not attack.")
     elif action == "heal":
         log.append(combat_heal(user_id))
 
@@ -12238,10 +12238,11 @@ def build_animal_fight_components(user_id: str, intro: bool = False,
 
     if intro or not f.get("log"):
         bonus_line = _ANIMAL_BONUS_BLURB.get(f.get("bonus", ""), "")
-        tip = ("\n-# **Power Attack** hits harder but misses more · **Defend** softens the next hit · you can always **Flee**."
+        tip = (("\n-# **Power Attack** hits harder, but misses more often. With **Defend** the next hit hurts less. "
+                "**Flee** means run away. You can always do it.")
                if data[user_id].get("stats", {}).get("animal_fights_started", 0) <= 2 else "")
-        log_txt = (f"-# A **{ico} {name}** turns to face you!" + (f"\n-# {bonus_line}" if bonus_line else "") + tip
-                   + ("\n-# Beginner challenge — win for a reward. It's optional: flee if it gets rough." if f.get("challenge") else ""))
+        log_txt = (f"-# A **{ico} {name}** wants to fight you!" + (f"\n-# {bonus_line}" if bonus_line else "") + tip
+                   + ("\n-# Beginner challenge: win and get a reward. If it goes badly, press Flee." if f.get("challenge") else ""))
     else:
         log_txt = "\n".join(f"-# {ln}" for ln in f.get("log", []))
 
@@ -12260,7 +12261,7 @@ def build_animal_fight_components(user_id: str, intro: bool = False,
     _fr = biome_rule(biome).get("fight_blurb") if FEATURE_BIOME_RULES else ""
     first_round = f.get("turn", 1) == 1               # the standing facts once, then only what just happened
     if _fr and first_round:
-        body += f"\n-# {BIOME_EMOJIS.get(biome, '')} **{biome_rule(biome)['name']}** — {_fr}"
+        body += f"\n-# {BIOME_EMOJIS.get(biome, '')} **{biome_rule(biome)['name']}:** {_fr}"
     if FEATURE_GEAR_ROLES and first_round:
         body += f"\n-# {_gear_summary(user_id)}"
     heal_avail = any(n > 0 for n in data[user_id].get("healing_inv", {}).values())
@@ -12311,27 +12312,27 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
         bonus_note = (f" · ×{outcome['explore_mult']:g} Explore bonus"
                       if outcome.get("explore") and outcome.get("explore_mult", 0) > ANIMAL_ENCOUNTER_REWARD_MULT else "")
         body = (
-            f"### {ico} {name} — Caught!\n"
-            f"A hard-won catch.\n"
+            f"### {ico} {name}: caught!\n"
+            f"You won the fight.\n"
             f"-# **+ ◈ {outcome['sell_value']:,}** · **+ {outcome['xp']:,} XP**{bonus_note}\n"
             f"-# {emoji('hp') or '❤️'} HP: **{outcome['hp']}/{outcome.get('max_hp', PLAYER_BASE_HP)}**{lvl}{drop_line}"
         )
         color = 0x2ECC71
     elif kind == "ko":
-        rescue = (f"\n-# {emoji('shield')} **Rookie Protection** kicked in — your first knockout is always a soft landing."
+        rescue = (f"\n-# {emoji('shield')} This was your first time, so you keep more HP."
                   if outcome.get("rookie_save") else "")
         body = (
             f"### 💀 Knocked Out\n"
-            f"The **{name}** got the better of you. A ranger finds you and drags you back to camp.\n"
+            f"The **{name}** won. You lost no money, no items and no XP.\n"
             + "".join(f"-# {ln}\n" for ln in outcome.get("last", [])) +
-            f"-# {emoji('hp') or '❤️'} Recovered to **{outcome['hp']}/{player_hp(user_id)[1]}** HP.{rescue}\n"
-            f"-# Nothing lost — no cash, no items, no XP. Dangerous animals keep their distance for a few minutes while you recover."
+            f"-# {emoji('hp') or '❤️'} You have **{outcome['hp']}/{player_hp(user_id)[1]}** HP now.{rescue}\n"
+            f"-# For a few minutes no dangerous animal attacks you."
         )
         color = 0xE74C3C
     else:  # escape
-        body = (f"### 💨 {name} — you got away.\n"
-                + (f"It catches you with a parting strike — **-{outcome['hurt']} HP**.\n" if outcome.get("hurt") else "")
-                + "-# No catch this time — but you live to hunt again.")
+        body = (f"### 💨 {name}: you got away\n"
+                + (f"It hit you once while you ran: **-{outcome['hurt']} HP**.\n" if outcome.get("hurt") else "")
+                + "-# You caught nothing this time.")
         color = 0xE67E22
     if _emoji_cdn_url(ico, size=256):          # the art sits top right, so drop the inline emoji from the heading
         body = body.replace(f"### {ico} ", "### ", 1)
@@ -12524,22 +12525,22 @@ def beginner_objective(user_id: str) -> dict | None:
     if step["panel"] == "hunt":
         go, go_label = f"hunt:again:{user_id}", "Hunt"
     if key == "discover_5":
-        hint = f"Keep hunting — you've found **{len(d.get('record', {}))}/5**."
+        hint = f"A species is one kind of animal. You found **{len(d.get('record', {}))} of 5**. Keep hunting."
     elif key == "complete_quest" and any(q.get("completed") and not q.get("claimed")
                                          for k_ in ("quests", "weekly_quests") for q in d.get(k_, [])):
-        hint = "You've finished one! Open your quests and press **Claim**."
+        hint = "You finished one! Open your quests and press **Claim all**."
     elif key == "open_crate" and crates_owned(user_id):
         hint, go, go_label = "You have one ready.", f"crate:open_menu:{user_id}", "Open a Crate"
     elif key == "travel":
         lvl = min(req for _, req in BIOME_LEVELS if req > 1)
         if d.get("level", 1) < lvl:
-            hint = f"New regions open at **level {lvl}** (you're level {d.get('level', 1)}). Keep hunting."
+            hint = f"A region is a place to hunt. The next one opens at **level {lvl}** (you are level {d.get('level', 1)}). Keep hunting."
             go, go_label = f"hunt:again:{user_id}", "Hunt"
     elif key == "start_camp" and d.get("money", 0) < IDLE_COST:
         hint = f"Your first hunter costs **◈ {IDLE_COST:,}** (you have ◈ {d.get('money', 0):,}). Hunt and sell."
         go, go_label = f"hunt:again:{user_id}", "Hunt"
     elif key == "check_camp" and not idle_pending_preview(user_id):
-        hint = "Your camp catches its first animal in about 15 minutes. Keep hunting meanwhile."
+        hint = "Your camp needs about 15 minutes for its first animal. Keep hunting until then."
         go, go_label = f"hunt:again:{user_id}", "Hunt"
     return {"index": sum(_hunters_path_done_flags(user_id)), "total": len(HUNTERS_PATH_STEPS), "step": step, "label": step["label"],
             "hint": hint, "reward": _reward_bits(step.get("reward") or {}), "go": go, "go_label": go_label}
@@ -12549,7 +12550,7 @@ def hunters_path_line(user_id: str) -> str:
     o = beginner_objective(user_id)
     if not o:
         return ""
-    return (f"{emoji('world_map')} **Beginner Track** {o['index']}/{o['total']} — "
+    return (f"{emoji('world_map')} **Beginner Track** {o['index']}/{o['total']} · "
             f"{emoji(o['step']['emoji'])} {o['label']}")
 
 async def _hunters_path_notify(interaction: discord.Interaction, user_id: str, result: dict) -> None:
@@ -12562,18 +12563,18 @@ async def _hunters_path_notify(interaction: discord.Interaction, user_id: str, r
     if result.get("all_done"):
         await send_ephemeral_v2(interaction,
             f"{emoji('party_popper')} **Beginner Track complete!** +{HUNTERS_PATH_REWARD_GEMS} gems, a "
-            f"**{HUNTERS_PATH_REWARD_CRATE}** and the **{HUNTERS_PATH_REWARD_TITLE}** title — "
-            f"you've got the run of the place now.",
+            f"**{HUNTERS_PATH_REWARD_CRATE}** and the **{HUNTERS_PATH_REWARD_TITLE}** title. "
+            f"You know the game now!",
             0x2ECC71)
         return
     newly = result.get("newly_done") or []
     if not newly:
         return
-    lines = [f"{emoji('check_mark')} **{step['label']}** — {line}" if line else f"{emoji('check_mark')} **{step['label']}**"
+    lines = [f"{emoji('check_mark')} **{step['label']}**: done! You got {line}" if line else f"{emoji('check_mark')} **{step['label']}**"
              for step, line in newly]
     o = beginner_objective(user_id)
     if o:
-        lines.append(f"`➡️` **Next: {o['label']}** — {o['hint']}")
+        lines.append(f"`➡️` **Next: {o['label']}**\n-# {o['hint']}")
     if not o or o["go"].startswith("hunt:again"):          # the Hunt button is already on the panel they just used
         await send_ephemeral_v2(interaction, "\n".join(lines), 0x3498DB)
         return
@@ -12661,7 +12662,7 @@ def build_hunters_path_components(user_id: str) -> list:
 
     lines = [f"### {emoji('world_map')} Beginner Track — {sum(done)}/{total}"]
     if cur >= total:
-        lines.append("-# All done — you've got the run of the place now.")
+        lines.append("-# All done. You know the game now!")
     else:
         lines.append("-# Finish these in order — each one pays out immediately, and finishing the whole track "
                       f"is worth {emoji('diamond_small')} **{HUNTERS_PATH_REWARD_GEMS} gems**, a "
@@ -12751,13 +12752,13 @@ def _fight_learn(user_id: str, st: dict, action: str) -> None:
 def _fight_hit_line(action: str, move: str, dealt: int) -> str:
     """What your attack did, in the words of the move it met."""
     if move == "guard":
-        return (f"{_fa_icon('power')} You smash its guard for **{dealt}**! It reels." if action == "power"
-                else f"{_fa_icon('attack')} It glances off its guard: only **{dealt}**. A **Power Attack** gets through.")
+        return (f"{_fa_icon('power')} You break its guard: **{dealt}** damage!" if action == "power"
+                else f"{_fa_icon('attack')} It protects itself: only **{dealt}** damage. Use **Power Attack**.")
     if move == "charge" and action == "power":
-        return f"{_fa_icon('power')} **Interrupted!** You break its focus for **{dealt}**."
+        return f"{_fa_icon('power')} **You stopped it!** **{dealt}** damage."
     if move == "open":
-        return f"{_fa_icon(action)} Right in the opening: **{dealt}**!"
-    return f"{_fa_icon(action)} You hit it for **{dealt}**."
+        return f"{_fa_icon(action)} It can't defend: **{dealt}** damage!"
+    return f"{_fa_icon(action)} You hit it: **{dealt}** damage."
 
 def _fight_miss_line(action: str) -> str:
     return f"{_fa_icon('power')} You swing hard and miss." if action == "power" else f"{_fa_icon('attack')} You miss."
@@ -12765,25 +12766,25 @@ def _fight_miss_line(action: str) -> str:
 def _fight_taken_line(ico: str, action: str, move: str, dmg: int) -> str:
     """What its move did to you."""
     if dmg <= 0:
-        return (f"{_fa_icon('dodge')} You slip past the blow. **It crashes down, wide open!**" if move == "heavy"
-                else f"{ico} It holds its ground.")
+        return (f"{_fa_icon('dodge')} You dodge it. **Now it can't defend itself!**" if move == "heavy"
+                else f"{ico} It waits.")
     if action == "defend":
-        return f"{ico} Your guard takes most of it: **-{dmg} HP**."
+        return f"{ico} You block most of it: **-{dmg} HP**."
     if action == "dodge":
-        return f"{ico} Too quick to dodge cleanly: **-{dmg} HP**."
+        return f"{ico} You only dodge a part of it: **-{dmg} HP**."
     if move == "guard":
-        return f"{ico} It snaps back at you: **-{dmg} HP**."
+        return f"{ico} It hits back: **-{dmg} HP**."
     return f"{ico} {FIGHT_TELLS[move]['name']}: **-{dmg} HP**."
 
 def _fight_rest(user_id: str, st: dict, cap: int) -> str:
     """Defend with nothing to block: catch your breath, a few times a fight."""
     if st.get("rests", 0) >= cap:
-        return f"{_fa_icon('defend')} Nothing to block, and you're too winded to recover more."
+        return f"{_fa_icon('defend')} Nothing to block. You can't rest any more in this fight."
     st["rests"] = st.get("rests", 0) + 1
     h = data[user_id]["health"]
     heal = max(0, min(random.randint(*FIGHT_REST_HEAL), effective_max_hp(user_id) - h["hp"]))
     h["hp"] += heal
-    return f"{_fa_icon('defend')} Nothing to block. You catch your breath (+{heal} HP)."
+    return f"{_fa_icon('defend')} Nothing to block. You rest (+{heal} HP)."
 
 def _fight_tired(st: dict) -> bool:
     """A Power Attack throws you off balance: a second one straight after is far less likely to land."""
@@ -12809,14 +12810,14 @@ def _fight_tell_text(user_id: str, st: dict) -> str:
     if alt:
         a, b_ = sorted((m, alt), key=list(FIGHT_TELLS).index)
         return (f"### ❓ {FIGHT_TELLS[a]['name']} or {FIGHT_TELLS[b_]['name'].lower()}?\n"
-                f"It circles you. You can't tell which is coming.\n-# {FIGHT_BLUR_HINT}")
+                f"You can't see which one it will do.\n-# {FIGHT_BLUR_HINT}")
     t = FIGHT_TELLS[m]
     line = t["tells"][(sum(map(ord, st.get("eid", ""))) + st.get("turn", 1)) % len(t["tells"])]
     out = f"### {t['icon']} {t['name']}\n{line}"
     if data[user_id].get("fight_learned", {}).get(m, 0) < FIGHT_HINTS_UNTIL:
         out += f"\n-# {t['hint']}"
     if _fight_tired(st):
-        out += "\n-# You're still off balance: another Power Attack right away will probably miss."
+        out += "\n-# Another Power Attack right now will probably miss."
     return out
 
 def _myth_monster_hp(biome: str) -> int:
@@ -13058,7 +13059,7 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
             dealt = _land_hit(max(1, int(_raw() * rep["counter"])))
             log.append(f"{_fa_icon('defend')} Blocked! You hit back for **{dealt}**.")
     elif action == "dodge" and move in ("guard", "charge", "open"):
-        log.append(f"{_fa_icon('dodge')} You dive aside. Nothing was coming.")
+        log.append(f"{_fa_icon('dodge')} You dodge, but it did not attack.")
     elif action == "heal":
         log.append(combat_heal(user_id))      # a real turn: the creature still gets to act
 
@@ -14159,7 +14160,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         extra_bits.append("-# " + _ln.replace("\n-# ", " ").replace("\n", " "))
     _ae = result.get("animal_encounter")
     if _ae and _ae.get("kind") == "fled":
-        extra_bits.append(f"-# 💨 A **{_ae['animal']}** caught your scent and bolted before you got close.")
+        extra_bits.append(f"-# 💨 A **{_ae['animal']}** saw you and ran away.")
     if _ae and _ae.get("kind") == "fight":
         return build_animal_fight_components(user_id, intro=True, extra_catches=result["catches"])
     extra_block = ("\n" + "\n".join(extra_bits)) if extra_bits else ""
@@ -14192,8 +14193,8 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
 
     if onboarding:
         # The guided first hunt: the same panel, with one clear next step instead of the full button set.
-        content += ("\n\n-# **Beginner's luck — a Perfect Catch!** Now sell it: a trader in the village "
-                    "will pay you for it.")
+        content += ("\n\n**Well done!** A Perfect Catch pays 3 times more. "
+                    "Now press **Sell Your Catch**.")
         comps = [{"type": 10, "content": content},
                  {"type": 14, "divider": True, "spacing": 1},
                  {"type": 1, "components": [_onb_btn(user_id, "sell", "Sell Your Catch", 1, "money_bag")]}]
@@ -14378,7 +14379,7 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
         )
         color = 0x2ECC71
     elif kind == "death":
-        rescue = (f"\n-# {emoji('shield')} **Rookie Protection** kicked in — your first knockout is always a soft landing."
+        rescue = (f"\n-# {emoji('shield')} This was your first time, so you keep more HP."
                   if outcome.get("rookie_save") else "")
         phoenix = (f"\n-# {emoji('fire')} **Everburning Ember** flared — you're back on your feet."
                   if outcome.get("phoenix_save") else "")
@@ -14625,38 +14626,34 @@ def _onb_tour_pages() -> list[str]:
     n_myth    = len(MYTHIC_CREATURES)
     n_tools   = sum(1 for t in TOOLS.values() if t.get("tier", 0) < 100)
     return [
-        (f"### 🏹 Hunting & gear\n"
-         f"Idle Hunter is a hunting RPG that lives inside Discord. You travel **{n_biomes} regions** of the world — "
-         f"each with its own wildlife, **{n_animals}+ real animals** in all.\n\n"
-         "**1.** `/hunt` (or press **Hunt**) — you catch animals into your bag.\n"
-         "**2.** **Sell All** turns the bag into ◈ money (you earn XP the moment you catch an animal).\n"
-         f"**3.** Spend it in `/shop` on better **tools** ({n_tools} of them), **ammo** and **vehicles**. "
-         "A better tool catches more per hunt and unlocks deeper regions.\n"
-         "**4.** Bows and guns need ammo — buy it, then load it in `/equip`.\n\n"
-         "-# Rare animals, shards and crates drop while you hunt. Your **Field Guide** (`/guide`) tracks every species you find."),
-        (f"### 👹 Danger, Mythicals & health\n"
-         "Some animals fight back. You have **100 HP** that carries across every fight, "
-         "regenerates over time, and heals with Bandages and Medkits.\n\n"
-         f"Deep in each region lurk **{n_myth} Mythical creatures** — Bigfoot, the Kraken, Hydra, Dragons. "
-         "You track one down, then fight it turn by turn: it shows its next move, you pick the answer. "
-         "They hit back hard, so arrive healthy.\n\n"
-         "A kill pays a big bounty and XP, and drops a **trophy** with a timed power-up you can use or sell on `/market`.\n\n"
-         "-# Global sightings and world conditions temporarily boost certain regions — check `/world`."),
-        ("### 🏕️ Money while you're away\n"
-         "**Hunting Camp** (`/camp`): hire hunters and they catch animals for you while you're offline.\n"
-         "**Daily & vote** — `/daily` keeps a streak going; `/vote` gives a free crate every 12 hours.\n"
-         "**Quests & achievements** — daily and weekly quests, badges, titles.\n"
-         "**Crafting** (`/craft`) — shards fuse into crystals, crystals buy Hunting Crates full of rewards.\n"
-         "**Market** (`/market`) — trade crates and mythic trophies with other players.\n\n"
-         "-# At Level 1,000 there's an end-game reset that makes you permanently stronger."),
+        (f"### 🏹 Hunting and tools\n"
+         f"There are **{n_biomes} regions** (places to hunt) with **{n_animals} animals**. Each region has its own animals.\n\n"
+         "**1.** Use `/hunt` or press **Hunt**. The animals go into your bag. You get XP the moment you catch them.\n"
+         "**2.** Press **Sell All**. You get ◈ (money).\n"
+         f"**3.** Buy better **tools** in `/shop` ({n_tools} of them). They open new regions, and later ones catch more animals.\n"
+         "**4.** Bows and guns need ammo. Buy it in the shop and load it in `/equip`.\n\n"
+         "-# You also find shards and crates (boxes with prizes). `/guide` shows every animal you found."),
+        (f"### 👹 Fights and Mythical creatures\n"
+         "Some animals fight. You have **100 HP**. When you lose HP, it comes back slowly. Bandages and Medkits give it back at once.\n\n"
+         f"There are also **{n_myth} Mythical creatures**: monsters from old stories, like Bigfoot, the Kraken and Dragons. "
+         "First you follow one, then you fight it. You see its next move and pick your answer. "
+         "They are strong, so go with full HP.\n\n"
+         "If you win, you get a lot of money and XP, and a **trophy**. Use the trophy for a boost, or sell it on `/market`.\n\n"
+         "-# `/world` shows where hunting is better right now."),
+        ("### 🏕️ Money while you are away\n"
+         "**Hunting Camp** (`/camp`): hire hunters. They catch animals while you are offline.\n"
+         "**Daily and vote**: `/daily` pays every day. `/vote` gives a free crate every 12 hours.\n"
+         "**Quests** (`/quests`): small jobs that pay, new ones every day and every week.\n"
+         "**Crafting** (`/craft`): make crystals from shards, and buy crates with crystals.\n"
+         "**Market** (`/market`): buy from and sell to other players.\n\n"
+         "-# At level 1,000 you can start again and be stronger for ever (Prestige)."),
         ("### 🤝 Play together\n"
-         "**Tribes** (`/tribe`) — a crew with shared Luck / Sell / XP boosts, weekly contracts, a shared **treasury** "
-         "you vote on, a weekly **boss**, expeditions, and your own emblem.\n"
-         "**Leaderboards** (`/leaderboard`) — all-time, daily and weekly, for players and tribes.\n"
-         "**Events** (`/events`) — global mini-games and bonus weekends.\n"
-         "**Giveaways** (`/giveaway`) — loot drops, number guesses and hunt races in your server.\n"
-         "**Bring a friend** (`/refer`) — you both get rewards.\n\n"
-         "-# Lost? `/help` lists every command and `/settings` has your preferences."),
+         "**Tribes** (`/tribe`): a team. All members get more Luck, money and XP, and you fight a big **boss** together every week.\n"
+         "**Leaderboards** (`/leaderboard`): the best players and tribes.\n"
+         "**Events** (`/events`): small games for everyone.\n"
+         "**Giveaways** (`/giveaway`): prizes in your server.\n"
+         "**Bring a friend** (`/refer`): you both get a reward.\n\n"
+         "-# `/help` lists every command. In `/settings` you choose how the game looks and what it sends you."),
     ]
 
 def build_tour_components(user_id: str, page: int = 0) -> list:
@@ -14679,9 +14676,8 @@ def _onb_objective_line(user_id: str) -> str:
     """The ONE next objective, for the 'you're ready' screen."""
     o = beginner_objective(user_id)
     if o:
-        reward = f" — *{o['reward']}*" if o["reward"] else ""
-        return (f"{emoji('target')} **Your goal:** {emoji(o['step']['emoji'])} {o['label']}{reward}\n"
-                f"-# {o['hint']}")
+        return (f"{emoji('target')} **Your goal:** {emoji(o['step']['emoji'])} {o['label']}\n"
+                f"-# {o['hint']}" + (f"\n-# Reward: {o['reward']}" if o["reward"] else ""))
     goals = three_goals_lines(user_id)
     return f"{emoji('target')} **Your goal:** " + goals[0].split("**Now:** ", 1)[-1] if goals else ""
 
@@ -14713,10 +14709,8 @@ def build_onboarding_components(user_id: str, tour: int | None = None) -> list:
     if step in ("intro", ""):
         body = (
             f"# {emoji('bow')} IDLE HUNTER\n"
-            "Rain drums on the cedars. Mist sits low between the trunks. "
-            "Something just moved in the brush ahead of you.\n\n"
-            "**Hunt it. Sell it. Buy better gear.** That's the whole loop — and it takes about a minute to learn.\n\n"
-            "-# Everything else — tribes, mythical creatures, your camp — shows up once you're hunting."
+            "**1.** Hunt animals.\n**2.** Sell them for ◈ (money).\n**3.** Buy a better tool.\n\n"
+            "Press **Start Hunting**. You learn it in one minute."
         )
         rows = [{"type": 1, "components": [
             _onb_btn(user_id, "hunt", "Start Hunting", 3, "bow"),
@@ -14728,10 +14722,9 @@ def build_onboarding_components(user_id: str, tour: int | None = None) -> list:
         worth = d.get("_pending_sell") or inv_sell_value(user_id)
         names = ", ".join(f"{animal_emoji(a)} **{a}**" for a in inv[:3]) or "your catch"
         body = (
-            f"### {emoji('inventory')} Sell Your Catch\n"
-            f"{names} is in your bag — worth **◈ {worth:,}**.\n\n"
-            "-# A trader in the village will take it off your hands. Money buys better gear, "
-            "and better gear reaches wilder places."
+            f"### {emoji('inventory')} Sell your animal\n"
+            f"{names} is in your bag. You get **◈ {worth:,}** for it.\n"
+            "Then you can buy a better tool."
         )
         rows = [{"type": 1, "components": [
             _onb_btn(user_id, "sell", "Sell Your Catch", 1, "money_bag"),
@@ -14740,16 +14733,15 @@ def build_onboarding_components(user_id: str, tour: int | None = None) -> list:
 
     elif step == "pack":
         lines = "\n".join(
-            f"{p['emoji']} **{p['label']}** — {p['blurb']}"
+            f"{p['emoji']} **{p['label']}**: {p['blurb']}"
             for p in STARTER_PACKS.values()
         )
         t = d.get("tool", "Bare Hands")
-        got = (f"{tool_emoji(t)} **{t}** is yours and equipped.\n\n" if t != "Bare Hands" else "")
+        got = (f"{tool_emoji(t)} **{t}** is yours. You use it now.\n\n" if t != "Bare Hands" else "")
         body = (
-            f"### {emoji('inventory')} You're ready — pick your edge\n"
+            f"### {emoji('gift')} Pick a free gift\n"
             f"{got}"
-            "One last choice: a small boost for your first half hour. They're equal in strength — "
-            "just a different flavour, so there's no wrong pick.\n\n" + lines
+            "It helps you for 30 minutes. All three are good.\n\n" + lines
         )
         rows = [{"type": 1, "components": [
             _onb_btn(user_id, f"pack:{k}", STARTER_PACKS[k]["label"], 2, STARTER_PACKS[k]["emoji"])
@@ -14758,11 +14750,11 @@ def build_onboarding_components(user_id: str, tour: int | None = None) -> list:
 
     else:  # done — the "you're ready" screen: ONE objective, nothing else to read
         pk = STARTER_PACKS.get(ob.get("starter_pack") or "", {})
-        pk_line = (f"\n-# Active for 30 min: {pk['emoji']} **{pk['label']}** — {pk['blurb'].split(' — ')[0]}"
+        pk_line = (f"\n-# Your gift: {pk['emoji']} **{pk['label']}**, {pk['blurb'].split('. ')[0]}"
                    if pk else "")
         tool_name = d.get("tool", "Bare Hands")
         body = (
-            f"### {emoji('bow')} You're a Hunter now\n"
+            f"### {emoji('bow')} You are ready!\n"
             f"{USER_EMOJIS['levels']} Level **{d['level']}** · {hp_status_line(user_id)} · "
             f"**◈ {d['money']:,}**{pk_line}\n\n"
             f"{_onb_objective_line(user_id)}"
@@ -14873,7 +14865,7 @@ def _travel_confirm_components(user_id: str, biome_key: str) -> list:
     if sight:
         lines.append(f"{emoji('siren')} {sight}")
     if FEATURE_BIOME_RULES and biome_key in BIOME_RULES and d["level"] >= lvl:
-        lines.append(f"-# Region rule: {biome_rule_line(biome_key)}")
+        lines.append(f"-# {biome_rule_line(biome_key)}")
     btns.append({"type": 2, "style": 2, "label": "◀ World", "custom_id": f"travel:cancel:{user_id}"})
     return [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
@@ -15337,7 +15329,7 @@ def build_equip_components(user_id: str) -> list:
         lines.append(f"{ph(v.get('emoji', emoji('jeep')))} **{vehicle}**\n-# "
                      + perks(f"{v.get('boost_cd', 0)}s less wait between hunts", pct(v.get("boost_luck", 0), "luck")))
     elif not cars:
-        lines.append("-# No vehicle yet. One makes the wait between hunts shorter.")
+        lines.append("-# No vehicle yet. With a vehicle you wait less between hunts.")
 
     best   = best_gear(user_id)
     better = [best[k] for k in ("tool", "vehicle") if best[k] != (tool if k == "tool" else vehicle)]
@@ -15426,7 +15418,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
     ]
     tab_dropdown = {"type": 1, "components": [{"type": 3,
         "custom_id": f"shop:tab_dd:{user_id}",
-        "placeholder": "Browse shop...",
+        "placeholder": "What do you want to buy?",
         "min_values": 1, "max_values": 1, "flows": {},
         "options": tab_options,
     }]}
@@ -15609,7 +15601,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
             _pr = ev_price(healing_item_price(name, level))
             content = (f"### {it['emoji']} {name}\n"
                       f"Owned: **{owned_qty:,}** · ◈ {_shop_price_str(_pr)}\n"
-                      f"-# Restores **{it['heal']} HP**. Use it mid-fight or from your inventory.")
+                      f"-# Gives you back **{it['heal']} HP**. Use it in a fight or with `/use`.")
             item_sections.append({
                 "type": 9,
                 "components": [{"type": 10, "content": content}],
@@ -15671,7 +15663,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
             already  = name in owned_v
             is_equip = name == equipped_v
             _pr      = ev_price(v['price'], currency=v["currency"], gear=True)
-            cd_str   = f"-{v['boost_cd']}s cooldown"
+            cd_str   = f"{v['boost_cd']}s less wait between hunts"
             luck_str = f" · +{v['boost_luck']}% Luck" if v["boost_luck"] else ""
             if is_equip:
                 status_line, detail_line = f"{emoji('check_mark')} Equipped", f"{cd_str}{luck_str}"
@@ -15739,59 +15731,57 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
 TUTORIAL_GUIDE: list[tuple[str, str]] = [
     ("Hunt", (
         f"### {emoji('bow')} Start hunting!\n"
-        "Use `/hunt` or the **Hunt** button on `/menu` to go hunting in your current biome.\n"
-        "-# Hunting has a short cooldown between tries."
+        "Use `/hunt`, or press **Hunt** in `/menu`. You catch animals from the region you are in.\n"
+        "-# You wait a few seconds between two hunts."
     )),
     ("Sell", (
-        f"### {emoji('money_bag')} Cash in your catch!\n"
-        "Hit **Sell All** on the hunt screen to turn everything in your bag into ◈.\n"
-        "-# Sell boost increases how much ◈ you get per animal."
+        f"### {emoji('money_bag')} Sell your animals!\n"
+        "Press **Sell All** after a hunt. You get ◈ (money) for every animal in your bag.\n"
+        "-# With a Sell boost you get more ◈ for each animal."
     )),
     ("Biome", (
-        f"### {emoji('world_map')} Try a new biome!\n"
-        "Better biomes have rarer animals and higher payouts.\n"
-        "Open `/world` and pick a place to travel to once you level up.\n"
-        "-# Each biome has a minimum level and tool tier requirement."
+        f"### {emoji('world_map')} Go to a new region!\n"
+        "A region (biome) is a place to hunt. Later regions have other animals, and they pay more.\n"
+        "Open `/world` and pick a place.\n"
+        "-# Each region needs a level and a good tool."
     )),
     ("Tools", (
-        f"### {emoji('equipment')} Upgrade your tool!\n"
-        "Better tools catch more animals per hunt and boost XP.\n"
-        "Open `/shop` → Tools to see what's available.\n"
-        "-# Higher tier tools unlock higher tier biomes."
+        f"### {emoji('equipment')} Buy a better tool!\n"
+        "Better tools give more Luck and XP. Later ones catch more animals in one hunt.\n"
+        "Open `/shop` and choose **Tools**.\n"
+        "-# You also need better tools for later regions."
     )),
     ("Ammo", (
         f"### {emoji('diamond_small')} Some tools need ammo!\n"
-        "Buy ammo in `/shop` → Ammo, then equip via `/equip`.\n"
-        "-# Running out of ammo mid-hunt will block hunting."
+        "Bows and guns need ammo. Buy it in `/shop`, **Ammo**, then load it in `/equip`.\n"
+        "-# Without ammo you can't hunt with that tool."
     )),
     ("Equip", (
-        f"### {emoji('settings')} Equip your gear!\n"
-        "Buying a **tool** equips it right away. Ammo: tap **Equip Ammo** when a hunt says you're out (or use `/equip`).\n"
-        "-# Vehicles reduce your hunt cooldown."
+        f"### {emoji('settings')} Choose what you use!\n"
+        "When you buy a **tool**, you use it right away. In `/equip` you can change your tool, ammo and vehicle.\n"
+        "-# With a vehicle you wait less between hunts."
     )),
     ("Daily", (
         f"### {emoji('daily')} Claim your daily!\n"
-        f"Free ◈ or {emoji('gem')} every day — use `/daily`.\n"
-        "-# Keep a streak for a bonus multiplier!"
+        f"Free ◈ or {emoji('gem')} every day. Use `/daily`.\n"
+        "-# Claim it many days in a row (a streak) and you get more."
     )),
     ("Hunting Camp", (
         f"### {emoji('idle_camp')} Set up a Hunting Camp!\n"
-        "Use `/camp` to station hunters in a biome — they catch animals into a "
-        "haul while you're away, and you collect it into your inventory.\n"
-        "-# Pick a richer biome for better animals, and upgrade storage so the "
-        "haul doesn't fill up while you're gone."
+        "Use `/camp` to hire hunters. They catch animals while you are away. "
+        "Come back and press **Collect**.\n"
+        "-# When the camp is full, the hunters stop. More storage means more room."
     )),
     ("Tribe", (
         f"### {emoji('tribe')} Join a tribe!\n"
-        "Tribes share Luck, Sell, and XP boosts across all members.\n"
-        "-# Find one or start your own from Menu → Tribe."
+        "A tribe is a team. All members get more Luck, money and XP.\n"
+        "-# Find a tribe or start your own: `/tribe`."
     )),
     ("Prestige", (
-        f"### {emoji('prestige')} Prestige is the endgame!\n"
-        "Hit Level 1,000 and ◈ 1B? You can `/prestige` for a "
-        "**permanent +20% to all boosts**. Each prestige costs ◈ 100M more than the last.\n"
-        "-# Tribe, badges, titles and all your gems are kept on prestige — level, gear, "
-        "boosts and materials reset."
+        f"### {emoji('prestige')} Prestige: a goal for much later\n"
+        "At level 1,000 and with ◈ 1B you can start again from level 1 with `/prestige`. You are stronger then: "
+        "**+20% to all boosts, for ever**. Each prestige costs ◈ 100M more than the last.\n"
+        "-# You keep your tribe, badges, titles and gems. You lose your level, tools, boosts and materials."
     )),
 ]
 
@@ -16258,7 +16248,7 @@ def build_quests_components(user_id: str, page: int = 0) -> list:
     left = len(daily) + len(weekly) - ready
     head = f"### {emoji('quests')} Quests\n" + (
         f"**{ready} finished.** Press Claim all." if ready else
-        f"**{left}** left to do. Hunting finishes most of them." if left else "**All done!** New quests come by themselves.")
+        f"**{left}** left to do. Most of them count while you hunt." if left else "**All done!** New quests come by themselves.")
     today = (f"**Today** · new ones <t:{next_midnight_ts()}:R>\n"
              + ("\n".join(_quest_row(q) for q in shown) or f"-# {emoji('check_mark')} All of today's quests are done."))
     week = (f"**This week** · new ones <t:{week_ts}:R>\n"
@@ -16266,7 +16256,7 @@ def build_quests_components(user_id: str, page: int = 0) -> list:
     wk = dq_week_state(user_id)
     week += "\n" + (
         f"{emoji('check_mark')} Weekly goal reached: **+{DAILY_QUEST_WEEKLY_GEMS}** {emoji('gem')} paid" if wk["paid"] else
-        f"{emoji('target')} Weekly goal: **{wk['n']}/{DAILY_QUEST_WEEKLY_TARGET}** daily quests for **+{DAILY_QUEST_WEEKLY_GEMS}** {emoji('gem')}"
+        f"{emoji('target')} Weekly goal: claim **{DAILY_QUEST_WEEKLY_TARGET}** daily quests (**{wk['n']}** done) for **+{DAILY_QUEST_WEEKLY_GEMS}** {emoji('gem')}"
         + (f"\n-# Starts over <t:{int(wk['start'] + WEEK_SECONDS)}:R>" if wk["start"] else ""))
 
     go = []
@@ -16392,7 +16382,7 @@ def build_idle_components(user_id: str) -> list:
     if active:
         lines.append(f"**{hunters}** hunter{'s' if hunters != 1 else ''} in {place}, about {idle_catches_per_hour(user_id):.1f} animals an hour")
     else:
-        lines += [f"Hire a hunter and they catch animals in {place} for you, even while you're offline."]
+        lines += [f"Hire a hunter and they catch animals in {place} for you, also when you are offline."]
     if active or haul_n:
         lines += ["", f"{emoji('inventory')} **{haul_n:,}/{cap:,}** animals waiting" + (f", worth **◈ {idle_haul_sell_value(user_id):,}**" if haul_n else ""),
                   _progress_bar(min(haul_n, cap), cap, width=12)]
@@ -16439,11 +16429,11 @@ def build_idle_components(user_id: str) -> list:
 def build_camp_how_components(user_id: str) -> list:
     body = (f"### {emoji('idle_camp')} How the camp works\n"
             f"- Your hunters bring back animals while you do something else. **Collect** puts them in your bag, with XP.\n"
-            f"- When the haul is full they stop, so collect now and then or buy more storage.\n"
+            f"- When the camp is full they stop. Collect often, or buy more storage (more room for animals).\n"
             f"- You can hire up to **{IDLE_MAX_HUNTERS}** hunters. Each one costs more than the last.\n"
-            f"- **Move the camp** to any region you've opened, if you own a tool that is good enough. "
-            f"Later regions are slower, but their animals are worth more.\n"
-            f"- Hunters use no ammo. A visitor sometimes leaves a gift and, after a few visits, a camp decoration.\n"
+            f"- You can **move the camp** to every region that is open for you, if you own a tool that is good enough. "
+            f"Later regions are slower, but their animals pay more.\n"
+            f"- Hunters use no ammo. Sometimes a visitor comes and leaves a gift.\n"
             f"- You can't collect while you travel.")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": body},
@@ -16600,7 +16590,7 @@ def build_daily_components(user_id: str, claimed: bool = False,
         streak = streak or cur_streak
         got = f"You got **{'◈' if reward_type == 'money' else emoji('gem')} {reward_amt:,}**.\n" if claimed else ""
         body = (f"### {emoji('daily')} {'Daily reward claimed!' if claimed else 'You already claimed today'}\n{got}"
-                f"{emoji('fire')} Streak: {_days(streak)} (**x{daily_multiplier(streak, pres):.2f}** reward)\n"
+                f"{emoji('fire')} Streak (days in a row): {_days(streak)}, so you get **x{daily_multiplier(streak, pres):.2f}**\n"
                 f"Next reward <t:{next_midnight_ts()}:R>")
         main = _next_thing_btn(user_id)
     else:
@@ -16610,8 +16600,8 @@ def build_daily_components(user_id: str, claimed: bool = False,
         body = (f"### {emoji('daily')} Your daily reward is ready\n"
                 f"You get **◈ {int(tier['money_min'] * mult):,} to {int(tier['money_max'] * mult):,}** "
                 f"or **{emoji('gem')} {int(tier['gems_min'] * mult):,} to {int(tier['gems_max'] * mult):,}**.\n"
-                + (f"{emoji('fire')} You missed some days: your streak goes from **{cur_streak:,}** to **{kept + 1:,}**."
-                   if kept < cur_streak else f"{emoji('fire')} Claim now for a streak of {_days(kept + 1)}."))
+                + (f"{emoji('fire')} You missed some days. Your streak (days in a row) goes from **{cur_streak:,}** to **{kept + 1:,}**."
+                   if kept < cur_streak else f"{emoji('fire')} Streak (days in a row): {_days(kept + 1)} if you claim now. A longer streak pays more."))
         main = _mbtn("Claim daily", f"daily:claim:{user_id}", "daily", 3)
     btns = [main]
     if vote_ready_sites(user_id) and main["custom_id"] != f"nav:vote:{user_id}":
@@ -16629,15 +16619,15 @@ def _howto_daily(uid: str) -> str:
     d = data[uid]
     pres, streak = d.get("prestige", 0), d.get("daily_streak", 0)
     tier = get_daily_tier(d["level"])
-    return ("One reward every day. It resets at midnight UTC.\n"
-            "- It is a coin flip: half the time money, half the time gems.\n"
+    return (f"One reward every day. A new day starts at <t:{next_midnight_ts()}:t>.\n"
+            "- You get money or gems. Each has a 50% chance.\n"
             f"- At your level: ◈ {tier['money_min']:,} to {tier['money_max']:,} or {emoji('gem')} {tier['gems_min']} to {tier['gems_max']}, "
             "before bonuses. It grows as you level up.\n"
             f"- **Streak:** +1% for each day in a row up to {DAILY_STREAK_FULL_DAYS} days, then a little more (at most "
             f"+{DAILY_STREAK_MAX_BONUS:.0%}). Yours: {_days(streak)} = **+{daily_streak_bonus(streak):.0%}**.\n"
             f"- **Prestige:** +10% for each prestige, up to {PRESTIGE_DAILY_MAX}. Yours: **+{min(pres, PRESTIGE_DAILY_MAX) * 10}%**.\n"
             f"- Together that is **x{daily_multiplier(streak, pres):.2f}**.\n"
-            "- Miss a day and you only lose a little of your streak: 1 day, then 2, then 4, and so on.")
+            "- If you miss a day, your streak gets a little shorter: 1 day, then 2, then 4, and so on.")
 
 
 def _howto_vote(uid: str) -> str:
