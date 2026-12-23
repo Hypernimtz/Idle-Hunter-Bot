@@ -335,6 +335,17 @@ async def init_schema():
         )
     """)
 
+    # Mythical creatures that beat a player and are still loose in a server, one JSON row each. The row goes away in the
+    # same transaction that pays for the creature, so it can never be paid twice.
+    await _pool.execute("""
+        CREATE TABLE IF NOT EXISTS loose_creatures (
+            creature_id TEXT PRIMARY KEY,
+            guild_id    TEXT NOT NULL,
+            data        TEXT NOT NULL,
+            updated_at  TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     # Create indexes
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_users_level ON users(level DESC)")
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_users_money ON users(money DESC)")
@@ -540,6 +551,29 @@ async def market_delete(listing_id: str) -> None:
     if SAVES_DISABLED or _pool is None:
         return
     await _pool.execute("DELETE FROM market_listings WHERE listing_id = ?", (listing_id,))
+    await _pool.commit()
+
+# ── Loose creatures ("the one that got away") ──────────────────
+async def loose_load() -> dict[str, dict]:
+    if _pool is None:
+        return {}
+    async with _pool.execute("SELECT creature_id, data FROM loose_creatures") as cur:
+        return {row[0]: json.loads(row[1]) for row in await cur.fetchall()}
+
+def loose_upsert_sql(c: dict) -> tuple:
+    """(sql, params) for a transaction's `extra` list (see multi_user_transaction)."""
+    return ("""INSERT INTO loose_creatures (creature_id, guild_id, data, updated_at)
+               VALUES (?, ?, ?, datetime('now'))
+               ON CONFLICT(creature_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at""",
+            (c["id"], c["g"], json.dumps(c)))
+
+def loose_delete_sql(creature_id: str) -> tuple:
+    return ("DELETE FROM loose_creatures WHERE creature_id = ?", (creature_id,))
+
+async def loose_delete(creature_ids) -> None:
+    if SAVES_DISABLED or _pool is None:
+        return
+    await _pool.executemany("DELETE FROM loose_creatures WHERE creature_id = ?", [(i,) for i in creature_ids])
     await _pool.commit()
 
 # ── Item ledger (/inspect) ─────────────────────────────────────
