@@ -235,7 +235,7 @@ def test_challenge_checks():
     assert "yourself" in chk(A, A)
     assert "lowest stake" in chk(bet=100)
     cap = min(app.gamble_max_bet(A), app.gamble_max_bet(B))
-    assert "capped" in chk(bet=cap + 1)
+    assert "highest stake" in chk(bet=cap + 1)
     assert chk(bet=0) == ""                                       # a friendly needs no stake
     app.data[A]["money"] = 10
     assert "can't cover" in chk(bet=1000)
