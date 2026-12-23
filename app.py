@@ -8099,7 +8099,7 @@ def roll_hunt_materials(user_id: str, catches: list, tool_name: str, biome: str,
                     # crate name, then one bullet per thing it gave (shown by build_hunt_components)
                     lines = [f"{CRATE_TIERS[roll['crate']]['emoji']} {roll['crate']}", f"* {_fmt_reward(reward)}"]
                     if extras.get("gemstone"):
-                        lines.append(f"* {GEMSTONE_ICONS.get(extras['gemstone'], emoji('gem'))}")
+                        lines.append(f"* {GEMSTONE_ICONS.get(extras['gemstone'], emoji('gem'))} {_rarity_label(extras['gemstone'])} Gemstone")
                     auto_opened.append("\n".join(lines))
                 else:
                     ci = data[user_id].setdefault("crate_inv", {})
@@ -13192,7 +13192,7 @@ def ui_section(body: str, accessory: dict = None) -> dict:
 def ui_progress(current: int, target: int, width: int = 10) -> tuple[str, str]:
     """(bar, pct_label) — the custom-emoji bar (never raw unicode blocks,
     they render inconsistently across fonts) plus a percentage with no
-    decimal noise: '<1%', a whole number, or '100%'."""
+    decimal noise: '0%', '<1%', a whole number, or '100%'."""
     if target <= 0:
         return _pill_bar(width, width), "100%"
     pct = min(100.0, current / target * 100)
@@ -13200,7 +13200,7 @@ def ui_progress(current: int, target: int, width: int = 10) -> tuple[str, str]:
     bar = _pill_bar(filled, width)
     if pct >= 100:
         label = "100%"
-    elif pct < 1:
+    elif 0 < pct < 1:
         label = "<1%"
     else:
         label = f"{int(pct)}%"
@@ -21246,7 +21246,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 admin_audit(admin_id, "v2_conditions", ",".join(ch))
                 await smart_update_v2(interaction, build_admin_panel(
                     admin_id, "info",
-                    f"`🌦️` World topped up — {len(_world_conditions)} region(s) enhanced."))
+                    f"`🌦️` World topped up — {len(_world_conditions)} region{'s' if len(_world_conditions) != 1 else ''} enhanced."))
                 return
             await smart_update_v2(interaction, build_admin_panel(admin_id, "maint", f"{emoji('cross_mark')} Unknown action."))
             return
@@ -24722,7 +24722,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                         "components": [{"type": 10, "content":
                             f"### {emoji('check_mark')} Your report has been resolved!\n"
                             f"The team has marked your report as resolved. Thank you for helping improve the game!\n"
-                            f"-# {seen_count} other player(s) confirmed this issue."
+                            f"-# {seen_count} other player{'s' if seen_count != 1 else ''} confirmed this issue."
                         }]}],
                     "allowed_mentions": {"parse": []},
                 })
@@ -25673,7 +25673,7 @@ class SuggestionReplyModal(_V2Modal, title="Reply to Suggester"):
                         f"{title_line}"
                         f"{reply_text}\n\n"
                         f"-# From the dev team.\n"
-                        f"-# Tally — {emoji('check_mark')} {agree_n} · `➖` {neutral_n} · {emoji('cross_mark')} {disagree_n}"
+                        f"-# Tally — {emoji('check_mark')} {agree_n} · ➖ {neutral_n} · {emoji('cross_mark')} {disagree_n}"
                     }]}],
                 "allowed_mentions": {"parse": []},
             })
@@ -29236,7 +29236,7 @@ async def _announce(body_md: str, *, channel_id: int = ANNOUNCE_CHANNEL_ID,
     components = []
     if ping:
         components.append({"type": 10, "content": f"<@&{role_id}>"})
-    components += _announce_card_components(body_md, color, buttons, thumb_url)
+    components += _clean_components(_announce_card_components(body_md, color, buttons, thumb_url))
     try:
         route = Route("POST", "/channels/{channel_id}/messages", channel_id=channel_id)
         return await bot.http.request(route, json={
@@ -29258,7 +29258,7 @@ async def _announce_edit(channel_id: int, message_id: int, body_md: str, color: 
                       channel_id=channel_id, message_id=message_id)
         await bot.http.request(route, json={
             "flags": V2_FLAGS,
-            "components": _announce_card_components(body_md, color, buttons, thumb_url),
+            "components": _clean_components(_announce_card_components(body_md, color, buttons, thumb_url)),
         })
         return True
     except Exception as e:
@@ -29625,7 +29625,7 @@ def _gw_card(g: dict) -> list:
 async def _gw_post(channel_id: int, components: list, mentions: list[str] | None = None,
                    reply_to: int | None = None) -> dict | None:
     try:
-        payload = {"flags": V2_FLAGS, "components": components,
+        payload = {"flags": V2_FLAGS, "components": _clean_components(components),
                    "allowed_mentions": {"users": [str(m) for m in mentions]} if mentions else {"parse": []}}
         if reply_to:
             payload["message_reference"] = {"message_id": str(reply_to), "fail_if_not_exists": False}
@@ -29641,7 +29641,7 @@ async def _gw_edit_card(g: dict) -> bool:
     try:
         route = Route("PATCH", "/channels/{channel_id}/messages/{message_id}",
                       channel_id=g["channel_id"], message_id=g["message_id"])
-        await bot.http.request(route, json={"flags": V2_FLAGS, "components": _gw_card(g),
+        await bot.http.request(route, json={"flags": V2_FLAGS, "components": _clean_components(_gw_card(g)),
                                             "allowed_mentions": {"parse": []}})
         return True
     except Exception as e:
@@ -31187,14 +31187,14 @@ _ADMIN_SECTION_ACTIONS: dict[str, list[tuple[str, str, str]]] = {
         ("grant_tool",      "wrench",       "Grant a tool"),
         ("grant_all_tools", "toolbox",      "Grant every tool"),
         ("set_vehicle",     "jeep",         "Set vehicle"),
-        ("give_item",       "animal_fallback", "Give animal(s) to inventory"),
+        ("give_item",       "animal_fallback", "Give animals to inventory"),
         ("clear_inventory", "trash",        "Clear the animal inventory"),
         ("clear_crates",    "trash",        "Clear all crates"),
         ("give_ammo",       "pistol",       "Give ammo"),
-        ("give_crate",      "package",      "Give crate(s)"),
-        ("refund_crates",   "package",      "Refund crate(s) to a player"),
-        ("give_shard",      "gem",          "Give shard(s) (by rarity)"),
-        ("give_crystal",    "diamond_blue", "Give crystal(s) (by rarity)"),
+        ("give_crate",      "package",      "Give crates"),
+        ("refund_crates",   "package",      "Refund crates to a player"),
+        ("give_shard",      "gem",          "Give shards (by rarity)"),
+        ("give_crystal",    "diamond_blue", "Give crystals (by rarity)"),
         ("set_luck",        "four_leaf_clover", "Set personal luck boost %"),
         ("set_sell",        "dollar",       "Set personal sell boost %"),
         ("set_xpb",         "books",        "Set personal XP boost %"),
@@ -31281,7 +31281,7 @@ def build_admin_panel(admin_id: str, section: str = "home", note: str = "") -> l
             f"-# Signed in as <@{a}> · this panel is private to you\n"
             f"**Maintenance:** {_maint_status_line()}\n"
             f"{ev_line}"
-            f"-# 👥 {len(data):,} users · 🏕️ {len(tribe_data):,} tribes · 🔨 {banned:,} banned\n\n"
+            f"-# 👥 {len(data):,} users · 🏕️ {len(tribe_data):,} tribe{'s' if len(tribe_data) != 1 else ''} · 🔨 {banned:,} banned\n\n"
             "Pick a section above to change a player (it asks for their ID), or use a button."})
         blocks.append(_admin_row(
             _admin_btn("Events", f"admin:nav:events:{a}", 1, emoji_key="party_popper"),
@@ -31314,7 +31314,7 @@ def build_admin_panel(admin_id: str, section: str = "home", note: str = "") -> l
             blocks.append({"type": 10, "content":
                 "### `🎉` Events\n-# Pick one to start server-wide. One runs at a time; "
                 "it auto-ends after its window and you can stop it early here.\n\n"
-                + "\n".join(f"-# {s['emoji']} **{s['name']}** — {s['blurb'][:90]}…"
+                + "\n".join(f"-# {s['emoji']} **{s['name']}** — {s['blurb'][:90]}{'…' if len(s['blurb']) > 90 else ''}"
                             for s in EVENTS.values())})
             blocks.append({"type": 1, "components": [{"type": 3,
                 "custom_id": f"admin:eventsel:{a}",
@@ -31406,7 +31406,7 @@ def build_admin_panel(admin_id: str, section: str = "home", note: str = "") -> l
             blocks.append({"type": 10, "content":
                 "**`🧨` Server-wide wipe**\n"
                 f"-# Clears **every** player's crates, shards, crystals and craft queue "
-                f"({_wiped:,} player(s) currently hold some). Gemstones are kept."})
+                f"({_wiped:,} player{'s' if _wiped != 1 else ''} currently hold some). Gemstones are kept."})
             blocks.append(_admin_row(
                 _admin_btn("Wipe ALL Crates & Materials", f"admin:do:wipe_crates:{a}", 4, emoji_key="firecracker"),
             ))
@@ -31656,8 +31656,8 @@ def _admin_text_summary(op: str, target: str, value: str, qty: int) -> str:
         "give_ammo":   f"Give **{qty:,}× {value}** ammo to <@{target}>.",
         "give_crate":  f"Give **{qty:,}× {value}** to <@{target}>.",
         "refund_crates": f"Refund **{qty:,}× {value}** to <@{target}>.",
-        "give_shard":  f"Give **{qty:,}× {value} shard(s)** to <@{target}>.",
-        "give_crystal": f"Give **{qty:,}× {value} crystal(s)** to <@{target}>.",
+        "give_shard":  f"Give **{qty:,}× {value} shard{'s' if qty != 1 else ''}** to <@{target}>.",
+        "give_crystal": f"Give **{qty:,}× {value} crystal{'s' if qty != 1 else ''}** to <@{target}>.",
         "grant_special":  f"Grant the special badge **{SPECIAL_BADGES.get(value, {}).get('label', value)}** to <@{target}>.",
         "revoke_special": f"Revoke the special badge **{SPECIAL_BADGES.get(value, {}).get('label', value)}** from <@{target}>.",
     }.get(op, "…")
@@ -31673,8 +31673,8 @@ def _admin_notice_text(op: str, params: dict) -> str:
         "give_ammo": f"**{qty:,}× {value}** ammo",
         "give_crate": f"**{qty:,}× {value}**",
         "refund_crates": f"a refund of **{qty:,}× {value}**",
-        "give_shard": f"**{qty:,}× {value} shard(s)**",
-        "give_crystal": f"**{qty:,}× {value} crystal(s)**",
+        "give_shard": f"**{qty:,}× {value} shard{'s' if qty != 1 else ''}**",
+        "give_crystal": f"**{qty:,}× {value} crystal{'s' if qty != 1 else ''}**",
         "grant_tool": f"the tool **{value}**",
         "grant_all_tools": "**every tool** in the game",
         "grant_title": f"the title **\"{value}\"**",
@@ -31818,11 +31818,11 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
             elif op == "give_shard":
                 inv = d.setdefault("shards", {})
                 inv[value] = inv.get(value, 0) + qty
-                note = f"`💎` Gave **{qty:,}× {value} shard(s)** to <@{target}> (now {inv[value]:,})."
+                note = f"`💎` Gave **{qty:,}× {value} shard{'s' if qty != 1 else ''}** to <@{target}> (now {inv[value]:,})."
             elif op == "give_crystal":
                 inv = d.setdefault("crystals", {})
                 inv[value] = inv.get(value, 0) + qty
-                note = f"`🔷` Gave **{qty:,}× {value} crystal(s)** to <@{target}> (now {inv[value]:,})."
+                note = f"`🔷` Gave **{qty:,}× {value} crystal{'s' if qty != 1 else ''}** to <@{target}> (now {inv[value]:,})."
         admin_audit(admin_id, op, f"{target} {value} x{qty}")
         return sec, note
 
@@ -31916,12 +31916,12 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
         days, reason = params["days"], params["reason"]
         await _apply_ban(target, days, reason, by=admin_id)
         admin_audit(admin_id, "ban", f"{target} days={days} reason={reason!r}")
-        dur = f"{days} day(s)" if days > 0 else "permanent"
+        dur = f"{days} day{'s' if days != 1 else ''}" if days > 0 else "permanent"
         return "player", f"`🔨` Banned <@{target}> ({dur})."
     if op == "warn":
         count = await _apply_warn(target, params["reason"], by=admin_id)
         admin_audit(admin_id, "warn", f"{target} reason={params['reason']!r}")
-        return "player", f"{emoji('warning')} Warned <@{target}> — now on **{count}** warning(s)."
+        return "player", f"{emoji('warning')} Warned <@{target}> — now on **{count}** warning{'s' if count != 1 else ''}."
     if op == "unban":
         async with user_transaction(target):
             data[target].setdefault("ban", {})["active"] = False
@@ -31949,7 +31949,7 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
             touched += 1
         admin_audit(admin_id, "wipe_crates", f"players={touched}")
         return "danger", (f"`🧨` Wiped crates, shards, crystals & craft queues for **{touched:,}** "
-                          f"player(s). Gemstones untouched.")
+                          f"player{'s' if touched != 1 else ''}. Gemstones untouched.")
     if op == "maint_toggle":
         # Only ever reached to disable now — enabling goes through the
         # maint_enable modal below, since it needs a reason.
@@ -32084,7 +32084,7 @@ class AdminBanModal(_V2Modal, title="🔨 Ban Player"):
         raw_days = self.days_in.value.strip() or "0"
         days = max(0, min(int(raw_days) if raw_days.isdigit() else 0, ADMIN_MAX_BAN_DAYS))
         reason = self.reason_in.value.strip()
-        dur = f"{days} day(s)" if days > 0 else "permanent"
+        dur = f"{days} day{'s' if days != 1 else ''}" if days > 0 else "permanent"
         await _admin_stage(interaction, self.admin_id, "ban",
                            {"target": target, "days": days, "reason": reason},
                            f"Ban <@{target}> (**{dur}**) — reason: {reason or '—'}")
@@ -32785,7 +32785,7 @@ async def world_sighting_task():
                         await bot.http.request(route, json={
                             "flags": V2_FLAGS,
                             "components": [{"type": 10, "content":
-                                f"<@&{SIGHTING_ROLE_ID}> {_ico} **The sighting has been identified.** `⬆️`"}],
+                                f"<@&{SIGHTING_ROLE_ID}> {_ico} **The sighting has been identified.** ⬆️"}],
                             "allowed_mentions": {"roles": [str(SIGHTING_ROLE_ID)]},
                         })
                     except Exception as e:
