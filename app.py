@@ -388,6 +388,7 @@ FEATURE_EVENT_CARRY      = _flag("FEATURE_EVENT_CARRY")       # choices in a sto
 FEATURE_HALLOWEEN        = _flag("FEATURE_HALLOWEEN")         # the seasonal Halloween Land region on the Explore map
 HALLOWEEN_ALWAYS         = _flag("HALLOWEEN_ALWAYS", "0")     # keep Halloween Land open all year (testing)
 FEATURE_EXPLORE          = _flag("FEATURE_EXPLORE")           # on-foot map hunting (also needs the per-player setting)
+FEATURE_GUILD_WELCOME    = _flag("FEATURE_GUILD_WELCOME")     # one public card when the bot is added to a server
 
 # Feature-gated background loops defined later in the file register themselves
 # here; on_ready starts every entry. Keeps task wiring next to its own code.
@@ -420,6 +421,8 @@ INVITE_PERMISSIONS = discord.Permissions(
     use_external_emojis=True,
     read_message_history=True,
 )
+
+SUPPORT_SERVER_URL = "https://discord.gg/X9JzdxeS8p"
 
 def user_install_url() -> str:
     """Install the app to a person's own account (works in any server / DMs, no server needed)."""
@@ -14715,9 +14718,10 @@ def build_onboarding_components(user_id: str, tour: int | None = None) -> list:
         *rows,
     ]}]
 
-async def _maybe_onboard(interaction: discord.Interaction, user_id: str) -> bool:
+async def _maybe_onboard(interaction: discord.Interaction, user_id: str, *, private: bool = False) -> bool:
     """If the player is mid-onboarding, (re)show the current step and return
-    True so the caller stops. Safe to call from any command entry point."""
+    True so the caller stops. Safe to call from any command entry point.
+    ``private``: only they see it (they pressed a button on someone else's message or on a public card)."""
     if not onboarding_active(user_id):
         return False
     step = _onb(user_id).get("step", "intro")
@@ -14726,7 +14730,7 @@ async def _maybe_onboard(interaction: discord.Interaction, user_id: str) -> bool
     if not data[user_id].get("_onb_started"):
         data[user_id]["_onb_started"] = True
         analytics(user_id, "onboarding_started")
-    await send_v2_followup(interaction, build_onboarding_components(user_id))
+    await send_v2_followup(interaction, build_onboarding_components(user_id), ephemeral=private)
     return True
 
 # ─────────────────────────────────────────────
@@ -20248,6 +20252,9 @@ _appeal_store:     dict[str, dict] = {}
 
 RUNTIME_STATE_FILE = "runtime_state.json"
 
+GUILD_WELCOME_GAP_S = 30 * 86400              # kicked and added again: at most one welcome per server in this time
+_guild_welcomes: dict[str, float] = {}        # server id -> when its welcome card was posted
+
 def _encode_runtime_state() -> dict:
     def enc_sugg(e: dict) -> dict:
         e = dict(e)
@@ -20276,6 +20283,7 @@ def _encode_runtime_state() -> dict:
         "weekly_final": {"tag": _weekly_final.get("tag", ""), "rows": [list(r) for r in _weekly_final.get("rows", [])]},
         "alive_ts": int(time.time() // 60 * 60),   # changes once a minute -> rewritten once a minute
         "outages":  [list(o) for o in _outages],
+        "guild_welcomes": {g: t for g, t in _guild_welcomes.items() if time.time() - t < GUILD_WELCOME_GAP_S},
     }
 
 _pending_pause: tuple[float, float] | None = None   # (last-alive ts, boot ts) of an outage to pause timers for
@@ -20370,6 +20378,9 @@ def load_runtime_state() -> None:
     if isinstance(_es, dict):
         _event_scheduler.update(_es)
     _last_weekly_lb_tag = str(raw.get("last_weekly_lb_tag", "") or "")
+    _gwc = raw.get("guild_welcomes")
+    if isinstance(_gwc, dict):
+        _guild_welcomes.update({str(g): t for g, t in _gwc.items() if isinstance(t, (int, float))})
     _wf = raw.get("weekly_final") or {}
     if isinstance(_wf, dict) and _wf.get("tag"):
         _weekly_final["tag"] = str(_wf["tag"])
@@ -20691,6 +20702,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 clicker, interaction.guild, "hunter", "global", "Level", 0, "all"), ephemeral=True)
             return
         if sub == "hunt":
+            if await _maybe_onboard(interaction, clicker, private=True):      # brand new: the tutorial, not a bare hunt
+                return
             if await explore_hunt_entry(interaction, clicker, owner=False):
                 return
             can_hunt, remaining = await RateLimiter.can_hunt(clicker, hunt_cooldown_s(clicker))
@@ -27651,7 +27664,7 @@ async def invite_cmd(interaction: discord.Interaction):
     user_id = str(interaction.user.id)
     init_user(user_id)
     url1 = invite_url()
-    url2 = "https://discord.gg/X9JzdxeS8p"
+    url2 = SUPPORT_SERVER_URL
     # Public on purpose (not ephemeral): the invite is meant to be seen and shared.
     try:
         await interaction.response.defer()
@@ -30501,6 +30514,72 @@ async def status_watch_task():
 async def _swte(error): print("Status watch task error:", error)
 
 _V2_BACKGROUND_TASKS.append(status_watch_task)
+
+# ─────────────────────────────────────────────
+# ADDED TO A SERVER  ·  one public card, never a DM
+# ─────────────────────────────────────────────
+
+def _is_live_instance() -> bool:
+    """False in a process that is still starting, was refused the single-instance lock, or has lost it."""
+    return _data_loaded_ok and not _lock_lost and not backend.SAVES_DISABLED
+
+def _can_write_in(channel, me) -> bool:
+    p = channel.permissions_for(me)
+    return bool(p.view_channel and p.send_messages)
+
+def _welcome_channel(guild):
+    """The system channel, else the first text channel the bot can see and write in, else None."""
+    me = guild.me
+    if me is None:
+        return None
+    return next((c for c in [guild.system_channel, *guild.text_channels] if c is not None and _can_write_in(c, me)), None)
+
+def build_guild_welcome_components() -> list:
+    return [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [
+        {"type": 10, "content": (
+            f"## {emoji('bow')} Idle Hunter is here\n"
+            "A hunting game you play right in this chat. Catch animals, sell them, buy better gear and travel to wilder places.\n\n"
+            "Press **Start Hunting** to play. It takes about a minute to learn.\n"
+            f"-# Later: </menu:{COMMAND_ID.get('menu', '0')}> opens everything, </help:{COMMAND_ID.get('help', '0')}> explains it.")},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [
+            _mbtn("Start Hunting", "announce:hunt:go", "bow", 3),
+            {"type": 2, "style": 5, "label": "Support Server", "url": SUPPORT_SERVER_URL},
+        ]},
+    ]}]
+
+async def _send_guild_welcome(guild) -> bool:
+    """Post the welcome card once per server per GUILD_WELCOME_GAP_S. Returns True when it was posted. Never raises."""
+    gid = str(guild.id)
+    try:
+        if not FEATURE_GUILD_WELCOME or not _is_live_instance() or time.time() - _guild_welcomes.get(gid, 0) < GUILD_WELCOME_GAP_S:
+            return False
+        channel = _welcome_channel(guild)
+        if channel is None:
+            return False
+        joined = getattr(guild.me, "joined_at", None)
+        if joined and time.time() - joined.timestamp() > 3600:      # an old server coming back online is not a new one
+            return False
+        _guild_welcomes[gid] = time.time()                # before the first await, so a double event can't post twice
+        if not await refresh_instance_lock(INSTANCE_ID):  # ask the DB: another process may have taken over a second ago
+            _guild_welcomes.pop(gid, None)
+            return False
+        await _save_runtime_now()                         # stored first: a crash right after the post can't repeat it
+        comps = build_guild_welcome_components()
+        _clean_components(comps)
+        await bot.http.request(
+            Route("POST", "/channels/{channel_id}/messages", channel_id=channel.id),
+            json={"flags": V2_FLAGS, "components": comps, "allowed_mentions": {"parse": []}})
+        return True
+    except Exception as e:
+        if isinstance(e, discord.HTTPException):          # Discord refused it, so nothing was posted: a later join may try again
+            _guild_welcomes.pop(gid, None)
+        logger.warning("welcome card for server %s not sent: %s", gid, e)
+        return False
+
+@bot.event
+async def on_guild_join(guild):
+    await _send_guild_welcome(guild)
 
 @bot.event
 async def on_disconnect():
