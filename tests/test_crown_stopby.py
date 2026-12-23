@@ -167,6 +167,21 @@ def test_a_dangerous_first_animal_counts_when_it_is_beaten():
         assert not jay["fight"] and _holder() == JAY and "You hold the Village" in out[0][1]
 
 
+def test_explore_counts_the_first_animal_of_a_shot():
+    jay, _, _ = _fresh()
+    with _Play():
+        app._ix_guild.set("777")
+        for shot, holder in (([RABBIT, COYOTE], None), ([COYOTE, RABBIT], JAY)):
+            jay["hunt_cd"] = 0
+            real, app.animal_encounter_chance = app.animal_encounter_chance, lambda a: 0.0
+            try:
+                res = app.run_hunt(JAY, forced_animal=shot)
+            finally:
+                app.animal_encounter_chance = real
+            run(app.track_activity(JAY, "hunt", catches=2, biome="village", result=res))
+            assert _holder() == holder
+
+
 def test_three_crowns_at_once():
     jay, _, _ = _fresh(level=1000)
     jay["owned_tools"] = list(app.TOOLS)
@@ -387,7 +402,7 @@ def test_the_story_of_a_visit():
         assert "You have no camp yet" in out[0][1]                                # and what to do about it
         assert _haul(JAY) == 5 and jay["idle"]["visitors_met"] == 1 and not jay["idle"].get("visitor")
         m2, t2 = _goods(MIKA)
-        assert (m2 > money) != (t2 > things) and m2 - money <= 200 and t2 - things <= 1       # one small gift
+        assert (m2 > money) != (t2 > things) and m2 - money <= app.crate_value_scale(mika["level"]) and t2 - things <= 1       # one small gift
         assert "mika** put wood on the fire" in jay["inbox"][0]["t"] and "**3** more animals" in jay["inbox"][0]["t"]
         assert jay["gems"] == mika["gems"] == 0
         app._ix_guild.set("777")
