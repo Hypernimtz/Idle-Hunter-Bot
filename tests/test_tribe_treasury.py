@@ -385,7 +385,7 @@ def test_treasury_handlers_enforce_roles_and_ownership():
         assert td["treasury"]["proposal"] is None and h.ephemerals
         h.ephemerals.clear()
         run(_click("11", "tribe:emblemsel:10", ["wolf"]))
-        assert td["emblem"] == "" and h.ephemerals
+        assert td["emblem"] == "" and not h.panels          # they get their own /tribe instead
         run(_click("11", "tribe:emblemsel:11", ["wolf"]))             # own panel, but not an officer
         assert td["emblem"] == ""
         # leader proposes; members vote; the majority (2 of 3) buys it

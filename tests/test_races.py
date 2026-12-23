@@ -383,7 +383,9 @@ def test_tribe_dropdown_leave_matches_button_leave():
     _reset()
     _mk_tribe("Pack", "10", members=["11"], recruits=["12"])
     with Harness():
-        run(_click("12", "tribe:action_select:12", ["leave"]))
+        run(_click("12", "tribe:action_select:12", ["leave"]))          # the old menu asks first now
+        assert app.data["12"]["tribe"] == "Pack"
+        run(_click("12", "tribe:leavego:-:12"))
     td = app.tribe_data["Pack"]
     assert "12" not in td["roles"]["recruits"], "recruit must actually leave the roster"
     assert app.data["12"]["tribe"] is None
@@ -395,6 +397,7 @@ def test_tribe_leader_leave_counts_recruits():
     _mk_tribe("Pack", "10", recruits=["12"])        # leader + ONLY a recruit
     with Harness() as h:
         run(_click("10", "tribe:action_select:10", ["leave"]))
+        run(_click("10", "tribe:leavego:-:10"))
     assert "Pack" in app.tribe_data, "tribe must not be deleted out from under the recruit"
     assert app.data["12"]["tribe"] == "Pack"
 
