@@ -1176,6 +1176,13 @@ def level_cash_note(level: int, ups: int) -> str:
     """' · +◈ N' for a level-up line: the bonus apply_level_ups just paid."""
     return f" · +◈ {level_up_cash(level - ups, level):,}" if ups else ""
 
+def level_up_line(user_id: str, level: int, ups: int) -> str:
+    """'Level up ×2! Now level **1,234** · +◈ N', and the region it opened. '' when no level was gained."""
+    if not ups:
+        return ""
+    return (f"{USER_EMOJIS['level_up']} Level up{f' ×{ups:,}' if ups > 1 else ''}! Now level **{level:,}**"
+            f"{level_cash_note(level, ups)}{region_unlock_note(user_id, level, ups)}")
+
 def region_unlock_note(user_id: str, level: int, ups: int) -> str:
     """'🔓 New region open…' under a level-up line, when that level-up opened a region ('' otherwise)."""
     new = [b for b, req in BIOME_LEVELS if level - (ups or 0) < req <= level]
@@ -1357,7 +1364,13 @@ def build_events_components(user_id: str) -> list:
     then the running event or 'nothing big right now'."""
     lead = _theme_block(user_id)
     comps = _build_event_panel(user_id, reserve=_panel_text_len(lead))
+    # Friday, Saturday: the theme's own button opens the same screen as "Daily Theme" below. Discord refuses a message with
+    # the same button id twice, so the second one goes.
+    taken = {b["custom_id"] for n in lead for b in (n.get("accessory"), *n.get("components", [])) if b and b.get("custom_id")}
     if _panel_text_len(comps) + _panel_text_len(lead) <= 4000:
+        for row in comps[0]["components"]:
+            if row.get("type") == 1 and len(row["components"]) > 1:
+                row["components"] = [b for b in row["components"] if b.get("custom_id") not in taken]
         comps[0]["components"] = lead + [{"type": 14, "divider": True, "spacing": 2}] + comps[0]["components"]
     return comps
 
@@ -1454,11 +1467,11 @@ def _build_fox_panel(user_id: str) -> list:
     left = _event_attempts_left(user_id, FOX_ATTEMPTS_DAY)
     content = (
         f"# `🦊` {ev['name']}\n{EVENTS['thieving_fox']['blurb']}\n\n"
-        f"**The fox's lead:** {_progress_bar(FOX_LEAD_START + st.get('recovered',0) - st['lead'], FOX_LEAD_START + st.get('recovered',0))}\n"
-        f"-# {st['lead']} lengths ahead" + ("" if st.get('perfect', True) else " · trail broken (no *Outfoxed* this run)") + "\n"
+        f"**Your chase:** {_progress_bar(FOX_LEAD_START + st.get('recovered',0) - st['lead'], FOX_LEAD_START + st.get('recovered',0))}\n"
+        f"-# The fox is {st['lead']} length{'s' if st['lead'] != 1 else ''} ahead" + ("" if st.get('perfect', True) else " · trail broken (no *Outfoxed* this run)") + "\n"
         f"-# {emoji('gift')} Parcel tokens: **{st.get('parcels',0)}** · recovered **{st.get('recovered',0)}**"
         + (f" (need {FOX_TITLE_AT} clean for *Outfoxed*)" if st.get('recovered',0) < FOX_TITLE_AT else "") + "\n"
-        f"-# {emoji('animal_fallback')} Tracking runs left today: **{left}/{FOX_ATTEMPTS_DAY}** · {_event_end_line(ev)[2:]}\n\n"
+        f"-# {emoji('animal_fallback')} Tracking runs left today: **{left}/{FOX_ATTEMPTS_DAY}** · {_event_end_line(ev)[2:].strip()}\n\n"
         f"**How to play**\n"
         f"-# Pick a route below — each one tries to close the fox's lead (safer routes close less, risky ones more but can lose ground). "
         f"Get the lead to **0** to recover a parcel (a **parcel token**, sometimes a crate).\n"
@@ -1509,9 +1522,9 @@ def _build_shipwreck_panel(user_id: str) -> list:
     left = _event_attempts_left(user_id, SHIP_DIVES_DAY)
     content = (
         f"# `🏴‍☠️` {ev['name']}\n{EVENTS['shipwreck']['blurb']}\n\n"
-        f"`⚓` **Unbanked salvage:** {st.get('unbanked',0)}  (at risk on deep dives)\n"
-        f"{emoji('bank')} **Banked salvage:** {st.get('banked',0)}  (safe — spend it in the shop)\n"
-        f"-# `🤿` Dives left today: **{left}/{SHIP_DIVES_DAY}** · {_event_end_line(ev)[2:]}\n"
+        f"`⚓` **Unbanked salvage:** {st.get('unbanked',0):,} (at risk on deep dives)\n"
+        f"{emoji('bank')} **Banked salvage:** {st.get('banked',0):,} (safe, spend it in the shop)\n"
+        f"-# `🤿` Dives left today: **{left}/{SHIP_DIVES_DAY}** · {_event_end_line(ev)[2:].strip()}\n"
         f"-# Nothing you own or bought is ever at risk — only unbanked salvage.\n\n"
         f"**How to play**\n"
         f"-# Choose a dive spot: each adds **unbanked salvage** (shallow = small and safe, deep = bigger but a beam can collapse "
@@ -1619,8 +1632,8 @@ def _build_duck_panel(user_id: str) -> list:
         f"# `🦆` {ev['name']}\n{EVENTS['duck']['blurb']}\n\n"
         f"`🍞` **Your breadcrumbs:** {st.get('bread',0)} · contributed **{st.get('contrib',0)}**"
         + (f" {emoji('check_mark')} (qualifies for the reward)" if st.get('contrib',0) >= DUCK_CONTRIB_MIN else f" (need {DUCK_CONTRIB_MIN} to earn the ending reward)") + "\n\n"
-        f"**The flock is {int(100*min(1, comm['progress']/max(1,comm['goal'])))}% fed**\n"
-        f"{_progress_bar(comm['progress'], comm['goal'])}\n-# {comm['progress']:,}/{comm['goal']:,} crumbs · {_event_end_line(ev)[2:]}\n\n"
+        "**How full the flock is**\n"
+        f"{_progress_bar(comm['progress'], comm['goal'])}\n-# {comm['progress']:,}/{comm['goal']:,} crumbs · {_event_end_line(ev)[2:].strip()}\n\n"
         f"**Vote:** {tally}" + end_line + "\n\n"
         f"**How to play**\n"
         f"-# **Hunt** to find Bread Crumbs (they drop on successful hunts, capped per day), then press **Feed the Ducks** "
@@ -2192,7 +2205,7 @@ def _ev3_clue_answer(uid: str, ev: dict, spec: dict, slot: int, value: str) -> d
         cs["pts"] = pts
         lines = _ev3_award(uid, spec, pts)
         name = BIOME_NAMES.get(puz["answer"], puz["answer"])
-        return {"msg": f"{emoji('check_mark')} **Correct — {name}!** You needed **{cs['n']}** clue(s): **+{pts} {_token_name(spec, pts)}**.", "lines": lines}
+        return {"msg": f"{emoji('check_mark')} **Correct — {name}!** You needed **{cs['n']}** clue{'s' if cs['n'] != 1 else ''}: **+{pts} {_token_name(spec, pts)}**.", "lines": lines}
     name = BIOME_NAMES.get(puz["answer"], puz["answer"])
     return {"msg": f"{emoji('cross_mark')} Not quite — it was **{name}**. Try tomorrow's.", "lines": []}
 
@@ -2585,7 +2598,7 @@ def _ev3_howto(spec: dict, *, compact: bool = False) -> str:
     if spec.get("rounds_day"):
         limits.append(f"{spec['rounds_day']} rounds a day")
     if spec.get("puzzles_day"):
-        limits.append(f"{spec['puzzles_day']} puzzle(s) a day")
+        limits.append(f"{spec['puzzles_day']} puzzle{'s' if spec['puzzles_day'] != 1 else ''} a day")
     if limits:
         lines.append("-# Daily limit: " + ", ".join(limits) + ".")
     if spec.get("shop"):
@@ -2663,6 +2676,8 @@ def _ev3_scenes_body(uid: str, ev: dict, spec: dict, st: dict) -> tuple[str, lis
         txt = f"-# {run['last']}\n\n" + txt
     btns = [{"type": 2, "style": 1, "label": c[0][:80], "custom_id": f"ev3:scn:c{i}:{uid}"}
             for i, c in enumerate(scene["choices"])]
+    if any(len(b["label"]) > 20 for b in btns):               # three long answers side by side are cut off on a phone
+        return txt, [{"type": 1, "components": [b]} for b in btns]
     return txt, [{"type": 1, "components": btns}]
 
 
@@ -2727,7 +2742,7 @@ def _ev3_deduce_body(uid: str, ev: dict, spec: dict, st: dict) -> tuple[str, lis
     sheet = "\n".join(f"**{n}** — {puz['table'][i]['tool']} · {puz['table'][i]['place']} · {puz['table'][i]['item']}"
                       for i, n in enumerate(puz["names"]))
     clues = "\n".join(f"**Testimony {i + 1}.** {puz['clues'][i]}" for i in range(vis))
-    later = f"\n-# {3 - vis} more statement(s) arrive on later days." if vis < 3 else ""
+    later = f"\n-# {3 - vis} more statement{'s arrive' if 3 - vis != 1 else ' arrives'} on later days." if vis < 3 else ""
     state = ""
     if st.get("accused_right"):
         state = f"\n{emoji('check_mark')} **Case closed — it was {puz['names'][puz['culprit']]}.**"
@@ -2834,7 +2849,10 @@ def _build_ev3_panel(uid: str, ev: dict, spec: dict, *, reserve: int = 0) -> lis
     if howto:
         out += [{"type": 10, "content": howto}, {"type": 14, "divider": True, "spacing": 1}]
     out += [{"type": 10, "content": body[:3900]}, {"type": 14, "divider": True, "spacing": 1}]
-    out += rows
+    if rows:
+        out += rows
+    else:
+        out.pop()                                             # nothing to press: no second divider in a row
     if first and len(spec["intro"]) + 40 <= room - len(howto):      # the opening scene, once, under the game (it stays in the Chronicle)
         out += [{"type": 14, "divider": True, "spacing": 1},
                 {"type": 10, "content": f"-# {emoji('book')} **The story**\n{spec['intro']}"}]
@@ -2846,8 +2864,8 @@ def _build_ev3_shop(uid: str, spec: dict, note: str = "") -> list:
     st = _ev3_st(uid)
     rows = [{"type": 10, "content": f"### {spec['emoji']} {spec['name']} — Shop\n"
                                     f"-# You have **{_ev3_balance(st)}** {_token_name(spec)}. Cosmetics only"
-                                    f"{' (plus one capped crate)' if spec.get('crates') else ''} — tokens can't be traded or converted.\n"
-                                    + (f"\n{note}" if note else "")},
+                                    f"{' (plus one capped crate)' if spec.get('crates') else ''} — tokens can't be traded or converted."
+                                    + (f"\n\n{note}" if note else "")},
             {"type": 14, "divider": True, "spacing": 1}]
     for i, it in enumerate(spec.get("shop", [])):
         bought = i in st["bought"]
@@ -2907,7 +2925,7 @@ def build_chronicle(uid: str, key: str = "") -> list:
         n = len([c for c in chron.get(k, []) if c >= 0]) if k in ED.EVENT_SPECS else 0
         total = len(ED.EVENT_SPECS[k]["story"]) if k in ED.EVENT_SPECS else 0
         opts.append({"label": lbl[:100], "value": k, "default": k == key,
-                     "description": (f"{n}/{total} chapters unlocked" if total else "")[:100]})
+                     **({"description": f"{n}/{total} chapters unlocked"} if total else {})})
     rows = [{"type": 10, "content": (body + ks_line)[:3900]}, {"type": 14, "divider": True, "spacing": 1},
             _ev3_select(f"ev3:chron:sel:{uid}", "Turn to a chapter…", opts),
             {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Events", "custom_id": f"ev3:open:{uid}"}]}]
@@ -3302,7 +3320,7 @@ def _sat_engage(uid: str, action: str = "attack") -> str:
     lines = [f"{_fa_icon(action)} **It's down, and you make it count!**" if down
              else f"{_fa_icon(action)} **Good read!** {FIGHT_ACTIONS[action]['label']} was the answer." if right
              else f"{FIGHT_TELLS[move]['icon']} That was the wrong answer. "
-                  f"**{FIGHT_ACTIONS[FIGHT_TELLS[move]['best']]['label']}** beats {FIGHT_TELLS[move]['name'].lower()}."]
+                  f"**{FIGHT_ACTIONS[FIGHT_TELLS[move]['best']]['label']}** is the answer to **{FIGHT_TELLS[move]['name']}**."]
     if not down:
         _fight_learn(uid, {"tell": {"m": move}}, action)
     sat["moves"] = (sat.get("moves", []) + [move])[-3:]
@@ -3458,7 +3476,7 @@ def build_theme_panel(uid: str, note: str = "") -> list:
     elif k == "wanted":
         fs = _fri_state()
         fri = td.setdefault("fri", {"n": 1, "done": False})
-        lines.append(f"\n### Today's fugitive")
+        lines.append("\n### Today's fugitive")
         if fri["done"]:
             lines.append("\n".join(fs["clues"][:fri["n"]]))
             lines.append(f"-# You've made your call. The record: " +
@@ -3474,10 +3492,9 @@ def build_theme_panel(uid: str, note: str = "") -> list:
         ss = _sat_state()
         R = ED.RAMPAGE
         sat = td.setdefault("sat", {"eng": 0, "last": 0.0})
-        bar, pct = ui_progress(ss["boss_max"] - ss["boss_hp"], ss["boss_max"])
         top = sorted(ss["damage"].items(), key=lambda kv: kv[1], reverse=True)[:5]
         lines.append(f"\n### {BIOME_EMOJIS.get(ss['biome'], '')} Rampage in the {BIOME_NAMES.get(ss['biome'])}")
-        lines.append(f"**{R['boss']}**\n{bar} {pct} · **{ss['boss_hp']:,}/{ss['boss_max']:,}** HP")
+        lines.append(f"**{R['boss']}**\n{_hp_bar(ss['boss_hp'], ss['boss_max'])}\n**{ss['boss_hp']:,}/{ss['boss_max']:,}** HP")
         if ss["defeated"]:
             lines.append(f"{emoji('trophy')} **Defeated.** The reward needs {R['min_engagements_reward']} fights.")
         elif ss["minions"] > 0:
@@ -3719,7 +3736,7 @@ def _ev3_conquest_body(uid: str, ev: dict, spec: dict, st: dict) -> tuple[str, l
     b_txt = "\n".join(f"{i}. **{t}** — {p}" for i, (t, p) in enumerate(board[:5], 1)) or "-# No beacons lit yet."
     mine = next((p for t, p in board if t == tn), 0)
     pend = cs["pending"].get(uid, 0)
-    txt = (f"**{tn}** — **{len(cs['lit'])}** beacon(s) lit · target scales to your tribe's active hunters (min {spec['min_hunters']})\n"
+    txt = (f"**{tn}** — **{len(cs['lit'])}** beacon{'s' if len(cs['lit']) != 1 else ''} lit · target scales to your tribe's active hunters (min {spec['min_hunters']})\n"
            + "\n".join(lines)
            + f"\n\n**Leaderboard**\n{b_txt}\n-# Top three tribes win banner colours and titles when Conquest ends."
            + (f"\n-# {pend} point(s) from beacons your tribe lit will land on your next hunt." if pend else ""))
@@ -7331,10 +7348,12 @@ def inv_summary_lines(user_id: str, max_items: int = INV_DISPLAY_MAX) -> str:
 # is silently dropped by Discord (leaving a blank slot / broken layout), so we
 # strip those before sending and just keep the text label.
 _usable_emoji_ids: set[str] = set()
+_ICON_IN_CODE_RE = re.compile(r"(?<!`)`((?:<a?:\w+:\d+>|[^\x00-\u203b`]\ufe0f?(?:\u200d[^\x00-\u203b`]\ufe0f?)*){1,2})`(?!`)")
 
 def _clean_node(node):
     """Recursively drop `emoji` dicts that are empty or reference an emoji the
-    bot cannot use. Mutates in place; returns the node for convenience."""
+    bot cannot use, and unwrap icons written in backticks. Mutates in place;
+    returns the node for convenience."""
     if isinstance(node, list):
         for c in node:
             _clean_node(c)
@@ -7348,6 +7367,9 @@ def _clean_node(node):
                 node.pop("emoji", None)
         elif "emoji" in node and not isinstance(e, dict):
             node.pop("emoji", None)
+        for key in ("content", "label"):              # an icon in backticks looks like a code box: show the bare icon
+            if isinstance(node.get(key), str) and "`" in node[key]:
+                node[key] = _ICON_IN_CODE_RE.sub(r"\1", node[key])
         for v in node.values():
             _clean_node(v)
     return node
@@ -7574,6 +7596,7 @@ async def maybe_send_hunt_tip(interaction: discord.Interaction, result: dict) ->
     if not tip:
         await maybe_send_feature_note(interaction, str(interaction.user.id), result)
         return
+    tip = re.sub(r"(?<![\w`/])/([a-z]+)", r"`/\1`", tip)              # shown as a command you can tap
     await send_ephemeral_v2(interaction, f"{emoji('tip')} **Tip:** {tip}", 0x3498DB)
 
 
@@ -8939,9 +8962,11 @@ def build_tracking_components(user_id: str, line: str = "") -> list:
     if FEATURE_TRACK_CLUES and tr.get("doubt"):
         clue += "\n-# " + TRACK_DOUBT_LINES[(sum(map(ord, tr["id"])) + tr["step"]) % len(TRACK_DOUBT_LINES)]
     region = ""
-    if FEATURE_BIOME_RULES and biome_rule(tr.get("biome", "")):
+    first = not tr.get("step")                        # the standing facts once, then only what just happened
+    if first and FEATURE_BIOME_RULES and biome_rule(tr.get("biome", "")):
         r = biome_rule(tr["biome"])
         region = f"-# {BIOME_EMOJIS.get(tr['biome'], '')} **{r['name']}** — {r['blurb']}\n"
+    left_ = max(0, tr["need"] + _track_extra_steps(tr) - tr["step"])
     body = (
         f"### {ico} On the Trail — {scene['title']}\n"
         f"-# Tracking something big through {BIOME_NAMES.get(tr['biome'], tr['biome'])}. "
@@ -8950,12 +8975,12 @@ def build_tracking_components(user_id: str, line: str = "") -> list:
         + (f"-# {line}\n" if line else "")
         + region
         + _track_meter_lines(tr, rule)
-        + (f"-# {_gear_summary(user_id)}\n" if FEATURE_GEAR_ROLES else "")
+        + (f"-# {_gear_summary(user_id)}\n" if first and FEATURE_GEAR_ROLES else "")
         + f"Trail: {_track_bar(tr['progress'], tr['goal'])}  ·  "
           f"Missteps: {'●' * tr['mistakes']}{'○' * max(0, mistake_cap - tr['mistakes'])}\n"
-          f"-# Get the trail to **{_track_min_progress(tr)}+/{tr['goal']}** to find it "
-          f"({max(0, tr['need'] + _track_extra_steps(tr) - tr['step'])} step(s) before it goes cold). "
-          f"The right move depends on what is in front of you — read the ground."
+          f"-# Reach **{_track_min_progress(tr)}** of {tr['goal']} to find it · "
+          f"**{left_}** step{'s' if left_ != 1 else ''} before the trail goes cold"
+          + ("\n-# Read the ground: it tells you which move is right." if first else "")
         + gorgon_hint
     )
 
@@ -9905,7 +9930,8 @@ def _ex_bump(user_id: str, st: dict, kind: str, prop: dict | None) -> tuple:
             return line, True
     if prop["trig"] == "bump" and prop["eff"] == "push_back":          # a bump never moves you, so it is just a shove
         return f"The {prop['name']} waves and shoves you back — no harm done.", False
-    text = f"The {prop['name']} blocks the way."
+    many = prop["name"].endswith("s") and not prop["name"].endswith("ss")
+    text = f"The {prop['name']} block{'' if many else 's'} the way."
     return text + (" " + _EX_BUMP_FLAVOR[prop["id"]] if prop["id"] in _EX_BUMP_FLAVOR else ""), False
 
 
@@ -10104,7 +10130,7 @@ def _ex_pickup(user_id: str, st: dict, x: int, y: int, kind: str) -> str:
         for _ in range(want):
             if _ex_spawn_near(st):
                 n += 1
-        return (f"🦌 **A gathering!** {n} animal{'s' if n != 1 else ''} just moved in close — don't spook them."
+        return (f"🦌 **A gathering!** {n} animal{'s' if n != 1 else ''} just moved in close — don't spook {'them' if n != 1 else 'it'}."
                 if n else "🦌 A gathering of animals was here — but they have already moved on.")
     if kind == "trail":
         n = _ex_reveal(st, EXPLORE_PROPS["discovery__shared__golden_pawprint_trail"]["par"]["radius_tiles"])
@@ -10338,8 +10364,7 @@ def explore_fire(user_id: str) -> dict:
     if res and res.get("region_decor"):
         lines.append(f"🏆 **Region complete!** You earned the {res['region_decor']} decoration for your profile.")
     if res and res.get("level_ups"):
-        lines.append(f"{USER_EMOJIS['level_up']} **Level up!** Now level **{res['level']}**."
-                     + region_unlock_note(user_id, res["level"], res["level_ups"]))
+        lines.append(level_up_line(user_id, res["level"], res["level_ups"]))
     if res:
         lines += material_lines(res.get("shard_drops"), res.get("crate_drops"), res.get("auto_opened"))
         _flee = res.get("animal_encounter")
@@ -11020,11 +11045,26 @@ def _ex_render(snap: dict) -> bytes:
         d.rectangle([W - 6, 0, W, H], fill=amber)
     # 7 — clue arrows: a badge toward each clue, with a rough distance
     hcx, hcy = (hx + .5) * T, (hy + .5) * T
+    R = W / 2
+    busy = [((hx + .1) * T, (hy + .1) * T, (hx + .9) * T, (hy + .9) * T)]
+    busy += [((a["tx"] + .1) * T, (a["ty"] + .1) * T, (a["tx"] + .9) * T, (a["ty"] + .9) * T) for a in snap["animals"]]
+    pills: list = []
+
+    def _hit(x, y, box) -> float:                      # how much of a badge at (x, y) lies on this box
+        return (max(0, min(x + 42, box[2]) - max(x - 42, box[0])) * max(0, min(y + 24, box[3]) - max(y - 24, box[1])))
+
     for c in snap["clues"]:
         ang = _math.atan2(c["dy"], c["dx"])
-        R = W / 2
-        bx = max(44, min(W - 44, hcx + _math.cos(ang) * R))
-        by = max(26, min(H - 26, hcy + _math.sin(ang) * R))
+        # as close to the true direction as it can be without lying on another badge (first) or on an animal
+        best = None
+        for turn in (0, .14, -.14, .28, -.28, .42, -.42, .56, -.56, .7, -.7):
+            x = max(44, min(W - 44, hcx + _math.cos(ang + turn) * R))
+            y = max(26, min(H - 26, hcy + _math.sin(ang + turn) * R))
+            cost = 20 * sum(_hit(x, y, p) for p in pills) + sum(_hit(x, y, b) for b in busy) + 900 * abs(turn)
+            if best is None or cost < best[0]:
+                best = (cost, x, y)
+        bx, by = best[1:]
+        pills.append((bx - 38, by - 20, bx + 38, by + 20))
         d.rounded_rectangle([bx - 38, by - 20, bx + 38, by + 20], radius=18, fill=(16, 16, 22, 215),
                             outline=(255, 214, 0, 255) if c.get("gold") else (255, 255, 255, 235), width=3 if c.get("gold") else 2)
         ux, uy = _math.cos(ang), _math.sin(ang)
@@ -11661,7 +11701,7 @@ def build_share_public_components(sid: str) -> list:
                 "Build a tribe. Run your own.")
         color = 0x1ABC9C
     else:
-        body = f"**{name}** is out hunting in {biome_nm}."
+        body = f"**{name}** is out hunting{f' in {biome_nm}' if biome_nm else ''}."
         color = 0x2ECC71
 
     return [{"type": 17, "accent_color": color, "spoiler": False, "components": [
@@ -12167,7 +12207,7 @@ def build_animal_fight_components(user_id: str, intro: bool = False,
     # shop/inventory/menu chrome, just the two combatants and the log.
     has_art = bool(_emoji_cdn_url(ico, size=256))
     head = (
-        f"## {emoji('warning')} WILD {name.upper()}\n"
+        f"## {emoji('warning')} {'' if name.startswith('Wild ') else 'WILD '}{name.upper()}\n"
         f"{extra_line}"
         f"### {'ITS HP' if has_art else ico + ' ' + name.upper()}\n{mhp}/{mmax}\n{_hp_bar(mhp, mmax)}"
     )
@@ -12217,11 +12257,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
     ico = animal_emoji(name)
     kind = outcome["kind"]
     if kind == "win":
-        lvl = ""
-        if outcome.get("level_ups") == 1:
-            lvl = f"\n-# {USER_EMOJIS['level_up']} Level up! Now level **{outcome['level']}**{level_cash_note(outcome['level'], 1)}{region_unlock_note(user_id, outcome['level'], 1)}"
-        elif outcome.get("level_ups", 0) > 1:
-            lvl = f"\n-# {USER_EMOJIS['level_up']} Level up ×{outcome['level_ups']}! Now level **{outcome['level']}**{level_cash_note(outcome['level'], outcome['level_ups'])}{region_unlock_note(user_id, outcome['level'], outcome['level_ups'])}"
+        lvl = f"\n-# {level_up_line(user_id, outcome['level'], outcome['level_ups'])}" if outcome.get("level_ups") else ""
         drop_line = ""
         if outcome.get("dropped_items"):
             names = ", ".join(f"{ITEMS.get(n, {}).get('emoji', '')} {n}" for n in outcome["dropped_items"])
@@ -12243,15 +12279,15 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
         rescue = (f"\n-# {emoji('shield')} **Rookie Protection** kicked in — your first knockout is always a soft landing."
                   if outcome.get("rookie_save") else "")
         body = (
-            f"### `💀` Knocked Out\n"
+            f"### 💀 Knocked Out\n"
             f"The **{name}** got the better of you. A ranger finds you and drags you back to camp.\n"
             + "".join(f"-# {ln}\n" for ln in outcome.get("last", [])) +
-            f"-# {emoji('hp') or '❤️'} Recovered to **{outcome['hp']}/{PLAYER_BASE_HP}** HP.{rescue}\n"
+            f"-# {emoji('hp') or '❤️'} Recovered to **{outcome['hp']}/{player_hp(user_id)[1]}** HP.{rescue}\n"
             f"-# Nothing lost — no cash, no items, no XP. Dangerous animals keep their distance for a few minutes while you recover."
         )
         color = 0xE74C3C
     else:  # escape
-        body = (f"### `💨` {name} — you got away.\n"
+        body = (f"### 💨 {name} — you got away.\n"
                 + (f"It catches you with a parting strike — **-{outcome['hurt']} HP**.\n" if outcome.get("hurt") else "")
                 + "-# No catch this time — but you live to hunt again.")
         color = 0xE67E22
@@ -12263,7 +12299,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
         {"type": 1, "components": [
             {"type": 2, "style": 3, "label": "Back to the map" if outcome.get("explore") and explore_enabled(user_id) else "Hunt",
              "custom_id": f"hunt:again:{user_id}"},
-            {"type": 2, "style": 1, "label": "Sell All", "custom_id": f"hunt:sell_all:{user_id}"},
+            {"type": 2, "style": 1, "label": "Sell All", "custom_id": f"hunt:sell_all:{user_id}", "disabled": not data[user_id].get("inv")},
             {"type": 2, "style": 2, "label": "◀ Back",   "custom_id": f"hunt:back:{user_id}"},
         ]},
     ]}]
@@ -12597,7 +12633,7 @@ def build_hunters_path_components(user_id: str) -> list:
             mark = emoji('lock')
         r_line = _reward_bits(step.get("reward") or {})
         lines.append(f"-# {mark} {emoji(step['emoji'])} {step['label']} — *{r_line}*" +
-                     (f"\n-#   {(obj or step)['hint']}" if i == cur else ""))
+                     (f"\n-# {(obj or step)['hint']}" if i == cur else ""))
 
     ch = beginner_challenge_status(user_id)
     if ch in ("", "busy", "hurt"):
@@ -12787,7 +12823,7 @@ def _myth_fight_ensure(user_id: str) -> dict | None:
 
 def _hp_bar(cur: int, mx: int) -> str:
     pct = 100.0 if mx <= 0 else max(0, min(100, max(0, cur) / mx * 100))
-    return _pct_bar(pct)
+    return _pct_bar(max(5, pct) if cur > 0 else 0) or emoji("blank_icon")     # alive: always a sliver; never an empty line
 
 def _myth_fight_win(user_id: str, name: str, c: dict, biome: str, b: dict) -> dict:
     data[user_id]["_boss"] = None
@@ -13089,7 +13125,7 @@ def _progress_bar(current: int, maximum: int, width: int = 16) -> str:
     if maximum <= 0:
         return f"{_pct_bar(100)} 100%"
     pct = min(current / maximum, 1.0) * 100
-    return f"{_pct_bar(pct)} {pct:.1f}%"
+    return f"{_pct_bar(pct)} {pct:.1f}%".lstrip()
 
 def _fmt(n: int) -> str:
     return f"{n:,}"
@@ -14049,7 +14085,7 @@ def build_inventory_components(user_id: str, display_name: str, viewer_id: str =
         header = ui_header(emoji('inventory'), "INVENTORY",
                             f"{total_items:,} animal{'s' if total_items != 1 else ''} · worth {ui_money(sell_value)}")
         if not inv:
-            content = "-# Inventory is empty. Go hunt something."
+            content = "Your bag is empty. Everything you catch lands here."
         else:
             by_rarity: dict[str, list] = {}
             for a, c in Counter(inv).items():
@@ -14104,7 +14140,8 @@ def build_inventory_components(user_id: str, display_name: str, viewer_id: str =
             {"type": 10, "content": header},
             {"type": 1, "components": [
                 {"type": 2, "style": 1, "label": f"Sell All · {ui_money(sell_value)}",
-                 "custom_id": f"hunt:sell_all:{user_id}"},
+                 "custom_id": f"hunt:sell_all:{user_id}", "disabled": not inv} if inv else
+                {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
                 *([_open_crates_btn(user_id)] if crates_owned(user_id) else []),
             ]},
             {"type": 10, "content": content},
@@ -14151,7 +14188,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
 
     ammo_name = result.get("ammo")
     if ammo_name:
-        ammo_line = f"{ammo_emoji(ammo_name)} {ammo_name} ×{result.get('remaining_ammo', 0)}"
+        ammo_line = f"{ammo_emoji(ammo_name)} {ammo_name} ×{result.get('remaining_ammo', 0):,}"
     else:
         ammo_line = "no ammo" if tool_needs_ammo(tool_name) else ""
     hp, mx = player_hp(user_id)
@@ -14183,7 +14220,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
             tag += f"\n{emoji('sparkles')} **Perfect Catch!**"
         catch_parts.append(
             f"{a_em} **{animal}**\n"
-            f"-# {rarity_icon} {rarity.title()} · {ui_money(c['sell_value'])} · +{c['xp_earned']} XP"
+            f"-# {rarity_icon} {rarity.title()} · {ui_money(c['sell_value'])} · +{c['xp_earned']:,} XP"
             f"{tag}"
         )
         if _rarity_shareable(rarity, perfect=bool(c.get("is_rare"))):
@@ -14193,14 +14230,11 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
     _discovered    = sum(1 for a in _biome_animals if a in d.get("record", {}))
     xp_bar, xp_pct = ui_progress(result["xp"], result["xp_needed"])
     progress_block = (
-        f"{ph(emoji('book'))} {result['biome_name']}  {_discovered}/{len(_biome_animals)} species\n"
+        f"{ph(emoji('book'))} {result['biome_name']} · {_discovered}/{len(_biome_animals)} species\n"
         f"XP {xp_bar} {xp_pct}"
     )
     if result.get("level_ups"):
-        ups = result["level_ups"]
-        progress_block += (f"\n-# {USER_EMOJIS['level_up']} "
-                            f"Level up{'×' + str(ups) if ups > 1 else ''}! Now level **{result['level']}**"
-                            f"{level_cash_note(result['level'], ups)}{region_unlock_note(user_id, result['level'], ups)}")
+        progress_block += f"\n-# {level_up_line(user_id, result['level'], result['level_ups'])}"
 
     extra_bits = []
     drop_bits  = []   # shard / crate drops — their own block, apart from the animal catches
@@ -14223,12 +14257,12 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         extra_bits.append("-# " + _ln.replace("\n-# ", " ").replace("\n", " "))
     _ae = result.get("animal_encounter")
     if _ae and _ae.get("kind") == "fled":
-        extra_bits.append(f"-# `💨` A **{_ae['animal']}** caught your scent and bolted before you got close.")
+        extra_bits.append(f"-# 💨 A **{_ae['animal']}** caught your scent and bolted before you got close.")
     if _ae and _ae.get("kind") == "fight":
         return build_animal_fight_components(user_id, intro=True, extra_catches=result["catches"])
     extra_block = ("\n" + "\n".join(extra_bits)) if extra_bits else ""
 
-    footer_bits = [f"{ph(emoji('inventory'))} {inv_count} animal{'s' if inv_count != 1 else ''} · worth {ui_money(sell_val)}",
+    footer_bits = [f"{ph(emoji('inventory'))} {inv_count:,} animal{'s' if inv_count != 1 else ''} · worth {ui_money(sell_val)}",
                    f"Balance {ui_money(d['money'])}"]
     _sess_line = session_hunt_line(user_id)
     if _sess_line:
@@ -14400,31 +14434,27 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
     kind = outcome.get("kind")
 
     if kind == "kill":
-        lvl = ""
-        if outcome.get("level_ups", 0) == 1:
-            lvl = f"\n-# {USER_EMOJIS['level_up']} Level up! Now level **{outcome['level']}**{level_cash_note(outcome['level'], 1)}{region_unlock_note(user_id, outcome['level'], 1)}"
-        elif outcome.get("level_ups", 0) > 1:
-            lvl = f"\n-# {USER_EMOJIS['level_up']} Level up ×{outcome['level_ups']}! Now level **{outcome['level']}**{level_cash_note(outcome['level'], outcome['level_ups'])}{region_unlock_note(user_id, outcome['level'], outcome['level_ups'])}"
+        lvl = f"\n-# {level_up_line(user_id, outcome['level'], outcome['level_ups'])}" if outcome.get("level_ups") else ""
         shard_line = (f"\n-# {SHARD_ICONS['mythic']} Mythic Shard recovered — fuse it in `/craft`."
                       if outcome.get("myth_shard") else "")
         hp_left = outcome.get("php", 0)
         finish  = ("Not a scratch on you." if hp_left >= FIGHT_PLAYER_HP
                    else f"You walk away with **{hp_left} HP** to spare." if hp_left > 25
-                   else "You're bleeding, but you're standing. It isn't.")
+                   else "You're bleeding but still standing. It isn't.")
         if outcome.get("healed"):
             finish += f"\n-# {emoji('hp') or '❤️'} You catch your breath and patch up: **+{outcome['healed']} HP**."
         first_line = ""
         if outcome.get("is_first_kill"):
             title_bit = f" · {emoji('label')} Title unlocked: **\"{outcome['first_title']}\"**" if outcome.get("first_title") else ""
-            first_line = f"\n-# {emoji('party_popper')} **Your first Mythical kill ever.** This one's paying out big{title_bit}."
+            first_line = f"-# {emoji('party_popper')} **Your first Mythical kill ever.** This one's paying out big{title_bit}.\n"
         drop = outcome.get("drop", "")
         eff  = TROPHY_EFFECTS.get(drop, {})
         if outcome.get("is_new_discovery") and eff:
             trophy_block = (
                 f"\n\n### {emoji('trophy')} TROPHY UNLOCKED\n"
                 f"**{drop}**\n"
-                f"-# Use it for {trophy_duration_hours(drop)}h: {eff['desc']}\n"
-                f"-# Use it from the Trophy Cabinet or `/use`, or sell it on `/market`.{shard_line}"
+                f"-# Lasts {trophy_duration_hours(drop)}h when you use it: {eff['desc']}\n"
+                f"-# Use it in the Trophy Cabinet or with `/use`, or sell it on `/market`.{shard_line}"
             )
         elif drop:
             trophy_block = (f"\n-# {emoji('trophy')} +1 **{drop}** (×{outcome.get('trophy_count', 1)} owned) "
@@ -14474,7 +14504,7 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
             {"type": 2, "style": 3, "label": "Hunt",     "custom_id": f"hunt:again:{user_id}"},
-            {"type": 2, "style": 1, "label": "Sell All", "custom_id": f"hunt:sell_all:{user_id}"},
+            {"type": 2, "style": 1, "label": "Sell All", "custom_id": f"hunt:sell_all:{user_id}", "disabled": not data[user_id].get("inv")},
             {"type": 2, "style": 2, "label": "◀ Back",   "custom_id": f"hunt:back:{user_id}"},
         ]},
     ]
@@ -14486,11 +14516,11 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
 
 def build_hunt_sold_components(user_id: str, sold: dict) -> list:
     if sold["count"] == 0:
-        body = "### Inventory Sold\nYour inventory is empty.\n-# Nothing to sell."
+        body = "### Nothing to sell\nYour bag is empty. Go catch something first."
     else:
         body = (
             f"### Inventory Sold\n"
-            f"Sold **{sold['count']}** animals.\n"
+            f"Sold **{sold['count']:,}** animal{'s' if sold['count'] != 1 else ''}.\n"
             f"-# Earned **◈ {sold['total']:,}** · Balance: **◈ {data[user_id]['money']:,}**"
         )
     btn_row = {"type": 1, "components": [
@@ -15427,7 +15457,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                 if active_event_key() == ADMIN_404_KEY else
                 "\n-# `🦆` The ducks have taken the shop. They're letting you browse. For now."
                 if active_event_key() == "duck" else "")
-    shop_header = ui_header(emoji('shop'), "SHOP", f"{ui_money(d['money'])} · {emoji('gem')} {d['gems']}") + _ev_note
+    shop_header = ui_header(emoji('shop'), "SHOP", f"{ui_money(d['money'])} · {emoji('gem')} {d['gems']:,}") + _ev_note
 
     tab_options = [
         {"label": "Boosts",   "emoji": emoji_partial('potion_bottle'), "value": "boosts",   "default": tab == "boosts"},
@@ -15584,7 +15614,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
             boosts_s  = f"+{a['boost_luck']}% Luck · +{ammo_sell_boost(user_id, name)}% Sell · +{a['boost_xp']}% XP"
             content   = (
                 f"### {a['emoji']} {name}\n"
-                f"Owned: **{owned_qty}** · {ps}\n"
+                f"Owned: **{owned_qty:,}** · {ps}\n"
                 f"-# {boosts_s}"
             )
             item_sections.append({
@@ -15621,7 +15651,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
             owned_qty = d.get("healing_inv", {}).get(name, 0)
             _pr = ev_price(healing_item_price(name, level))
             content = (f"### {it['emoji']} {name}\n"
-                      f"Owned: **{owned_qty}** · ◈ {_shop_price_str(_pr)}\n"
+                      f"Owned: **{owned_qty:,}** · ◈ {_shop_price_str(_pr)}\n"
                       f"-# Restores **{it['heal']} HP**. Use it mid-fight or from your inventory.")
             item_sections.append({
                 "type": 9,
@@ -17051,7 +17081,7 @@ def _craft_item_recipe_sections(user_id: str) -> list:
         lines.append(
             f"{it['emoji']} **{name}**\n"
             f"{mat_icon} **{cost}** {_rarity_label(rec['rarity'])} {mat_word}{'s' if cost != 1 else ''}"
-            f"  ·  you have **{have}**  ·  owned **{owned}/{ITEM_STACK_CAP}**\n"
+            f" (you have {have:,}) · owned **{owned}/{ITEM_STACK_CAP}**\n"
             f"-# {it['description']}"
         )
         if have >= cost and owned < ITEM_STACK_CAP:
@@ -17087,22 +17117,23 @@ def build_crate_open_menu_components(user_id: str) -> list:
 
     if not owned:
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content": f"### {emoji('crate_sample')} Open Crates\n\n-# You don't own any crates yet.\n-# Animals sometimes drop one when you hunt."},
+            {"type": 10, "content": f"### {emoji('crate_sample')} Open Crates\nYou don't own any crates yet.\n-# Animals sometimes drop one when you hunt."},
             {"type": 14, "divider": True, "spacing": 1},
             {"type": 1, "components": [
+                {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
                 {"type": 2, "style": 2, "label": "◀ Craft",
                  "custom_id": f"craft:open:{user_id}"},
             ]},
         ]}]
 
     options = [
-        {"label": f"{n} (×{v})", "value": n, "emoji": emoji_partial(CRATE_TIERS[n]['emoji']),
+        {"label": f"{n} (×{v:,})", "value": n, "emoji": emoji_partial(CRATE_TIERS[n]['emoji']),
          "description": CRATE_TIERS[n]["description"]}
         for n, v in owned.items()
     ]
 
     inv_lines = "\n".join(
-        f"-# {CRATE_TIERS[n]['emoji']} **{n}** ×{v}" for n, v in owned.items()
+        f"-# {CRATE_TIERS[n]['emoji']} **{n}** ×{v:,}" for n, v in owned.items()
     )
 
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
@@ -17135,14 +17166,14 @@ def build_crate_result_components(user_id: str, crate_name: str, reward: dict,
     content = (
         f"### {crate['emoji']} {crate_name} Opened!\n\n"
         f"You received:\n{reward_str}{bonus}\n\n"
-        f"-# {crate_name} remaining: **{remaining}**"
+        f"-# {crate_name}s left: **{remaining:,}**"
     )
 
     btns = [{"type": 2, "style": 2, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
             {"type": 2, "style": 2, "label": "◀ Craft",
               "custom_id": f"craft:open:{user_id}"}]
     if remaining > 0:
-        btns.insert(0, {"type": 2, "style": 3, "label": f"Open Another {crate_name}",
+        btns.insert(0, {"type": 2, "style": 3, "label": "Open Another",
                          "custom_id": f"crate:open_again:{crate_name}:{user_id}"})
 
     return [{"type": 17, "accent_color": crate["color"], "spoiler": False, "components": [
@@ -17169,9 +17200,9 @@ def _craft_materials_lines(user_id: str, *, ready_hint: bool = False) -> str:
         sc, cc = shard_count(user_id, r), crystal_count(user_id, r)
         if not (sc or cc):
             continue
-        tick = f"  {emoji('check_mark')}" if ready_hint and sc >= CRYSTAL_SHARD_COST else ""
-        lines.append(f"{SHARD_ICONS[r]} **{_rarity_label(r)}** — {sc} shard{'s' if sc != 1 else ''}"
-                     f" · {CRYSTAL_ICONS[r]} {cc} crystal{'s' if cc != 1 else ''}{tick}")
+        tick = f" {emoji('check_mark')}" if ready_hint and sc >= CRYSTAL_SHARD_COST else ""
+        lines.append(f"{SHARD_ICONS[r]} **{_rarity_label(r)}** · {sc:,} shard{'s' if sc != 1 else ''}"
+                     f" · {CRYSTAL_ICONS[r]} {cc:,} crystal{'s' if cc != 1 else ''}{tick}")
     return "\n".join(lines)
 
 def build_craft_components(user_id: str, notice: str = "", tab: str = None) -> list:
@@ -17187,10 +17218,10 @@ def build_craft_components(user_id: str, notice: str = "", tab: str = None) -> l
 
     total_shards   = sum(shard_count(user_id, r) for r in RARITY_KEYS)
     total_crystals = sum(crystal_count(user_id, r) for r in RARITY_KEYS)
-    summary = (f"{emoji('crystal_rare')} **{total_shards}** shards · "
-               f"{emoji('crystal_rare')} **{total_crystals}** crystals · "
+    summary = (f"**{total_shards:,}** shard{'s' if total_shards != 1 else ''} · "
+               f"**{total_crystals:,}** crystal{'s' if total_crystals != 1 else ''} · "
                f"⏳ forge **{len(q)}/{slots}**")
-    head = f"### {emoji('crystal_rare')} Craft\n-# Shards → crystals → crates.   {summary}"
+    head = f"### {emoji('crystal_rare')} Craft\n-# Shards → crystals → crates · {summary}"
     if notice:
         head += f"\n\n{notice}"
 
@@ -17228,7 +17259,7 @@ def build_craft_components(user_id: str, notice: str = "", tab: str = None) -> l
             opts = [{
                 "label": f"{_rarity_label(r)} Crystal",
                 "value": r,
-                "description": f"Uses {CRYSTAL_SHARD_COST} of your {shard_count(user_id, r)} {_rarity_label(r)} shards",
+                "description": f"Uses {CRYSTAL_SHARD_COST} of your {shard_count(user_id, r):,} {_rarity_label(r)} shards",
                 "emoji": emoji_partial(CRYSTAL_ICONS[r]) or None,
             } for r in craftable]
             for o in opts:
@@ -19816,6 +19847,12 @@ async def check_achievements_and_badges(interaction: discord.Interaction, user_i
                     f"**{label}** `[{abbr}🏆]`", 0xE8E8E8))
 
 
+    # Several at once (a big sale, an old account): one message with a line each, not a wall of them
+    if len(notifs) > 1:
+        rows = [f"{t.split(' ', 1)[0]} " + b.replace("\n-# ", " · ").replace("\nReward: ", ": ") for t, b, _ in notifs]
+        extra = len(rows) - 12
+        notifs = [(f"{emoji('party_popper')} {len(rows)} new unlocks!",
+                   "\n".join(rows[:12]) + (f"\n-# +{extra} more, all paid out. See `/progression`." if extra > 0 else ""), 0xF1C40F)]
     # Send notifications
     for title, body, color in notifs:
         try:
@@ -20421,10 +20458,10 @@ async def _open_crates_bulk_and_show(interaction, user_id: str, crate_name: str,
     remaining = data[user_id].get("crate_inv", {}).get(crate_name, 0)
     note = f"\n-# You asked for {qty} but only had {len(opened)}." if len(opened) < qty else ""
     content = (f"### {crate['emoji']} Opened {len(opened)}× {crate_name}!\n\n" + "\n".join(shown) + stone + note +
-               f"\n\n-# {crate_name} remaining: **{remaining}**")
+               f"\n\n-# {crate_name}s left: **{remaining:,}**")
     btns = [{"type": 2, "style": 2, "label": "◀ Craft", "custom_id": f"craft:open:{user_id}"}]
     if remaining > 0:
-        btns.insert(0, {"type": 2, "style": 3, "label": f"Open Another {crate_name}", "custom_id": f"crate:open_again:{crate_name}:{user_id}"})
+        btns.insert(0, {"type": 2, "style": 3, "label": "Open Another", "custom_id": f"crate:open_again:{crate_name}:{user_id}"})
     await smart_update_v2(interaction, [{"type": 17, "accent_color": crate["color"], "spoiler": False, "components": [
         {"type": 10, "content": content[:3800]}, {"type": 14, "divider": True, "spacing": 1}, {"type": 1, "components": btns}]}])
     await _hunters_path_notify(interaction, user_id, hp_result)
