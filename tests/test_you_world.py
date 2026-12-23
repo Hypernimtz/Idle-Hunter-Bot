@@ -394,6 +394,51 @@ def test_color_lives_in_settings():
     assert "None" not in fits(comps) and f"hunter_color_hex:{U}" in ids(comps)
 
 
+# ───────── /equip ─────────
+def test_equip_shows_what_is_better_and_puts_it_on_in_one_tap():
+    tr._reset()
+    d = new()
+    comps = app.build_equip_components(U)
+    assert "Bare Hands" in fits(comps) and buttons(comps)["Hunt"]["style"] == 3 and "Equip best" not in buttons(comps)
+    d.update(owned_tools=["Bare Hands", "Slingshot", "Longbow", "Musket"], owned_vehicles=["Bicycle", "Dirt Bike"], vehicle="Bicycle",
+             ammo_inv={"Phantom Arrow": 5, "Iron Arrow": 7})
+    comps = app.build_equip_components(U)
+    assert "**Longbow** and **Dirt Bike**" in fits(comps)                               # the Musket is stronger but has no ammo
+    with tr.Harness() as h:
+        run(tr._double_click(U, f"tools:best:{U}"))
+    assert (d["tool"], d["equipped_ammo"], d["vehicle"]) == ("Longbow", "Iron Arrow", "Dirt Bike")   # never the gem ammo by itself
+    assert "Equip best" not in buttons(h.panels[-1]) and "Iron Arrow" in fits(h.panels[-1])
+    d["equipped_ammo"] = "Phantom Arrow"
+    assert app.best_gear(U)["equipped_ammo"] == "Phantom Arrow"                         # what you chose yourself stays
+    d.update(owned_tools=list(gd.TOOLS), ammo_inv={"Nuke": 3, "Iron Arrow": 1}, equipped_ammo=None)
+    assert app.best_gear(U)["tool"] == "Longbow"                                        # Nukes are never picked for you
+    maxed()
+    for t in gd.TOOLS:
+        app.data[U]["tool"], app.data[U]["equipped_ammo"] = t, None
+        fits(app.build_equip_components(U))
+
+
+def test_equip_without_ammo_offers_the_fix_and_the_menus_still_work():
+    tr._reset()
+    d = new(owned_tools=["Bare Hands", "Longbow"], tool="Longbow")
+    comps = app.build_equip_components(U)
+    assert "You have no" in fits(comps) and f"nav:shop_ammo:{U}" in ids(comps)
+    assert "Arrow" in fits(click(U, f"nav:shop_ammo:{U}")[0][-1])
+    d["ammo_inv"] = {"Wooden Arrow": 4, "Iron Arrow": 4}
+    panels, _ = click(U, f"tools:load:{U}")
+    assert d["equipped_ammo"] == "Wooden Arrow" and "Wooden Arrow" in fits(panels[-1])
+    click(U, f"tools:ammo_equip:{U}", ["Iron Arrow"])
+    click(U, f"tools:load:{U}")
+    assert d["equipped_ammo"] == "Iron Arrow"
+    click(U, f"tools:equip:{U}", ["Bare Hands"])
+    assert d["tool"] == "Bare Hands" and d["equipped_ammo"] is None
+    click(U, f"tools:equip:{U}", ["Musket"])                                            # not owned
+    assert d["tool"] == "Bare Hands"
+    d["owned_vehicles"] = ["Bicycle"]
+    click(U, f"tools:vehicle_equip:{U}", ["Bicycle"])
+    assert d["vehicle"] == "Bicycle"
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())

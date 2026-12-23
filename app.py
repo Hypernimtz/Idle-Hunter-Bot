@@ -15264,118 +15264,109 @@ def build_trophy_all_components(user_id: str, page: int = 0) -> list:
 # EQUIP PANEL
 # ─────────────────────────────────────────────
 
+def best_gear(user_id: str) -> dict:
+    """What "Equip best" puts on: the highest tier tool you own that you can fire right now (Nukes are never picked for
+    you), its ammo (what's loaded, else the cheapest you own, so expensive ammo is never burned by accident) and the
+    fastest vehicle."""
+    d     = data[user_id]
+    inv   = d.get("ammo_inv", {})
+    cur   = d.get("tool", "Bare Hands")
+    owned = {t for t in d.get("owned_tools", []) if t in TOOLS} | {"Bare Hands", cur}
+
+    def ammo_for(tool: str) -> str | None:
+        have = [a for a in get_ammo_for_tool(tool) if inv.get(a, 0) > 0]
+        loaded = d.get("equipped_ammo")
+        return loaded if loaded in have else min(have, key=lambda a: (AMMO[a].get("currency") == "gems", AMMO[a].get("price", 0)), default=None)
+    ready = [t for t in owned if not tool_needs_ammo(t) or (ammo_for(t) and (t == cur or get_tool_ammo_type(t) != "nuke_only"))]
+    tool  = max(ready, key=get_tool_tier, default="Bare Hands")
+    cars  = [v for v in d.get("owned_vehicles", []) if v in VEHICLES and v != "None"]
+    return {"tool": tool, "equipped_ammo": ammo_for(tool) if tool_needs_ammo(tool) else None,
+            "vehicle": max(cars, key=lambda v: (VEHICLES[v].get("boost_cd", 0), VEHICLES[v].get("boost_luck", 0)), default=d.get("vehicle", "None"))}
+
 def build_equip_components(user_id: str) -> list:
-    """Redesigned 2026-09-15: was a paragraph explaining ammo state, then a
-    separate paragraph for vehicle state, each with its own dropdown and its
-    own divider. Now one compact loadout summary up top, then Tool/Ammo/
-    Vehicle each as a one-line label + its dropdown — no re-explaining how
-    equipment works every time this opens."""
-    owned    = data[user_id].get("owned_tools", ["Bare Hands"])
-    equipped = data[user_id].get("tool", "Bare Hands")
-    t_info   = TOOLS[equipped]
-    ammo_type = t_info.get("ammo_type")
+    """/equip: what you use now, what you own that is better (one tap), and a menu each for tool, ammo and vehicle."""
+    d        = data[user_id]
+    tool     = d.get("tool", "Bare Hands")
+    owned    = sorted({t for t in d.get("owned_tools", []) if t in TOOLS} | {tool}, key=get_tool_tier, reverse=True)
+    t_info   = TOOLS[tool]
+    needs    = tool_needs_ammo(tool)
+    kind     = AMMO_TYPE_LABELS.get(get_tool_ammo_type(tool), "ammo") if needs else ""
+    inv      = d.get("ammo_inv", {})
+    my_ammo  = sorted((a for a in get_ammo_for_tool(tool) if inv.get(a, 0) > 0), key=lambda a: AMMO[a].get("price", 0)) if needs else []
+    ammo     = d.get("equipped_ammo") if needs else None
+    if ammo and (not ammo_compatible_with_tool(ammo, tool) or inv.get(ammo, 0) <= 0):
+        ammo = None
+    vehicle  = d.get("vehicle") or "None"
+    cars     = sorted((v for v in d.get("owned_vehicles", []) if v in VEHICLES and v != "None"), key=lambda v: -VEHICLES[v].get("boost_cd", 0))
 
-    equipped_ammo = data[user_id].get("equipped_ammo")
-    ammo_count    = get_ammo_count(user_id, equipped_ammo) if equipped_ammo else 0
-    a_info_eq     = AMMO.get(equipped_ammo, {})
+    def pct(n, what):
+        return f"+{n}% {what}" if n else ""
+    def perks(*bits):
+        return " · ".join(b for b in bits if b)
 
-    equipped_vehicle = data[user_id].get("vehicle", "None")
-    v_info_eq        = VEHICLES.get(equipped_vehicle, {})
-
-    loadout = [
-        ui_header(emoji('settings'), "LOADOUT"),
-        "",
-        f"{tool_emoji(equipped)} **{equipped}** · Tier {get_tool_tier(equipped)}",
-        f"{ph(emoji('target'))} {t_info['multi_catch']} catch{'es' if t_info['multi_catch'] != 1 else ''}/hunt",
-        f"{USER_EMOJIS['luck_boost']} +{t_info['boost_luck']}% Luck · "
-        f"{USER_EMOJIS['xp_boost']} +{t_info['boost_xp']}% XP",
-    ]
+    n = t_info["multi_catch"]
+    lines = [f"## {ph(emoji('equipment'))} Equipment",
+             f"{tool_emoji(tool)} **{tool}** · tier {get_tool_tier(tool)}",
+             "-# " + perks(f"{n} catch{'es' if n != 1 else ''} a hunt", pct(t_info["boost_luck"], "luck"), pct(t_info["boost_xp"], "XP"))]
     if FEATURE_GEAR_ROLES:
-        _ri = tool_role_info(equipped)
-        loadout.append(f"-# {_ri['emoji']} **{_ri['label']}** — {_ri['blurb']}")
-    if ammo_type:
-        if equipped_ammo and ammo_compatible_with_tool(equipped_ammo, equipped):
-            loadout += [
-                "",
-                f"{ammo_emoji(equipped_ammo)} **{equipped_ammo}** ×{ammo_count}",
-                f"{USER_EMOJIS['luck_boost']} +{a_info_eq.get('boost_luck',0)}% · "
-                f"{USER_EMOJIS['sell_boost']} +{ammo_sell_boost(user_id, equipped_ammo)}% · "
-                f"{USER_EMOJIS['xp_boost']} +{a_info_eq.get('boost_xp',0)}%",
-            ]
-        else:
-            loadout += ["", f"-# {emoji('warning')} No {AMMO_TYPE_LABELS.get(ammo_type,'ammo')} equipped — hunting blocked!"]
-    if equipped_vehicle and equipped_vehicle != "None":
-        cd_luck = f" · {USER_EMOJIS['luck_boost']} +{v_info_eq['boost_luck']}% Luck" if v_info_eq.get("boost_luck") else ""
-        loadout += [
-            "",
-            f"{ph(v_info_eq.get('emoji', emoji('jeep')))} **{equipped_vehicle}**",
-            f"`⏱️` -{v_info_eq.get('boost_cd',0)}s Hunt cooldown{cd_luck}",
-        ]
+        ri = tool_role_info(tool)
+        lines.append(f"-# {ri['emoji']} **{ri['label']}:** {ri['blurb']}")
+    if ammo:
+        a = AMMO[ammo]
+        lines.append(f"{ammo_emoji(ammo)} **{ammo}** ×{inv.get(ammo, 0):,}")
+        fx = perks(pct(a.get("boost_luck", 0), "luck"), pct(ammo_sell_boost(user_id, ammo), "sell"), pct(a.get("boost_xp", 0), "XP"))
+        if fx:
+            lines.append(f"-# {fx}")
+    elif needs:
+        lines.append(f"{emoji('warning')} **No {kind} loaded.** You can't hunt with this tool until you load some."
+                     if my_ammo else f"{emoji('warning')} **You have no {kind}.** Buy some, or use another tool.")
+    if vehicle in VEHICLES and vehicle != "None":
+        v = VEHICLES[vehicle]
+        lines.append(f"{ph(v.get('emoji', emoji('jeep')))} **{vehicle}**\n-# "
+                     + perks(f"{v.get('boost_cd', 0)}s less wait between hunts", pct(v.get("boost_luck", 0), "luck")))
+    elif not cars:
+        lines.append("-# No vehicle yet. One makes the wait between hunts shorter.")
 
-    comps = [{"type": 10, "content": "\n".join(loadout)},
-              {"type": 14, "divider": True, "spacing": 1}]
+    best   = best_gear(user_id)
+    better = [best[k] for k in ("tool", "vehicle") if best[k] != (tool if k == "tool" else vehicle)]
+    btns = []
+    if needs and not ammo:
+        btns.append({"type": 2, "style": 3, "label": "Load ammo", "custom_id": f"tools:load:{user_id}"} if my_ammo else
+                    {"type": 2, "style": 3, "label": "Buy ammo", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop_ammo:{user_id}"})
+    if better:
+        lines.append(f"{emoji('sparkles')} You own something better: **{'** and **'.join(better)}**")
+        btns.append({"type": 2, "style": 2 if btns else 3, "label": "Equip best", "custom_id": f"tools:best:{user_id}"})
+    if not needs or ammo:                                   # without ammo there is nothing to hunt with
+        btns.append({"type": 2, "style": 2 if btns else 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"})
+    btns.append({"type": 2, "style": 2, "label": "Shop", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop:{user_id}"})
+    btns.append({"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"})
 
-    equip_opts = [
-        {"label": f"{n} (T{TOOLS[n]['tier']})" + (f" · {tool_role_info(n)['label']}" if FEATURE_GEAR_ROLES else ""),
-         "emoji": emoji_partial(tool_emoji(n)), "value": n,
-         "description": _clip(tool_role_info(n)["blurb"] if FEATURE_GEAR_ROLES else TOOLS[n]["description"], 100),
-         "default": n == equipped}
-        for n in owned
-    ]
-    comps += [
-        {"type": 10, "content": "**Tool**"},
-        {"type": 1, "components": [{"type": 3,
-            "custom_id": f"tools:equip:{user_id}",
-            "placeholder": "Select tool to equip...", "min_values": 1, "max_values": 1,
-            "flows": {}, "options": equip_opts}]},
-    ]
-
-    if ammo_type:
-        user_ammo_inv = data[user_id].get("ammo_inv", {})
-        compatible    = [
-            name for name, a in AMMO.items()
-            if a["ammo_type"] == ammo_type and user_ammo_inv.get(name, 0) > 0
-        ]
-        comps.append({"type": 10, "content": "**Ammo**"})
-        if compatible:
-            ammo_opts = [
-                {"label": n, "emoji": emoji_partial(ammo_emoji(n)), "value": n,
-                 "description": _clip(f"{user_ammo_inv.get(n, 0):,} left · {AMMO[n]['description']}", 50),
-                 "default": n == equipped_ammo}
-                for n in compatible
-            ]
-            comps.append({"type": 1, "components": [{"type": 3,
-                "custom_id": f"tools:ammo_equip:{user_id}",
-                "placeholder": f"Select {AMMO_TYPE_LABELS.get(ammo_type, 'ammo')} to equip...",
-                "min_values": 1, "max_values": 1, "flows": {},
-                "options": ammo_opts[:25]}]})
-        else:
-            comps.append({"type": 10, "content":
-                f"-# No {AMMO_TYPE_LABELS.get(ammo_type, 'ammo')} owned. Buy some in Shop → Ammo."})
-
-    owned_vehicles = data[user_id].get("owned_vehicles", [])
-    comps.append({"type": 10, "content": "**Vehicle**"})
-    if owned_vehicles:
-        vehicle_opts = [
-            {"label": n, "value": n, "emoji": emoji_partial(VEHICLES[n]['emoji']),
-             "description": f"-{VEHICLES[n]['boost_cd']}s cooldown · T{VEHICLES[n]['tier']}",
-             "default": n == equipped_vehicle}
-            for n in owned_vehicles
-        ]
-        comps.append({"type": 1, "components": [{"type": 3,
-            "custom_id": f"tools:vehicle_equip:{user_id}",
-            "placeholder": "Select vehicle...", "min_values": 1, "max_values": 1,
-            "flows": {}, "options": vehicle_opts[:25]}]})
-    else:
-        comps.append({"type": 10, "content": "-# No vehicles owned. Buy one in Shop → Vehicles."})
-
-    comps.append({"type": 14, "divider": True, "spacing": 1})
-    comps.append({"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "Shop", "emoji": emoji_partial("shop"),
-         "custom_id": f"nav:shop:{user_id}"},
-    ]})
-    comps.append(ui_footer(user_id))
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+    def menu(cid: str, hint: str, options: list) -> dict:
+        for o in options:
+            if not o.get("emoji"):
+                o.pop("emoji", None)
+        return {"type": 1, "components": [{"type": 3, "custom_id": f"tools:{cid}:{user_id}", "placeholder": hint,
+                                           "min_values": 1, "max_values": 1, "flows": {}, "options": options[:25]}]}
+    menus = []
+    if len(owned) > 1:
+        menus.append(menu("equip", "Change tool", [
+            {"label": f"{t} · tier {get_tool_tier(t)}" + (f" · {tool_role_info(t)['label']}" if FEATURE_GEAR_ROLES else ""), "value": t,
+             "emoji": emoji_partial(tool_emoji(t)), "default": t == tool,
+             "description": _clip(tool_role_info(t)["blurb"] if FEATURE_GEAR_ROLES else TOOLS[t]["description"], 100)} for t in owned]))
+    if my_ammo:
+        menus.append(menu("ammo_equip", f"Load {kind.lower()}", [
+            {"label": f"{a} ×{inv[a]:,}", "value": a, "emoji": emoji_partial(ammo_emoji(a)), "default": a == ammo,
+             "description": _clip(perks(pct(AMMO[a].get("boost_luck", 0), "luck"), pct(ammo_sell_boost(user_id, a), "sell"),
+                                        pct(AMMO[a].get("boost_xp", 0), "XP")) or AMMO[a]["description"], 100)} for a in my_ammo]))
+    if cars:
+        menus.append(menu("vehicle_equip", "Change vehicle", [
+            {"label": v, "value": v, "emoji": emoji_partial(VEHICLES[v]["emoji"]), "default": v == vehicle,
+             "description": perks(f"{VEHICLES[v]['boost_cd']}s less wait", pct(VEHICLES[v].get("boost_luck", 0), "luck"))} for v in cars]))
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": "\n".join(lines)},
+        {"type": 1, "components": btns},
+        *menus,
+    ]}]
 
 # ─────────────────────────────────────────────
 # SHOP PANEL
@@ -19785,6 +19776,8 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
         await smart_update_v2(interaction, build_quests_components(user_id))
     elif panel == "shop_tools":
         await smart_update_v2(interaction, build_shop_components(user_id, "tools"))
+    elif panel == "shop_ammo":
+        await smart_update_v2(interaction, build_shop_components(user_id, "ammo"))
     elif panel == "hpath":
         await smart_update_v2(interaction, build_hunters_path_components(user_id))
     elif panel == "daily":
@@ -22397,6 +22390,16 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         owner_id = parts[2]
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+            return
+
+        if parts[1] in ("best", "load"):
+            async with user_transaction(owner_id):
+                if parts[1] == "best":
+                    data[owner_id].update(best_gear(owner_id))
+                    mark_user_dirty(owner_id)
+                elif not data[owner_id].get("equipped_ammo"):       # a second click keeps what the first one loaded
+                    quick_equip_ammo(owner_id)
+            await smart_update_v2(interaction, build_equip_components(owner_id))
             return
 
         if parts[1] == "equip":
@@ -26577,7 +26580,7 @@ async def servergoal_cmd(interaction: discord.Interaction):
                 {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]},
         ]}])
 
-@bot.tree.command(name="equip", description="Equip your tools, ammo and vehicles")
+@bot.tree.command(name="equip", description="Change your tool, ammo or vehicle")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def equip_cmd(interaction: discord.Interaction):
