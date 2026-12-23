@@ -106,6 +106,18 @@ def names():
 
 
 # ───────── /world ─────────
+def test_money_a_player_hides_stays_hidden_from_others():
+    tr._reset()
+    d = tr._mk_user(V, money=7_654_321)
+    tr._mk_user(U)
+    see = lambda: json.dumps([app.build_balance_components(V, "Vee", viewer_id=U), app.build_statistics_components(V, "Vee", U)])
+    app.data[V]["profile_show"] = None
+    assert "7,654,321" in see()
+    app.data[V]["profile_show"] = ["gear"]
+    assert "7,654,321" not in see() and "private" in see()
+    assert "7,654,321" in json.dumps(app.build_balance_components(V, "Vee"))          # your own /balance always shows it
+
+
 def test_world_is_one_command_and_says_where_you_can_go():
     tr._reset()
     assert "world" in names() and not {"travel", "biomes"} & names()

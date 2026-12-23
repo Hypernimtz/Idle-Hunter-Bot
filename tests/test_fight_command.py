@@ -42,10 +42,11 @@ class Seen:
 def go(make, uid, cid="x", values=None, guild=77):
     """Run a handler; .panels = edits of the clicked message, .posts = [(new message, private?)], .eph = short answers."""
     out = Seen()
-    out.posts, out.edits, out.modals = [], [], []
+    out.posts, out.edits, out.modals, out.pings = [], [], [], []
     with tr.Harness() as h:
-        async def follow(interaction, comps, *, ephemeral=False):
+        async def follow(interaction, comps, *, ephemeral=False, ping=None):
             interaction.response.done = True
+            out.pings.append(ping)
             check_caps(comps)
             out.posts.append((comps, ephemeral))
             return {"id": "9001", "channel_id": "42"}
@@ -151,6 +152,7 @@ def test_the_typed_way_still_challenges_at_once():
     r = cmd(A, B, "2K")
     d, = app._duels.values()
     assert d["bet"] == 2000 and d["msg"] == 9001 and f"fight:acc:{d['id']}" in ids(r.posts[0][0])
+    assert r.pings == [B]                                           # the challenged hunter hears about it, nobody else
     app._duels.clear()
     cmd(A, B)
     assert next(iter(app._duels.values()))["bet"] == 0

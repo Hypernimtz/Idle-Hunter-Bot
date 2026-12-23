@@ -98,8 +98,7 @@ def test_every_everyday_topic_is_one_command():
         c = cmds[name]
         assert not isinstance(c, app.app_commands.Group), name
         assert not c.parameters and 10 < len(c.description) < 60, (name, c.description)
-    staff = cmds["update"]                                          # no staff server in the tests: the staff half is global then
-    assert sorted(s.name for s in staff.commands) == ["add", "change", "control"]
+    assert "update" not in cmds                                     # staff write the log in /bot > Update log
 
 
 def test_menu_reaches_every_screen_and_each_topic_button_opens_its_own_screen():

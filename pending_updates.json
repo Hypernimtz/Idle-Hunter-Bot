@@ -368,5 +368,20 @@
     "key": "2026-12-22-easier-on-phones",
     "title": "Easier on phones",
     "message": "• **Explore:** the arrows and Fire are right under the map, so no more scrolling on every step. Weapon reach, map size and region progress moved to **Info**.\n• **Inventory:** Sell All is at the top, and **All Animals** shows your full bag.\n• **Shop, Craft, Market** and the **leaderboard** are shorter and easier to read.\n• **/tribe info** shows your tribe at a glance, with a Members button for the full list.\n• The **season pass** picture shows 5 levels at a time, big enough to read."
+  },
+  {
+    "key": "2026-12-23-simpler-commands",
+    "title": "Simpler commands",
+    "message": "Fewer commands, and each one opens a screen with buttons. Nothing was removed from the game, it just moved:\n• **/quests**, **/season**, **/tribe**, **/market**, **/gamble** and **/fight** are one command each. No more second word to remember.\n• **/profile** has your records, hunt log, bag and sessions in tabs.\n• **/world** replaces /travel and /biomes. Pick a place and press **Go now**.\n• **/idle** is now **/camp**.\n• **/guide** finds any animal, tool, item or region by name (it replaces /info).\n• **/settings** has your color and clearing DMs.\n• Your tribe's expedition is in **/tribe**, and the server goal is in **/tribe** and **/events**.\n• **/update view** is now **/updates**."
+  },
+  {
+    "key": "2026-12-23-easier-screens",
+    "title": "Easier screens",
+    "message": "• **/menu** tells you what to do next, with one button that does it.\n• **/quests** and **/season** claim everything that is ready with one press.\n• **/use** shows what you own, so you don't have to type item names.\n• **/equip** can put on your best gear with one tap.\n• **/mail** is one inbox for gifts, invites and news.\n• **/lottery** shows your chance to win.\n• **/prestige** shows what you gain, keep and lose, and asks once more before it happens.\n• **/fight** now pings the hunter you challenge."
+  },
+  {
+    "key": "2026-12-23-fixes",
+    "title": "Fixes",
+    "message": "• **/events** opens on Fridays and Saturdays again.\n• Declining a tribe invite from your mail works.\n• Every title and badge you own can be picked, also if you have more than 25.\n• Money you hide on your profile is now also hidden in **/balance** and your stats.\n• Hiring hunters and using items can't happen twice on a double click.\n• Camp hauls can only be collected when you are not traveling, from every button."
   }
 ]
