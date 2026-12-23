@@ -636,6 +636,15 @@ def test_friendly_duel_from_level_1_but_stakes_from_level_5():
     assert "fight:custom" in _blob(app.build_fight_stake(A, B)) and app._fd_check_challenge(A, B, 1000) == ""
 
 
+# ── C9: a message to send to a friend ─────────────────────────
+def test_invite_and_refer_have_a_message_to_copy_with_the_code():
+    _user(A)
+    t = _blob(run(app._refer_panel(A)))
+    code = run(app._referral_get_code(A))
+    assert "sometimes bigfoot fights back" in t and code and f"type /refer {code} and we both get a reward" in t
+    assert "/refer" not in app.friend_message("") and "integration_type=1" in app.friend_message("")
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 

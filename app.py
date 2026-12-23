@@ -12082,6 +12082,14 @@ async def _referral_recover() -> int:
             logger.exception("referral recovery failed for %s", rid)
     return n
 
+def friend_message(code: str = "") -> str:
+    """A message to copy and send to a friend, in a box that is easy to copy."""
+    return ("**Send this to a friend** (copy it):\n```\n"
+            "there's a hunting game on discord, you press a button and sometimes bigfoot fights back. try /hunt with me\n"
+            f"add it here: {user_install_url()}\n"
+            + (f"then type /refer {code} and we both get a reward\n" if code else "") + "```")
+
+
 def build_refer_components(user_id: str, code: str,
                            stats: dict | None = None, note: str = "") -> list:
     st = stats or {"invited": 0, "qualified": 0}
@@ -12099,7 +12107,8 @@ def build_refer_components(user_id: str, code: str,
         f"Your code:\n# `{code or '—'}`\n"
         f"They type it in `/refer` before level {REFERRAL_CODE_MAX_LEVEL + 1}. You **both** get gems and a title once they reach "
         f"**level {REFERRAL_QUALIFY_LEVEL}** with **{REFERRAL_QUALIFY_HUNTS} hunts** on **{REFERRAL_QUALIFY_DAYS} different days**.\n\n"
-        f"Invited: **{st['invited']}** · Done: **{st['qualified']}**\n"
+        + friend_message(code)
+        + f"\nInvited: **{st['invited']}** · Done: **{st['qualified']}**\n"
         + ladder
     )
     if note:
@@ -28192,13 +28201,14 @@ async def invite_cmd(interaction: discord.Interaction):
     route = Route("POST", "/webhooks/{application_id}/{token}",
                   application_id=interaction.application_id,
                   token=interaction.token)
+    code = await _referral_get_code(user_id) if FEATURE_REFERRALS else ""
     comps = [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content":
             f"## {emoji('link')} Invite Idle Hunter\n"
             f"{emoji('sparkles')} **Add to Server**: for a server you manage.\n"
             f"{emoji('profile')} **Add to Account**: play in any server or DM.\n"
             f"{emoji('tribe')} **Support Server**: news, events and help.\n"
-            f"-# Bringing a friend? </refer:{COMMAND_ID.get('refer','0')}> earns you **both** {emoji('gem')} gems and a title."},
+            f"-# Bringing a friend? </refer:{COMMAND_ID.get('refer','0')}> earns you **both** {emoji('gem')} gems and a title.\n\n{friend_message(code)}"},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
             {"type": 2, "style": 5, "label": "Add to Server", "emoji": emoji_partial("link"), "url": url1},
