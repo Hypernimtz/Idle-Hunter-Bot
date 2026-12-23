@@ -389,6 +389,7 @@ FEATURE_HALLOWEEN        = _flag("FEATURE_HALLOWEEN")         # the seasonal Hal
 HALLOWEEN_ALWAYS         = _flag("HALLOWEEN_ALWAYS", "0")     # keep Halloween Land open all year (testing)
 FEATURE_EXPLORE          = _flag("FEATURE_EXPLORE")           # on-foot map hunting (also needs the per-player setting)
 FEATURE_GUILD_WELCOME    = _flag("FEATURE_GUILD_WELCOME")     # one public card when the bot is added to a server
+FEATURE_JOIN_IN          = _flag("FEATURE_JOIN_IN")           # newcomers: tutorial from anyone's panel, then hunts others can see
 
 # Feature-gated background loops defined later in the file register themselves
 # here; on_ready starts every entry. Keeps task wiring next to its own code.
@@ -3889,9 +3890,17 @@ _inv_src: "contextvars.ContextVar[str]" = contextvars.ContextVar("inv_src", defa
 # The server the current command or click came from (its id), None in a DM and in background work.
 _ix_guild: "contextvars.ContextVar[str | None]" = contextvars.ContextVar("ix_guild", default=None)
 
+# True while handling something a whole server channel can see (not a DM, not a button on a private message).
+_ix_public: "contextvars.ContextVar[bool]" = contextvars.ContextVar("ix_public", default=False)
+
 def _tag_guild(interaction) -> None:
     gid = getattr(interaction, "guild_id", None)
     _ix_guild.set(str(gid) if gid else None)
+    _ix_public.set(bool(gid) and not _on_private_message(interaction))
+
+def _on_private_message(interaction) -> bool:
+    """The pressed button sits on a message only that player can see."""
+    return bool(getattr(getattr(getattr(interaction, "message", None), "flags", None), "ephemeral", False))
 # Which hunting mode the code running right now belongs to ("quick" unless an Explore shot set it) - quests can count one mode only.
 _hunt_mode: "contextvars.ContextVar[str]" = contextvars.ContextVar("hunt_mode", default="quick")
 _inv_touched: dict[str, str] = {}      # uid -> source tag at the last mark_user_dirty
@@ -7528,12 +7537,43 @@ def hunt_new_message(user_id: str) -> bool:
     panel in place; True = every hunt posts a fresh message."""
     return bool(data.get(str(user_id), {}).get("hunt_new_message", False))
 
+def _clear_private_start(user_id: str) -> None:
+    if data[user_id].pop("_private_start", None):
+        mark_user_dirty(user_id)
+
+async def _first_public_hunt(interaction: discord.Interaction, user_id: str, send) -> bool:
+    """A newcomer who got the tutorial privately (they pressed a button on someone else's message): their first hunt after
+    it is posted in the channel with ``send()`` and they go on from there, so others see them play. Returns False (nothing
+    sent, the caller stays on the private message) for everyone else, in DMs, and where the bot is not a member or can't write."""
+    if not FEATURE_JOIN_IN or not data[user_id].get("_private_start") or onboarding_active(user_id) \
+            or not _on_private_message(interaction):
+        return False
+    gid, perms = getattr(interaction, "guild_id", None), getattr(interaction, "app_permissions", None)
+    if not gid or not bot.get_guild(gid) or not perms or not perms.view_channel:
+        return False
+    if not (perms.send_messages_in_threads if isinstance(interaction.channel, discord.Thread) else perms.send_messages):
+        return False
+    _clear_private_start(user_id)
+    try:
+        await send()
+    except discord.HTTPException as e:
+        logger.warning("first public hunt not posted, staying private: %s", e)
+        return False
+    await smart_update_v2(interaction, [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [{"type": 10, "content": (
+        f"### {emoji('bow')} Your hunt is in the channel\nKeep playing on that new message. "
+        f"You can start a new one any time with </hunt:{COMMAND_ID.get('hunt', '0')}>.")}]}])
+    return True
+
 async def hunt_reply(interaction: discord.Interaction, components: list, user_id: str, *, owner: bool = True):
     """Show a hunt-flow panel the way the clicker wants it. A stranger clicking
     someone else's Hunt button always gets a new (public) message so the owner's
     panel is left alone. The owner gets the same message edited in place, or —
     with the "new message" setting — a fresh message that keeps the clicked
     one's privacy (a private panel gets a private follow-up)."""
+    if not owner:
+        _clear_private_start(user_id)
+    elif await _first_public_hunt(interaction, user_id, lambda: send_v2_followup(interaction, components)):
+        return
     if owner and not hunt_new_message(user_id):
         await smart_update_v2(interaction, components)
         return
@@ -14139,6 +14179,8 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         footer_block += f"\n-# {_sn}"
     if result.get("region_decor"):
         extra_block += f"\n-# 🏆 **Region complete!** You earned the {result['region_decor']} decoration for your profile."
+    if FEATURE_JOIN_IN and _ix_public.get() and d["stats"].get("lifetime_hunts", 0) % 8 == 4:     # about 1 hunt in 8, only where others see it
+        footer_block += "\n-# Anyone can press Hunt to play"
 
     content = (
         f"{header}\n\n"
@@ -14730,6 +14772,9 @@ async def _maybe_onboard(interaction: discord.Interaction, user_id: str, *, priv
     ``private``: only they see it (they pressed a button on someone else's message or on a public card)."""
     if not onboarding_active(user_id):
         return False
+    if private and not data[user_id].get("_private_start"):
+        data[user_id]["_private_start"] = True            # see _first_public_hunt
+        mark_user_dirty(user_id)
     step = _onb(user_id).get("step", "intro")
     if (step not in _ONB_STEPS and step not in _ONB_LEGACY_STEPS) or step == "done":
         _onb_set_step(user_id, "intro")
@@ -20573,6 +20618,9 @@ async def on_interaction(interaction: discord.Interaction):
 # Only safe, view-your-own-state panels are listed here — admin / gift / tribe
 # mutations / confirmations / ban / verify still reject a non-owner.
 # Value: fn(clicker_id: str, interaction) -> components list.
+# Hunting, selling, fights, tracking, Menu, World, Inventory, Explore and the tutorial itself.
+_NEWCOMER_PANELS = {"hunt", "nav", "menu", "world", "travel", "biome", "inv", "explore", "onb"}
+
 _CROSS_USER_PANELS = {
     "market":         lambda uid, it: build_market_components(uid),
     "menu":           lambda uid, it: build_menu_components(uid, it.user.display_name),
@@ -20661,6 +20709,14 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
     valid = await _common_init(interaction, auto_defer=False)
     if not valid: return
+
+    # ── A newcomer on someone else's panel ────
+    # Their own (private) tutorial, whichever of these buttons they pressed. Never "this panel is controlled by".
+    if (FEATURE_JOIN_IN and len(parts) >= 2 and parts[0] in _NEWCOMER_PANELS
+            and parts[-1].isdigit() and parts[-1] != str(interaction.user.id)):
+        init_user(str(interaction.user.id))
+        if await _maybe_onboard(interaction, str(interaction.user.id), private=True):
+            return
 
     # ── Cross-user panel redirect ─────────────
     # Clicking someone else's panel button opens the clicker's OWN version of
@@ -25433,6 +25489,8 @@ async def explore_hunt_entry(interaction, user_id: str, *, owner: bool = True) -
     is_comp = msg is not None
     if not is_comp:                                                    # a slash command: always a new message
         await explore_show(interaction, user_id, new=True)
+    elif owner and await _first_public_hunt(interaction, user_id, lambda: explore_show(interaction, user_id, new=True)):
+        pass
     elif owner and not hunt_new_message(user_id):
         await explore_show(interaction, user_id)
     else:
@@ -25451,6 +25509,7 @@ async def hunt_cmd(interaction: discord.Interaction):
 
     if await _maybe_onboard(interaction, user_id):
         return
+    _clear_private_start(user_id)                    # they found /hunt: everyone sees this one already
 
     if await explore_hunt_entry(interaction, user_id):
         return

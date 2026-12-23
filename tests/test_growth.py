@@ -265,6 +265,127 @@ def test_the_funnel_report_lists_the_sources():
     assert len(text) < 3900
 
 
+# ── 3. seen by others, no walls ───────────────────────────────
+class _InServer:
+    """The bot is a member of server 777 only; hunts always catch something ordinary (no fight, no tracking)."""
+
+    def __enter__(self):
+        self.saved = (app.bot.get_guild, app.run_hunt)
+        app.bot.get_guild = lambda gid: object() if gid == 777 else None
+        real = app.run_hunt
+
+        def quiet_hunt(uid, **k):
+            return real(uid, **{**k, "guided": True})
+        app.run_hunt = quiet_hunt
+        return self
+
+    def __exit__(self, *a):
+        app.bot.get_guild, app.run_hunt = self.saved
+
+
+def _finish_tutorial(c, uid, **kw):
+    """Through the real buttons of the private tutorial, to its last screen."""
+    assert c.press(uid, f"onb:hunt:{uid}", private=True, **kw)[0][0] == "edit"
+    c.press(uid, f"onb:sell:{uid}", private=True, **kw)
+    c.press(uid, f"onb:skip:{uid}", private=True, **kw)
+    c.press(uid, f"onb:pack:{next(iter(app.STARTER_PACKS))}:{uid}", private=True, **kw)
+    assert not app.onboarding_active(uid)
+
+
+def _stranger_done(c, **kw):
+    tr._reset()
+    tr._mk_user(A)
+    _new(B)
+    out = c.press(B, f"hunt:again:{A}", **kw)
+    assert [k for k, _ in out] == ["private"] and f"onb:hunt:{B}" in out[0][1]
+    _finish_tutorial(c, B, **kw)
+
+
+def test_the_first_hunt_after_a_private_tutorial_is_public_and_goes_on_there():
+    with _InServer(), _Clicks() as c:
+        _stranger_done(c, guild=777)
+        out = c.press(B, f"hunt:again:{B}", private=True, guild=777)
+        assert out[0][0] == "public" and f"hunt:again:{B}" in out[0][1]
+        assert out[1][0] == "edit" and "in the channel" in out[1][1]              # the private message says where it went
+        assert c.press(B, f"hunt:again:{B}", guild=777)[0][0] == "edit"           # and on that one from now on
+        assert c.press(B, f"hunt:again:{B}", private=True, guild=777)[0][0] == "edit"     # only the first moves
+
+
+def test_the_first_hunt_stays_private_where_the_bot_cannot_post():
+    no_send = discord.Permissions(view_channel=True)
+    with _InServer(), _Clicks() as c:
+        for kw in ({"guild": 555}, {"guild": None}, {"guild": 777, "perms": no_send}):     # not a member, a DM, no permission
+            _stranger_done(c, **kw)
+            out = c.press(B, f"hunt:again:{B}", private=True, **kw)
+            assert out[0][0] == "edit" and "in the channel" not in out[0][1] and not any(k == "public" for k, _ in out), kw
+        _stranger_done(c, guild=777)                                              # Discord refuses the post: still a hunt
+
+        async def refuse(*a, **k):
+            raise _refused()
+        app.send_v2_followup = refuse
+        out = c.press(B, f"hunt:again:{B}", private=True, guild=777)
+        assert out[0][0] == "edit" and f"hunt:again:{B}" in out[0][1]
+
+
+def test_the_explore_map_goes_public_the_same_way():
+    shown = []
+
+    async def rec(interaction, uid, **kw):
+        shown.append(kw)
+    real = app.explore_show
+    app.explore_show = rec
+    try:
+        with _InServer(), _Clicks() as c:
+            _stranger_done(c, guild=777)
+            app.data[B]["explore_mode"] = True
+            c.press(B, f"hunt:again:{B}", private=True, guild=777)
+            c.press(B, f"hunt:again:{B}", guild=777)
+            assert shown == [{"new": True}, {}]
+    finally:
+        app.explore_show = real
+
+
+def test_existing_players_keep_their_private_panels():
+    with _InServer(), _Clicks() as c:
+        tr._reset()
+        tr._mk_user(A)
+        tr._mk_user(B)
+        assert c.press(B, f"hunt:again:{B}", private=True, guild=777)[0][0] == "edit"
+        assert c.press(B, f"hunt:again:{A}", guild=777)[0][0] == "public"         # a stranger's hunt is their own new message
+        out = c.press(B, f"hunt:sell_all:{A}", guild=777)
+        assert "controlled by" in out[0][1]
+        out = c.press(B, f"nav:menu:{A}", guild=777)
+        assert out[0][0] == "private" and "onb:" not in out[0][1]                 # their own menu
+
+
+def test_newcomers_get_the_tutorial_from_any_of_these_buttons():
+    with _Clicks() as c:
+        for cid in ("hunt:sell_all:{}", "hunt:afight:shoot:x.1:{}", "hunt:track:follow:x:{}", "hunt:fight:attack:x.1:{}", "nav:menu:{}",
+                    "nav:world:{}", "nav:inv:{}", "world:map:{}", "explore:on:{}", "onb:hunt:{}", "menu:topic:hunt:{}"):
+            tr._reset()
+            tr._mk_user(A)
+            app.data.pop(B, None)
+            out = c.press(B, cid.format(A), guild=777)
+            assert [k for k, _ in out] == ["private"] and f"onb:hunt:{B}" in out[0][1], (cid, out)
+            assert app.data[A]["money"] == tr._mk_user("9999")["money"]           # the owner's things were not touched
+        out = c.press(B, f"rules:page:{A}", guild=777)                            # reading the rules is not blocked
+        assert not any(f"onb:hunt:{B}" in t for _, t in out)
+
+
+def test_the_join_line_shows_about_one_hunt_in_eight_and_only_in_servers():
+    line = "Anyone can press Hunt to play"
+    with _InServer(), _Clicks() as c:
+        tr._reset()
+        tr._mk_user(A)
+        seen = {}
+        for name, kw in (("server", {"guild": 777}), ("dm", {}), ("private", {"guild": 777, "private": True})):
+            seen[name] = 0
+            for i in range(16):
+                app.data[A]["stats"]["lifetime_hunts"] = i
+                seen[name] += any(line in t for _, t in c.press(A, f"hunt:again:{A}", **kw))
+        assert seen == {"server": 2, "dm": 0, "private": 0}, seen
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 
@@ -283,6 +404,7 @@ if __name__ == "__main__":
             print(f"  FAIL {name}", flush=True)
             traceback.print_exc()
     try:
+        run(asyncio.sleep(0.3))                                                   # let the last analytics writes land
         run(backend.close_databases())
     except Exception:
         pass
