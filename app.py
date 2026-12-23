@@ -19386,6 +19386,32 @@ def _lb_name(name: str) -> str:
     return name if len(name) <= 18 else name[:17].rstrip() + "…"
 
 
+def lb_scope_for(user_id: str, guild) -> str:
+    """In a server, /leaderboard opens on that server: friends are more fun to beat than strangers. Global when Discord
+    doesn't tell us who is in it (a private chat, or a server that only has the player's own copy of the app)."""
+    return "server" if guild is not None and user_id in get_server_user_ids(guild) else "global"
+
+
+def open_leaderboard(user_id: str, guild) -> list:
+    scope = lb_scope_for(user_id, guild)
+    _lb_state[user_id] = {"mode": "hunter", "scope": scope, "stat": "Level", "page": 0, "period": "all", "guild": guild}
+    return build_leaderboard_v2_components(user_id, guild, "hunter", scope, "Level", 0, "all")
+
+
+def lb_place_line(user_id: str, ranked: list, pos: int | None, stat: str, val_fn) -> str:
+    """Your place, and what it takes to pass the player in front of you."""
+    if pos is None:
+        return "You are not on this list yet."
+    if pos == 0:
+        return "You are **#1**!" + (" Everybody is behind you." if len(ranked) > 1 else "")
+    ahead = ranked[pos - 1]
+    gap, name = val_fn(ahead) - val_fn(user_id) + 1, f"`{_lb_name(get_username(ahead))}`"
+    if stat == "Level" and gap <= 1:
+        return f"You are **#{pos + 1:,}**. You need a little more XP to pass {name}."
+    more = {"Level": f"**{gap:,}** more level{'s' if gap != 1 else ''}", "Money": f"**◈ {gap:,}** more"}.get(stat, f"**{gap:,}** more")
+    return f"You are **#{pos + 1:,}**. You need {more} to pass {name}."
+
+
 def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
                                      scope: str = "global", stat: str = "Level",
                                      page: int = 0, period: str = "all") -> list:
@@ -19420,13 +19446,13 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
             fb = featured_badge_suffix(uid)
             lines.append(f"{medals.get(pos, f'**#{pos+1}**')} `{_lb_name(get_username(uid))}`{fb} — {val_str}{you}")
         vpos   = next((i for i, u in enumerate(ranked) if u == user_id), None)
-        footer = f"-# Your rank: **#{vpos+1:,}**" if vpos is not None else "-# Not ranked."
+        footer = lb_place_line(user_id, ranked, vpos, stat, val_fn)
         scope_label  = _clip(guild.name, 40) if scope == "server" and guild else "Global"
         period_label = "Current" if current_only else LB_PERIOD_LABELS.get(period, "All-Time")
         content = (
             f"### {emoji('leaderboard')} {scope_label} Leaderboard — {stat} ({period_label})\n\n"
             + ("\n".join(lines) or "Nobody is on this list yet.")
-            + f"\n\n{footer} · Page **{page+1:,}/{max(1,(total+PS-1)//PS):,}**"
+            + f"\n\n{footer}\n-# Page {page+1:,}/{max(1,(total+PS-1)//PS):,}"
         )
     else:
         def _rank_tribes():
@@ -19923,10 +19949,7 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
     elif panel == "gamble":
         await smart_update_v2(interaction, build_gamble_menu(user_id))
     elif panel == "leaderboard":
-        _lb_state[user_id] = {"mode": "hunter", "scope": "global", "stat": "Level",
-                               "page": 0, "period": "all", "guild": interaction.guild}
-        await smart_update_v2(interaction, build_leaderboard_v2_components(
-            user_id, interaction.guild, "hunter", "global", "Level", 0, "all"))
+        await smart_update_v2(interaction, open_leaderboard(user_id, interaction.guild))
     elif panel == "tribe":
         await smart_update_v2(interaction, build_tribe_home(user_id))
     elif panel == "profile":
@@ -20970,7 +20993,7 @@ _CROSS_USER_PANELS = {
     "tribe":          lambda uid, it: build_tribe_home(uid),
     "tfind":          lambda uid, it: build_tribe_find_components(uid),
     "mail":           lambda uid, it: build_mail_components(uid),
-    "lb":             lambda uid, it: build_leaderboard_v2_components(uid, it.guild),
+    "lb":             lambda uid, it: open_leaderboard(uid, it.guild),
     "rules":          lambda uid, it: build_rules_short_components(uid),
     "help":           lambda uid, it: build_help_start_components(uid),
     "update":         lambda uid, it: build_update_components(uid),
@@ -24475,7 +24498,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         state  = _lb_state.get(owner_id, {
-            "mode": "hunter", "scope": "global",
+            "mode": "hunter", "scope": lb_scope_for(owner_id, interaction.guild),
             "stat": "Level", "page": 0, "period": "all",
             "guild": interaction.guild,
         })
@@ -27904,13 +27927,7 @@ async def _mete(error): print("Market expiry task error:", error)
 async def leaderboard_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id: return
-    _lb_state[user_id] = {
-        "mode": "hunter", "scope": "global",
-        "stat": "Level", "page": 0, "period": "all",
-        "guild": interaction.guild,
-    }
-    await send_v2_followup(interaction,
-        build_leaderboard_v2_components(user_id, interaction.guild, "hunter", "global", "Level", 0, "all"))
+    await send_v2_followup(interaction, open_leaderboard(user_id, interaction.guild))
     await check_everything(interaction, user_id)
 
 # Gem gifts are the alt-farming exit: a fresh account collects ~395 gems of

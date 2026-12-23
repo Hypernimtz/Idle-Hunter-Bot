@@ -387,6 +387,26 @@ def test_goal_reached_posts_one_card_with_names_and_no_pings_even_with_hunts_at_
     assert "hunter\\\\_0" in posts[0][0] and "hunter\\\\_2" in posts[0][0] and "45 hunts" in posts[0][0]
 
 
+# ── C4: /leaderboard ──────────────────────────────────────────
+def test_leaderboard_opens_on_your_server_and_says_what_passes_the_next_player():
+    app._LB_CACHE.clear()
+    for u, lv in ((A, 5), (B, 8), (C, 50)):
+        _user(u, level=lv, money=lv * 1000, username=f"name{u}")
+    g = types.SimpleNamespace(id=97001, name="Cozy Corner", members=[types.SimpleNamespace(id=int(u)) for u in (A, B)])
+    t = _blob(app.open_leaderboard(A, g))
+    assert "Cozy Corner Leaderboard" in t and f"name{C}" not in t and '"label": "Global"' in t
+    assert f"You are **#2**. You need **4** more levels to pass `name{B}`." in t, t
+    assert "You are **#1**! Everybody is behind you." in _blob(app.open_leaderboard(B, g))
+    assert f"You need **◈ 3,001** more to pass `name{B}`" in _blob(app.build_leaderboard_v2_components(A, g, "hunter", "server", "Money"))
+    app.data[A]["level"] = 8
+    app._LB_CACHE.clear()
+    app.data[B]["xp"] = 5
+    assert "a little more XP to pass" in _blob(app.open_leaderboard(A, g))
+    assert "Global Leaderboard" in _blob(app.open_leaderboard(A, None))
+    outside = types.SimpleNamespace(id=97002, name="X", members=[])       # Discord didn't tell us who is here
+    assert "Global Leaderboard" in _blob(app.open_leaderboard(A, outside))
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 
