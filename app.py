@@ -34289,6 +34289,258 @@ def _tm_text_field(p: dict) -> str:
     rows = ["".join(at.get((x, y)) or ("🟩" if (x, y) in free else "🌲") for x in range(EXPLORE_BASE)) for y in range(EXPLORE_BASE)]
     return "\n".join(rows + legend)
 
+# ── pay ──
+# Everybody earns minutes of their OWN Explore (M), so a level 5 and a level 900 can hunt together and nobody carries
+# anybody: money = Explore's money per minute x M. A field with two people is worth more minutes than one with the dog.
+
+TEAM_PAY = {True: (4.4, 56), False: (2.4, 28)}      # with friends / with the dog: (minutes for 3 full fields, seconds a field takes)
+TEAM_PAY_CEILING = 1.8                               # never more than this many Explore minutes per real minute
+TEAM_BOOST_MATE, TEAM_BOOST_TRIP, TEAM_BOOST_TRIP_MAX, TEAM_BOOST_NEW, TEAM_BOOST_MAX = 10, 2, 10, 10, 40
+TEAM_EXPLORE_X = 2.0                                 # Explore pays about this many times a Quick Hunt (tests/sim_explore_income.py) ...
+_TM_EXPLORE_MULT_THEN = 14                           # ... measured with this EXPLORE_REWARD_MULT
+
+
+def _tm_xp_per_min(user_id: str) -> float:
+    """hunt_income_per_min for XP: the same region and tool, the lasting boosts only."""
+    d, tier = data[user_id], best_tool_tier(user_id)
+    biome, tool = _tm_best_biome(user_id), _tm_best_tool(user_id)
+    b = get_total_boosts(user_id)
+    animals = [(ANIMAL_DATA[a].get("xp", 0), RARITY_PICK_WEIGHT.get(ANIMAL_DATA[a].get("rarity", "common"), 1.0) or .01) for a in BIOME_ANIMALS[biome]]
+    each = sum(x * w for x, w in animals) / sum(w for _x, w in animals)
+    luck = b.get("p_luck", 0) + b.get("t_luck", 0) + b.get("prestige_b", 0) + TOOLS.get(tool, {}).get("boost_luck", 0)
+    cd = max(1.0, HUNT_COOLDOWN - VEHICLES.get(d.get("vehicle"), {}).get("boost_cd", 0))
+    return (each * TOOLS.get(tool, {}).get("multi_catch", 1) * ACTIVE_HUNT_XP_MULT
+            * (1 + (b.get("p_xp", 0) + b.get("t_xp", 0) + b.get("prestige_b", 0) + TOOLS.get(tool, {}).get("boost_xp", 0)) / 100)
+            * (1 + rare_catch_chance(luck)) * 60 / (cd + HUNT_CLICK_SEC))
+
+
+def _tm_best_tool(user_id: str) -> str:
+    d = data[user_id]
+    return max([t for t in d.get("owned_tools", []) if t in TOOLS] + [d.get("tool", "Bare Hands")], key=get_tool_tier)
+
+
+def _tm_open(user_id: str, biome: str) -> bool:
+    """Has this player's level and best tool opened the region? Only then do its animals go into the Field Guide."""
+    return data[user_id].get("level", 1) >= dict(BIOME_LEVELS).get(biome, 1) and BIOME_TOOL_TIER.get(biome, 1) <= best_tool_tier(user_id)
+
+
+def _tm_best_biome(user_id: str) -> str:
+    return next((b for b, _lvl in reversed(BIOME_LEVELS) if _tm_open(user_id, b)), BIOME_LEVELS[0][0])
+
+
+def _tm_rounds(p: dict) -> int:
+    return sum(f["rounds"] for f in p["fields"])
+
+
+def _tm_share(p: dict, uid: str) -> float:
+    """The part of the trip's rounds this hunter played."""
+    return sum(f["played"].get(uid, 0) for f in p["fields"]) / max(1, _tm_rounds(p))
+
+
+def _tm_mates_in(p: dict, uid: str) -> list:
+    """The others who really hunted: they played at least half of the trip and moved or fired."""
+    return [u for u in p["hunters"] if u != uid and _tm_share(p, u) >= .5 and any(u in f["moved"] for f in p["fields"])]
+
+
+def _tm_boost(p: dict, uid: str) -> int:
+    """The team boost in percent."""
+    mates = _tm_mates_in(p, uid)
+    if not mates:
+        return 0
+    d = data.get(uid, {})
+    day, known = d.get("tm_day") or {}, d.get("tm_mates") or {}
+    trips = day.get("n", 0) if day.get("d") == today_utc() else 0
+    return min(TEAM_BOOST_MAX, TEAM_BOOST_MATE * len(mates[:3]) + min(TEAM_BOOST_TRIP_MAX, TEAM_BOOST_TRIP * trips)
+               + (TEAM_BOOST_NEW if any(u not in known for u in mates) else 0))
+
+
+def _tm_minutes(p: dict, uid: str, boost: int = 0) -> float:
+    """What the trip is worth to this hunter, in minutes of their own Explore."""
+    m = mins = 0.0
+    for f in p["fields"]:
+        part = f["played"].get(uid, 0) / max(1, f["rounds"])
+        if not part:
+            continue
+        mins += part * f["secs"] / 60
+        if uid not in f["moved"]:                     # only ever pressed Stay: no pay for this field
+            continue
+        a, t = TEAM_PAY[f["team"]]
+        m += a / 3 * min(1.0, f["secs"] / t) * f["got"] / max(1, f["max"]) * part * (1 + boost / 100 if f["team"] else 1)
+    return min(m, TEAM_PAY_CEILING * (mins + .2))
+
+
+def _tm_bank_field(p: dict) -> None:
+    """Close the books of one field: this record is all the payout needs."""
+    H = p["hunters"]
+    played = {u: h["played"][p["field"]] for u, h in H.items() if h["played"][p["field"]]}
+    p["fields"].append({"got": p["got"], "max": p["max"], "rounds": p["rounds"], "secs": round(max(0, time.time() - p["field_t0"]), 1),
+                        "team": sum(n >= p["rounds"] / 2 for n in played.values()) >= 2, "played": played,
+                        "moved": [u for u in played if H[u]["moved"][p["field"]]], "caught": p["caught"]})
+
+
+def _tm_key(p: dict) -> str:
+    return f"{p['id']}.{p['trip']}"
+
+
+def _tm_pay_one(p: dict, uid: str) -> dict:
+    """Pay one hunter for the trip. Inside a transaction that holds their lock. The marker is saved with the money."""
+    d, H = data[uid], p["hunters"][uid]
+    boost = _tm_boost(p, uid)
+    m = _tm_minutes(p, uid, boost)
+    d.setdefault("tm_settled", []).append(_tm_key(p))
+    del d["tm_settled"][:-40]
+    out = {"money": 0, "xp": 0, "ups": 0, "level": d["level"], "boost": boost, "new": [], "with": [], "first": [], "caught": 0, "drops": []}
+    if m <= 0:
+        return out
+    live = EXPLORE_REWARD_MULT / _TM_EXPLORE_MULT_THEN * TEAM_EXPLORE_X      # follows Explore when its pay is retuned
+    money_x = globals().get("EXPLORE_MONEY_MULT", EXPLORE_REWARD_MULT) / _TM_EXPLORE_MULT_THEN * TEAM_EXPLORE_X
+    money, xp = int(money_x * hunt_income_per_min(uid) * m), int(live * _tm_xp_per_min(uid) * m)
+    out.update(money=money, xp=xp)
+    add_money(uid, money, "team hunt", _tm_key(p))
+    d["total_money_earned"] = d.get("total_money_earned", 0) + money
+    d["xp"] += xp
+    st = d.setdefault("stats", {})
+    st["total_xp_earned"] = st.get("total_xp_earned", 0) + xp
+    tool = _tm_best_tool(uid)
+    opened = _tm_open(uid, p["region"])
+    mode = _hunt_mode.set("explore")                       # counts as an Explore catch: quests, season, region completion
+    try:
+        for f in p["fields"]:
+            names = [c[0] for c in f["caught"] if uid in c[2] and uid in f["moved"]]
+            if not names:
+                continue
+            for a in names:
+                info = ANIMAL_DATA.get(a, {})
+                if opened:
+                    if a not in d.get("record", {}):
+                        out["new"].append(a)
+                    record_catch(uid, a, d.get("tool", "Bare Hands"), int(info.get("value", 0)))
+                else:
+                    bump_caught(uid)
+                quest_progress(uid, "animals_caught", 1)
+                quest_progress(uid, "animal_caught_specific", 1, animal=a)
+                quest_progress(uid, "rarity_caught", 1, rarity=info.get("rarity", "common"))
+            out["caught"] += len(names)
+            st["lifetime_hunts"] = st.get("lifetime_hunts", 0) + 1
+            quest_progress(uid, "hunts_done", 1)
+            quest_progress(uid, "hunts_in_biome", 1, biome=p["region"])
+            quest_progress(uid, "tool_tier_hunts", 1, tool_tier=get_tool_tier(d.get("tool", "Bare Hands")))
+            season_progress(uid, "explore_catches", len(names))
+        ups = apply_level_ups(uid)
+        # crates and shards at Explore's rate per minute, for animals of the player's own region
+        home = _tm_best_biome(uid)
+        shards, crates, opened_now = {}, {}, []
+        for _ in range(round(2 * m)):
+            s, c, o = roll_hunt_materials(uid, [{"animal": pick_biome_animal(home)}], tool, home)
+            for bag, new in ((shards, s), (crates, c)):
+                for k, n in new.items():
+                    bag[k] = bag.get(k, 0) + n
+            opened_now += o
+        out["drops"] = material_lines(shards, crates, opened_now)
+    finally:
+        _hunt_mode.reset(mode)
+    if sum(shards.values()) + sum(crates.values()):
+        quest_progress(uid, "crate_drops_earned", sum(shards.values()) + sum(crates.values()))
+    if ups:
+        quest_progress(uid, "levels_gained_quest", ups)
+    quest_progress(uid, "xp_earned_quest", xp)
+    if opened:
+        decor = _grant_region_decor(uid, p["region"])
+        if decor:
+            out["drops"].append(f"🏆 Region complete! You got {decor}")
+    out.update(ups=ups, level=d["level"])
+    mates = _tm_mates_in(p, uid)
+    if mates and _tm_share(p, uid) >= .5:
+        day = d.get("tm_day") or {}
+        d["tm_day"] = {"d": today_utc(), "n": (day.get("n", 0) if day.get("d") == today_utc() else 0) + 1}
+        known = d.setdefault("tm_mates", {})
+        for u in mates:
+            if u not in known:
+                out["first"].append(u)
+            known[u] = known.pop(u, 0) + 1                 # newest last, so the oldest fall out first
+            out["with"].append([u, known[u]])
+        while len(known) > 60:
+            known.pop(next(iter(known)))
+        st["team_trips"] = st.get("team_trips", 0) + 1
+    if H.get("big"):
+        st["team_big"] = st.get("team_big", 0) + 1
+    mark_user_dirty(uid)
+    return out
+
+
+def _tm_to_pay(p: dict) -> list:
+    """Who still gets paid: played something, still exists, is not banned, not paid yet."""
+    key = _tm_key(p)
+    return [u for u in p["hunters"] if u in data and any(f["played"].get(u) for f in p["fields"]) and not is_banned(u)
+            and key not in (data[u].get("tm_settled") or ())]
+
+
+async def _tm_settle(p: dict) -> bool:
+    """Pay the trip, once. The caller holds the team lock. True when everybody is paid. All in one database write; if one
+    player's record is broken, everybody is paid on their own, so nobody loses their pay because of somebody else."""
+    tok = _inv_src.set("team hunt")
+
+    async def pay(uids: list) -> None:
+        res: dict = {}
+        async with multi_user_transaction(*uids, atomic=True):
+            left = _tm_to_pay(p)                            # again under the locks
+            boosts_from = {u: _tm_boost(p, u) for u in left}
+            for u in uids:
+                if u in left:
+                    res[u] = _tm_pay_one(p, u)
+                    res[u]["boost"] = boosts_from[u]
+        p["pay"].update(res)
+
+    try:
+        todo = _tm_to_pay(p)
+        if todo:
+            try:
+                await pay(todo)
+            except backend.SaveFailed:
+                raise
+            except Exception:
+                logger.exception("team hunt %s: paying together failed, paying one by one", _tm_key(p))
+                for u in todo:
+                    try:
+                        await pay([u])
+                    except backend.SaveFailed:
+                        raise
+                    except Exception:
+                        logger.exception("team hunt %s: could not pay %s", _tm_key(p), u)
+                        p.setdefault("unpaid", []).append(u)
+        return True
+    except backend.SaveFailed:
+        logger.warning("team hunt %s: the save failed, nobody is paid yet, trying again soon", _tm_key(p))
+        return False
+    finally:
+        _inv_src.reset(tok)
+
+
+async def _tm_activity(p: dict) -> None:
+    """After the payout: tribe XP, events, the daily theme and the server goal hear about the hunt."""
+    for u in list(p["pay"]):
+        if u not in data:
+            continue
+        n_all = 0
+        for f in p["fields"]:
+            n = sum(u in c[2] for c in f["caught"]) if u in f["moved"] else 0
+            n_all += n
+            if n:
+                try:
+                    await track_activity(u, "hunt", catches=n, biome=p["region"] if _tm_open(u, p["region"]) else _tm_best_biome(u))
+                except Exception:
+                    logger.exception("team hunt activity failed for %s", u)
+        try:
+            guild = bot.get_guild(int(p.get("guild") or 0))
+            if guild and n_all:
+                await _guild_goal_contribute(types.SimpleNamespace(guild=guild), u, n_all)
+        except Exception:
+            logger.exception("team hunt server goal failed")
+    rounds = max(1, _tm_rounds(p))
+    analytics(next(iter(p["pay"]), None), "team_trip", people=len(p["pay"]), rounds=rounds, trip=p["trip"],
+              round_s=round(sum(f["secs"] for f in p["fields"]) / rounds, 1), missed=sum(h["miss_all"] for h in p["hunters"].values()),
+              got=sum(f["got"] for f in p["fields"]), max=sum(f["max"] for f in p["fields"]))
+
 
 if FEATURE_WORLD_SIGHTINGS:
     _V2_BACKGROUND_TASKS.append(world_sighting_task)
