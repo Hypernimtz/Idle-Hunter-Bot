@@ -26474,9 +26474,8 @@ def build_season_tasks(user_id: str) -> list:
 def build_season_info(user_id: str) -> list:
     S = SEASON_PASS
     body = (f"### {S['emoji']} {S['name']} — Season {S['id']}\n*{S['tagline']}*\n\n"
-            f"This season ends <t:{season_end_ts()}:D>. Do your normal hunting, finish **season tasks** for **Season XP**, and climb the track — "
-            f"**{S['levels']} levels**, a free reward on every one. Rewards are crates, items, healing, a few gems, titles and "
-            f"keepsakes for your profile; nothing here changes what the game pays.\n"
+            f"Hunt as usual and finish **season tasks** for Season XP: each of the **{S['levels']} levels** has a free reward, until "
+            f"<t:{season_end_ts()}:D>.\n"
             f"After level {S['levels']}, every {S['lap_xp']:,} Season XP is a **lap**: a star on your season badge, and a title at laps "
             f"{', '.join(str(n) for n in S['lap_titles'])}.\n\n"
             f"**How to play it**\n"
