@@ -161,6 +161,7 @@ def test_lucky_hammer_doubles_next_crate_money_or_gems():
     run(_ensure_db())
     app.data[uid]["crate_inv"]["Common Crate"] = 2
     app.data[uid]["_lucky_hammer_active"] = True
+    app.data[uid]["stats"]["crates_opened"] = 1          # not the first crate, which has a fixed prize
 
     import random as _random
     money_entry = next(e for e in game_data.CRATE_REWARDS["Common Crate"] if e[1] == "money")

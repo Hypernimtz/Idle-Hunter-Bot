@@ -272,7 +272,7 @@ def test_the_first_crate_is_always_the_same_and_leads_to_a_new_animal():
             assert d["money"] == reward["amount"] == 30 * gd.crate_value_scale(1) and extras["first"]
             assert d["items"] == {"Fresh Tracks": 1} and d["healing_inv"] == {"Bandage": 2}
     panel = json.dumps(app.build_crate_result_components(U, name, reward, extras), ensure_ascii=False)
-    assert "Your first crate" in panel and "Use Fresh Tracks" in panel and "% of the price" in panel
+    assert "Your first crate" in panel and "Use Fresh Tracks" in panel and "You can buy the **Hunting Knife** now" in panel
     assert not app._resolve_crate_reward(U, "Common Crate")[1]["first"]
     _user(1, prestige=1)
     assert not app._resolve_crate_reward(U, "Common Crate")[1]["first"]

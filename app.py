@@ -17377,10 +17377,13 @@ def build_crate_result_components(user_id: str, crate_name: str, reward: dict,
     title, near = f"{crate_name} Opened!", ""
     if extras.get("first"):
         title = "Your first crate!"
+        have, best = data[user_id]["money"], best_tool_tier(user_id)
+        can = [t for t, v in TOOLS.items() if best < v["tier"] < 100 and v["currency"] == "money" and v["price"] <= have]
         up = next_upgrade_tool(user_id)
-        if up and reward["type"] == "money" and TOOLS[up]["currency"] == "money":
-            pct = int(min(100, data[user_id]["money"] * 100 / max(1, TOOLS[up]["price"])))
-            near = f"\n-# You can buy the **{up}** now. Open `/shop`." if pct >= 100 else f"\n-# You now have {pct}% of the price of a **{up}**."
+        if can:
+            near = f"\n-# You can buy the **{max(can, key=get_tool_tier)}** now. Open `/shop`."
+        elif up and TOOLS[up]["currency"] == "money":
+            near = f"\n-# You now have {int(have * 100 / TOOLS[up]['price'])}% of the price of the **{up}**."
     elif extras.get("items"):
         title = f"{crate_name} Opened! It was packed"
     content = (

@@ -108,6 +108,7 @@ def _level_to(d, level):
 def _open(n=1):
     """Open crates the way /use does; returns the value scale each one paid at."""
     d = app.data[U]
+    d["stats"]["crates_opened"] = max(1, d["stats"].get("crates_opened", 0))     # the very first crate has a fixed prize
     paid = []
     for lv in app.take_crate_levels(U, "Rare Crate", n):
         d["crate_inv"]["Rare Crate"] -= 1
