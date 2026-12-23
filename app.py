@@ -389,6 +389,7 @@ FEATURE_HALLOWEEN        = _flag("FEATURE_HALLOWEEN")         # the seasonal Hal
 HALLOWEEN_ALWAYS         = _flag("HALLOWEEN_ALWAYS", "0")     # keep Halloween Land open all year (testing)
 FEATURE_EXPLORE          = _flag("FEATURE_EXPLORE")           # on-foot map hunting (also needs the per-player setting)
 FEATURE_GUILD_WELCOME    = _flag("FEATURE_GUILD_WELCOME")     # one public card when the bot is added to a server
+FEATURE_BIG_BET_CHECK    = _flag("FEATURE_BIG_BET_CHECK")     # a bet of half your money or more is asked about once more
 FEATURE_JOIN_IN          = _flag("FEATURE_JOIN_IN")           # newcomers: tutorial from anyone's panel, then hunts others can see
 
 # Feature-gated background loops defined later in the file register themselves
@@ -17529,6 +17530,9 @@ GAMBLE_INFO = {
 }
 _BET_KEYS = {code: key for _, _, code, key in GAMBLE_INFO.values()}
 
+def _bet_game(code: str) -> str:
+    return next(g for g, i in GAMBLE_INFO.items() if i[2] == code)
+
 def build_gamble_menu(user_id: str) -> list:
     content = (
         f"### {_gi('dice')}Gamble\n"
@@ -17613,6 +17617,49 @@ def _gamble_screen(user_id: str, code: str, icon: str, title: str, body: str, pl
         {"type": 1, "components": [*more,
             {"type": 2, "style": 2, "label": "Other games", "custom_id": f"gamble:back:{user_id}"}]},
     ]}]
+
+# ── "Are you sure?" for a bet of half your money or more ──
+BIG_BET_QUIET = 600                            # seconds without asking again after a yes
+_big_bet_ok:  dict[str, float] = {}            # uid -> no more questions until then
+_big_bet_ask: dict[str, dict] = {}             # uid -> the one open question {id, code, pick, bet, pct}
+
+def _bet_percent(user_id: str, bet: int) -> int:
+    return min(100, int(bet) * 100 // max(1, int(data[user_id].get("money", 0))))
+
+def _big_bet_needs_yes(user_id: str, bet: int) -> bool:
+    return (FEATURE_BIG_BET_CHECK and 0 < bet <= data[user_id].get("money", 0) <= bet * 2
+            and time.time() >= _big_bet_ok.get(user_id, 0))
+
+def build_big_bet_panel(user_id: str, code: str, pick: str, bet: int) -> list:
+    """The question. Its Bet button works once, and only for this game, choice and amount."""
+    ask = {"code": code, "pick": pick, "bet": bet, "pct": _bet_percent(user_id, bet)}
+    old = _big_bet_ask.get(user_id) or {}
+    if {k: old.get(k) for k in ask} != ask:    # a double click on the game shows the same question twice, not two
+        _big_bet_ask[user_id] = old = {"id": secrets.token_hex(4), **ask}
+    how = "**all your money**" if ask["pct"] == 100 else f"**{ask['pct']}% of your money**"
+    icon = next(i[1] for i in GAMBLE_INFO.values() if i[2] == code)
+    return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
+        _gtop(f"### {emoji('warning')} Bet ◈ {bet:,}?\nThat is {how}. If you lose, it is gone.\n"
+              f"Balance: **◈ {data[user_id]['money']:,}**\n\n"
+              f"-# After you press Bet, I will not ask again for {BIG_BET_QUIET // 60} minutes.", icon),
+        {"type": 1, "components": [
+            {"type": 2, "style": 4, "label": "Bet", "custom_id": f"gamble:{code}:yes:{old['id']}:{user_id}"},
+            {"type": 2, "style": 2, "label": "Cancel", "custom_id": f"gamble:{code}:no:{user_id}"}]},
+    ]}]
+
+def _take_bet(user_id: str, code: str, bet: int, source: str) -> str:
+    """Take the stake. Call it inside user_transaction: bet, limit and balance are checked again here.
+    Returns "" when paid, else what to tell the player (nothing was taken)."""
+    cap = gamble_max_bet(user_id)
+    if bet <= 0 or data[user_id].get(_BET_KEYS[code], bet) != bet:
+        return f"{emoji('cross_mark')} Your bet changed. Nothing was played. Press again."
+    if bet < _bet_min(code):
+        return f"{emoji('cross_mark')} The lowest bet here is ◈ {_bet_min(code):,}."
+    if bet > cap:
+        return _bet_cap_msg(cap, data[user_id].get("level", 1)) + " Lower your bet first."
+    if _big_bet_needs_yes(user_id, bet):
+        return f"{emoji('warning')} Your balance changed. Nothing was played. Press again."
+    return "" if spend_money(user_id, bet, source) else f"{emoji('cross_mark')} Not enough ◈ for that bet."
 
 def _again(label: str, picked: bool) -> str:
     return f"Play again: {label}" if picked else label
@@ -23652,7 +23699,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         init_user(owner_id)
 
         no_cd_subs  = {"back", "game_select", "menu", "warn"}
-        no_cd_subs2 = {"setbet", "chances", "q"}   # (bj "setbet" is action=parts[2] too)   # views / config, not a wager
+        no_cd_subs2 = {"setbet", "chances", "q", "no"}   # (bj "setbet" is action=parts[2] too)   # views / config, not a wager
         _sub2      = parts[2] if len(parts) > 2 else ""
         _is_wager  = parts[1] not in no_cd_subs and _sub2 not in no_cd_subs2
         if _is_wager:
@@ -23664,6 +23711,31 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 await send_ephemeral_v2(interaction,
                     f"{emoji('cooldown')} Wait **{remaining:.1f}s** before gambling again.", 0xE67E22)
                 return
+            # "Bet" on the question about a big bet: gamble:<game>:yes:<question id>:<uid>. No await until the question
+            # is used up, so it can be answered once. It only counts for exactly what the question showed.
+            code = parts[1]
+            if _sub2 == "yes":
+                ask = _big_bet_ask.get(owner_id)
+                if not ask or ask["id"] != parts[3] or ask["code"] != code:
+                    await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That question is closed. Nothing was bet.", 0xE67E22)
+                    return
+                _big_bet_ask.pop(owner_id, None)
+                bet = data[owner_id].get(_BET_KEYS[code], 0)
+                if bet != ask["bet"] or not _bet_ready(owner_id, code):
+                    await smart_update_v2(interaction, gamble_game_panel(owner_id, _bet_game(code)))
+                    return
+                if _bet_percent(owner_id, bet) > ask["pct"] and _big_bet_needs_yes(owner_id, bet):    # poorer than when we asked
+                    await smart_update_v2(interaction, build_big_bet_panel(owner_id, code, ask["pick"], bet))
+                    return
+                _big_bet_ok[owner_id] = now + BIG_BET_QUIET
+                _sub2 = ask["pick"]
+                parts = ["gamble", code, _sub2, owner_id]
+            elif code in _BET_KEYS and _sub2 not in ("hit", "stand") and not (
+                    code == "bj" and not (_bj_state.get(owner_id) or {"done": True}).get("done")):
+                bet = data[owner_id].get(_BET_KEYS[code], 0)
+                if _bet_ready(owner_id, code) and _big_bet_needs_yes(owner_id, bet):
+                    await smart_update_v2(interaction, build_big_bet_panel(owner_id, code, _sub2, bet))
+                    return
             # Reserve the cooldown NOW: the check and the claim happen with no await in between, so several
             # clicks queued behind the user lock can't all pass it. (Blackjack's hit/stand belong to a hand that
             # was already paid for, so only the deal reserves.)
@@ -23687,6 +23759,11 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
         if _sub2 == "q" and parts[1] in _BET_KEYS:                        # a bet amount button: gamble:<game>:q:<amount>:<uid>
             await _gamble_new_bet(interaction, owner_id, parts[1], int(parts[3]))
+            return
+
+        if _sub2 == "no" and parts[1] in _BET_KEYS:                       # "Cancel" on the question about a big bet
+            _big_bet_ask.pop(owner_id, None)
+            await smart_update_v2(interaction, gamble_game_panel(owner_id, _bet_game(parts[1])))
             return
 
         if parts[1] == "warn":
@@ -23723,16 +23800,16 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             cf_payout = gamble_cap_payout(owner_id, bet, int(bet * COINFLIP_PAYOUT))
 
             async with user_transaction(owner_id):
-                paid = spend_money(owner_id, bet, "coinflip bet")
-                if paid:
+                why  = _take_bet(owner_id, "cf", bet, "coinflip bet")
+                if not why:
                     data[owner_id]["_cf_last_pick"] = sub
                     data[owner_id]["last_gamble"]   = time.time()
                     if won:
                         add_money(owner_id, cf_payout, "coinflip win")
                         data[owner_id]["stats"]["cf_wins"] = (
                             data[owner_id]["stats"].get("cf_wins", 0) + 1)
-            if not paid:
-                await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Not enough ◈ for that bet.", 0xE74C3C)
+            if why:
+                await send_ephemeral_v2(interaction, why, 0xE74C3C)
                 return
 
             result = {"won": won, "bet": bet, "flip": flip, "pick": sub, "payout": cf_payout if won else 0}
@@ -23759,15 +23836,15 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 reels, kind, mult = _slots_spin()
                 payout = gamble_cap_payout(owner_id, bet, int(bet * mult)) if kind != "none" else 0
                 async with user_transaction(owner_id):
-                    paid = spend_money(owner_id, bet, "slots bet")
-                    if paid:
+                    why  = _take_bet(owner_id, "slots", bet, "slots bet")
+                    if not why:
                         if payout:
                             add_money(owner_id, payout, "slots")
                         if payout:
                             data[owner_id]["stats"]["slots_wins"] = data[owner_id]["stats"].get("slots_wins", 0) + 1
                         data[owner_id]["last_gamble"] = time.time()
-                if not paid:
-                    await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Not enough ◈ for that bet.", 0xE74C3C)
+                if why:
+                    await send_ephemeral_v2(interaction, why, 0xE74C3C)
                     return
 
                 result = {"reels": reels, "bet": bet, "payout": payout, "kind": kind}
@@ -23794,16 +23871,16 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             won        = color == sub
             payout     = gamble_cap_payout(owner_id, bet, int(bet * mult)) if won else 0
             async with user_transaction(owner_id):
-                paid = spend_money(owner_id, bet, "roulette bet")
-                if paid:
+                why  = _take_bet(owner_id, "rl", bet, "roulette bet")
+                if not why:
                     data[owner_id]["_roulette_pick"] = sub
                     if payout:
                         add_money(owner_id, payout, "roulette win")
                     if won:
                         data[owner_id]["stats"]["rl_wins"] = data[owner_id]["stats"].get("rl_wins", 0) + 1
                     data[owner_id]["last_gamble"] = time.time()
-            if not paid:
-                await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Not enough ◈ for that bet.", 0xE74C3C)
+            if why:
+                await send_ephemeral_v2(interaction, why, 0xE74C3C)
                 return
 
             result = {"color": color, "pick": sub, "bet": bet, "won": won, "payout": payout}
@@ -23834,8 +23911,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             else:
                 bot_pick = next(k for k in RPS_CHOICES if RPS_BEATS[k] == sub)
             async with user_transaction(owner_id):
-                paid = spend_money(owner_id, bet, "rps bet")
-                if paid:
+                why  = _take_bet(owner_id, "rps", bet, "rps bet")
+                if not why:
                     data[owner_id]["_rps_last_pick"] = sub
                     if outcome == "tie":
                         add_money(owner_id, bet, "rps push")          # stake back
@@ -23843,8 +23920,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                         add_money(owner_id, rps_payout, "rps win")
                         data[owner_id]["stats"]["rps_wins"] = data[owner_id]["stats"].get("rps_wins", 0) + 1
                     data[owner_id]["last_gamble"] = time.time()
-            if not paid:
-                await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Not enough ◈ for that bet.", 0xE74C3C)
+            if why:
+                await send_ephemeral_v2(interaction, why, 0xE74C3C)
                 return
 
             result = {"pick": sub, "bot_pick": bot_pick, "bet": bet, "outcome": outcome,
@@ -23873,13 +23950,13 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             won          = pred(total)
             payout       = gamble_cap_payout(owner_id, bet, int(bet * mlt)) if won else 0
             async with user_transaction(owner_id):
-                paid = spend_money(owner_id, bet, "dice bet")
-                if paid:
+                why  = _take_bet(owner_id, "dice", bet, "dice bet")
+                if not why:
                     if payout:
                         add_money(owner_id, payout, "dice win")
                     data[owner_id]["last_gamble"] = time.time()
-            if not paid:
-                await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Not enough ◈ for that bet.", 0xE74C3C)
+            if why:
+                await send_ephemeral_v2(interaction, why, 0xE74C3C)
                 return
             result = {"dice": (d1, d2), "pick": sub, "bet": bet, "won": won, "payout": payout}
             await smart_update_v2(interaction, build_dice_panel(owner_id, "result", result))
@@ -23921,15 +23998,15 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 else:
                     outcome, payout = "lose", 0
                 async with user_transaction(owner_id):
-                    paid = spend_money(owner_id, bet, "highlow bet")
-                    if paid:
+                    why  = _take_bet(owner_id, "hl", bet, "highlow bet")
+                    if not why:
                         if payout:
                             add_money(owner_id, payout, f"highlow {outcome}")
                         data[owner_id]["last_gamble"] = time.time()
                         data[owner_id].pop("_hl_n", None)
                         data[owner_id].pop("_hl_s", None)
-                if not paid:
-                    await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Not enough ◈ for that bet.", 0xE74C3C)
+                if why:
+                    await send_ephemeral_v2(interaction, why, 0xE74C3C)
                     return
                 result = {"n": n, "m": m, "s": s, "ms": ms, "guess": sub,
                           "outcome": outcome, "bet": bet, "payout": payout}
@@ -24457,7 +24534,7 @@ async def _gamble_new_bet(interaction: discord.Interaction, user_id: str, code: 
     if why:
         await send_ephemeral_v2(interaction, why, 0xE74C3C)
         return
-    await smart_update_v2(interaction, gamble_game_panel(user_id, next(g for g, i in GAMBLE_INFO.items() if i[2] == code)))
+    await smart_update_v2(interaction, gamble_game_panel(user_id, _bet_game(code)))
 
 
 class SetBetModal(_V2Modal, title="Choose your bet"):
@@ -24871,7 +24948,7 @@ async def _bj_deal(interaction: discord.Interaction, user_id: str, bet: int) -> 
     dealer = [deck.pop(), deck.pop()]
     hid    = secrets.token_hex(4)
 
-    busy = False
+    busy, why = False, ""
     async with user_transaction(user_id):
         # Re-check under the lock and register the hand in the SAME critical
         # section: two bets submitted at once used to both pass the check
@@ -24879,10 +24956,9 @@ async def _bj_deal(interaction: discord.Interaction, user_id: str, bet: int) -> 
         cur = _bj_state.get(user_id)
         if cur and not cur.get("done"):
             busy = True
-            paid = False
         else:
-            paid = spend_money(user_id, bet, "blackjack bet")
-            if paid:
+            why = _take_bet(user_id, "bj", bet, "blackjack bet")
+            if not why:
                 data[user_id]["last_gamble"] = time.time()
                 _bj_state[user_id] = {
                     "hid": hid, "bet": bet, "deck": deck,
@@ -24893,8 +24969,8 @@ async def _bj_deal(interaction: discord.Interaction, user_id: str, bet: int) -> 
         await send_ephemeral_v2(interaction,
             f"{emoji('cross_mark')} Finish your current hand first.", 0xE74C3C)
         return
-    if not paid:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Not enough ◈ for that bet.", 0xE74C3C)
+    if why:
+        await send_ephemeral_v2(interaction, why, 0xE74C3C)
         return
 
     # Settle natural blackjacks up-front — but check BOTH hands first.
