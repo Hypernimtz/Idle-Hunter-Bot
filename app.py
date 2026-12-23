@@ -6263,7 +6263,7 @@ _vehicle_shop_page:    dict[str, int]  = {}
 _tool_shop_page:       dict[str, int]  = {}
 _item_shop_page:       dict[str, int]  = {}
 SHOP_PER_PAGE = 4       # tools / items on one shop page (a phone screen's worth)
-# What an item does in under ~50 characters, for the shop list; /info has the full text.
+# What an item does in under ~50 characters, for the shop list; the /guide page has the full text.
 _SHOP_ITEM_SHORT = {
     "Smoke Bomb":   "Escape a danger encounter with no HP lost",
     "Ammo Pouch":   "20 basic ammo for your weapon type",
@@ -6280,7 +6280,7 @@ gift_cache:            dict[str, dict] = {}
 _update_page:          dict[str, int] = {}  # Track current page per user
 _rules_page:           dict[str, int] = {}
 _help_page:            dict[str, int] = {}
-_info_state:           dict[str, dict] = {}  # /info encyclopedia: {category, group, name}
+_info_state:           dict[str, dict] = {}  # the /guide look-up: {category, group, name}
 _lb_publisher = None    # website leaderboard push (leaderboard_push.LeaderboardPublisher)
 _cl_publisher = None    # website changelog push (leaderboard_push.ChangelogPublisher)
 
@@ -15056,33 +15056,42 @@ def _collection_region_select(user_id: str, custom_id: str, selected: str) -> di
             "placeholder": "Choose a region...", "min_values": 1, "max_values": 1,
             "options": opts}]}
 
+def _info_cat_select(user_id: str) -> dict:
+    return {"type": 1, "components": [{"type": 3, "custom_id": f"info:cat:{user_id}", "placeholder": "Look something up",
+            "min_values": 1, "max_values": 1, "flows": {},
+            "options": [{"label": _INFO_CAT_LABELS[c], "value": c} for c in _INFO_CATEGORIES]}]}
+
+def _info_search_btn(user_id: str, style: int = 2) -> dict:
+    return {"type": 2, "style": style, "label": "Search", "emoji": {"name": "🔎"}, "custom_id": f"info:find:{user_id}"}
+
+def _info_pick_row(user_id: str, hint: str, options: list) -> dict:
+    """A menu of (category, key, label) that opens each one's page."""
+    return {"type": 1, "components": [{"type": 3, "custom_id": f"info:name:{user_id}", "placeholder": hint,
+            "min_values": 1, "max_values": 1, "flows": {},
+            "options": [{"label": lbl[:100], "value": f"{c}|{k}"} for c, k, lbl in options[:25]]}]}
+
 def build_collection_components(user_id: str) -> list:
-    """Collection hub — 2026-09-16 rework of the old Hunter's Field Guide.
-    Trophies got their own tile here (see build_trophy_cabinet_components)
-    since they're now equippable relics, not sellable junk."""
+    """/guide: how much of the world you've found, and the look-up for everything else."""
     gc = guide_completion(user_id)
-    trophies_have = unique_trophies_count(user_id)
     earned = data[user_id].get("earned_titles", [])
     next_ms = next(((n, ttl) for n, ttl in GUIDE_TITLE_MILESTONES
                     if ttl not in earned and gc['world_pct'] < n), None)
     lines = [
-        f"## {emoji('collection')} COLLECTION",
-        f"-# World Completion: **{gc['world_pct']:.1f}%**",
+        f"## {ph(emoji('collection'))} Collection",
+        f"You've found **{gc['world_pct']:.1f}%** of the world",
         _guide_bar(int(gc['world_pct']), 100),
-        "",
-        f"{emoji('animal_fallback')} Species (Explore) **{gc['species_have']}** / {gc['species_total']}",
-        f"{emoji('ghost')} Mythicals       **{gc['myths_have']}** / {gc['myths_total']}",
-        f"{emoji('trophy')} Trophies        **{trophies_have}** / {gc['myths_total']}",
-        f"{emoji('earth')} Regions         **{gc['regions_have']}** / {gc['regions_total']}",
+        f"{emoji('animal_fallback')} Animals caught in Explore Mode: **{gc['species_have']}/{gc['species_total']}**",
+        f"{emoji('ghost')} Mythical creatures beaten: **{gc['myths_have']}/{gc['myths_total']}**",
+        f"{emoji('trophy')} Trophies: **{unique_trophies_count(user_id)}/{gc['myths_total']}**",
+        f"{emoji('earth')} Regions finished: **{gc['regions_have']}/{gc['regions_total']}**",
     ]
     if next_ms:
-        lines.append(f"\n-# Next reward: **{next_ms[0]}%** → *\"{next_ms[1]}\"*")
-
+        lines.append(f"-# At {next_ms[0]}% you earn the title \"{next_ms[1]}\"")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
-        {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "Species", "emoji": emoji_partial("animal_fallback"),
+            _info_search_btn(user_id, 3),
+            {"type": 2, "style": 2, "label": "Animals", "emoji": emoji_partial("animal_fallback"),
              "custom_id": f"collection:species:{user_id}"},
             {"type": 2, "style": 2, "label": "Mythicals", "emoji": emoji_partial("ghost"),
              "custom_id": f"collection:mythicals:{user_id}"},
@@ -15092,10 +15101,9 @@ def build_collection_components(user_id: str) -> list:
              "custom_id": f"collection:trophies:{user_id}"},
             {"type": 2, "style": 2, "label": "Regions", "emoji": emoji_partial("earth"),
              "custom_id": f"collection:regions:{user_id}"},
+            {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"},
         ]},
-        {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"},
-        ]},
+        _info_cat_select(user_id),
     ]}]
 
 def build_collection_species_components(user_id: str, biome: str = None) -> list:
@@ -15104,30 +15112,27 @@ def build_collection_species_components(user_id: str, biome: str = None) -> list
         biome = "village"
     rec     = data[user_id].get("record", {}) or {}
     species = _region_species(biome)
-    have    = sum(1 for a in species if rec.get(a, {}).get("count", 0) > 0)
+    found   = [a for a in species if rec.get(a, {}).get("count", 0) > 0]
     er      = data[user_id].get("explore_record", {}) or {}
     done_r, total_r = _guide_region_progress(user_id, biome)
-    lines = [f"## {BIOME_EMOJIS.get(biome,'')} {BIOME_NAMES[biome].upper()} COLLECTION",
-             f"-# {have} / {len(species)} Species found · 🧭 **{done_r} / {total_r}** caught in Explore (completes the region)", ""]
+    lines = [f"### {BIOME_EMOJIS.get(biome,'')} {BIOME_NAMES[biome]} animals",
+             f"**{len(found)}/{len(species)}** found · 🧭 **{done_r}/{total_r}** caught in Explore Mode"]
     for a in species:
-        entry  = rec.get(a)
-        rarity = ANIMAL_DATA.get(a, {}).get("rarity", "common")
-        if entry and entry.get("count", 0) > 0:
-            lines.append(f"{emoji('check_mark')} {animal_emoji(a)} **{a}**" + (" 🧭" if er.get(a, 0) > 0 else ""))
-            lines.append(f"-# Caught ×{entry['count']} · Best ◈{entry.get('best', 0):,}"
-                         + ("" if er.get(a, 0) > 0 else " · not yet caught in Explore"))
+        if a in found:
+            e = rec[a]
+            lines.append(f"{emoji('check_mark')} {animal_emoji(a)} **{a}** ×{e['count']:,} · best ◈ {_short_num(e.get('best', 0))}"
+                         + (" 🧭" if er.get(a, 0) > 0 else ""))
         else:
-            lines.append(f"{emoji('black_question_mark_ornament')} Unknown Species")
-            lines.append(f"-# {_rarity_label(rarity)}")
-    comps = [
+            lines.append(f"{emoji('black_question_mark_ornament')} Not found yet · {_rarity_label(ANIMAL_DATA.get(a, {}).get('rarity', 'common'))}")
+    lines.append("-# Catch them all in Explore Mode to finish the region.")
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
-        {"type": 14, "divider": True, "spacing": 1},
         _collection_region_select(user_id, f"collection:species_sel:{user_id}", biome),
+        *([_info_pick_row(user_id, "More about an animal", [("animals", a, a) for a in found])] if found else []),
         {"type": 1, "components": [
             {"type": 2, "style": 2, "label": "◀ Collection", "custom_id": f"collection:hub:{user_id}"},
         ]},
-    ]
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+    ]}]
 
 def build_collection_mythicals_components(user_id: str, biome: str = None) -> list:
     biome = biome if biome in BIOME_NAMES else data[user_id].get("biome", "village")
@@ -15136,46 +15141,41 @@ def build_collection_mythicals_components(user_id: str, biome: str = None) -> li
     creatures = BIOME_MYTHS.get(biome, [])
     mr = data[user_id].get("myth_record", {}) or {}
     mi = data[user_id].get("myth_items", {}) or {}
-    have = sum(1 for cr in creatures if mr.get(cr, {}).get("kills", 0) > 0)
-    lines = [f"## {emoji('ghost')} {BIOME_NAMES[biome].upper()} MYTHICALS",
-             f"-# {have} / {len(creatures)} discovered", ""]
+    beaten = [c for c in creatures if mr.get(c, {}).get("kills", 0) > 0]
+    lines = [f"### {emoji('ghost')} {BIOME_NAMES[biome]} mythical creatures",
+             f"**{len(beaten)}/{len(creatures)}** beaten"]
     for name in creatures:
-        entry = mr.get(name)
-        drop  = MYTHIC_CREATURES.get(name, {}).get("drop", "")
-        if entry and entry.get("kills", 0) > 0:
-            lines.append(f"{emoji('check_mark')} {creature_emoji(name)} **{name.upper()}**")
-            trophy_bit = f" · {emoji('trophy')} {drop} ×{mi.get(drop, 0)}" if drop else ""
-            lines.append(f"-# Kills: {entry['kills']}{trophy_bit}")
+        drop = MYTHIC_CREATURES.get(name, {}).get("drop", "")
+        if name in beaten:
+            lines.append(f"{emoji('check_mark')} {creature_emoji(name)} **{name}** · beaten ×{mr[name]['kills']:,}")
+            if drop:
+                lines.append(f"-# {emoji('trophy')} {drop} ×{mi.get(drop, 0):,}")
         else:
-            lines.append(f"{emoji('black_question_mark_ornament')} UNKNOWN CREATURE")
-            lines.append(f"-# {emoji('earth')} {BIOME_NAMES[biome]} · Not discovered")
-    comps = [
+            lines.append(f"{emoji('black_question_mark_ornament')} Not beaten yet")
+    if not creatures:
+        lines.append("No mythical creature lives here.")
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
-        {"type": 14, "divider": True, "spacing": 1},
         _collection_region_select(user_id, f"collection:mythicals_sel:{user_id}", biome),
+        *([_info_pick_row(user_id, "More about a creature", [("myths", c, c) for c in beaten])] if beaten else []),
         {"type": 1, "components": [
             {"type": 2, "style": 2, "label": "◀ Collection", "custom_id": f"collection:hub:{user_id}"},
         ]},
-    ]
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+    ]}]
 
 def build_collection_regions_components(user_id: str) -> list:
-    lines = [f"## {emoji('earth')} REGIONS",
-             "-# A region is complete when you've caught **every one of its animals in Explore**. Quick Hunt catches fill your species book but don't complete regions.", ""]
+    lines = [f"### {emoji('earth')} Regions",
+             "Catch every animal of a region in Explore Mode to finish it. Quick Hunt catches don't count here."]
     for biome_key, lvl_req in BIOME_LEVELS:
         h, t = _guide_region_progress(user_id, biome_key)
-        em = BIOME_EMOJIS.get(biome_key, "")
-        tick = f" {emoji('check_mark')}" if (t and h >= t) else ""
-        lines.append(f"{em} **{BIOME_NAMES[biome_key]}**  {h}/{t}{tick}")
-    comps = [
+        lines.append(f"{BIOME_EMOJIS.get(biome_key, '')} **{BIOME_NAMES[biome_key]}** {h}/{t}" + (f" {emoji('check_mark')}" if (t and h >= t) else ""))
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
-        {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
             {"type": 2, "style": 2, "label": "World", "emoji": emoji_partial('earth'), "custom_id": f"nav:world:{user_id}"},
             {"type": 2, "style": 2, "label": "◀ Collection", "custom_id": f"collection:hub:{user_id}"},
         ]},
-    ]
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+    ]}]
 
 # ─────────────────────────────────────────────
 # TROPHY CABINET  ·  equippable mythic-trophy relics
@@ -15186,26 +15186,22 @@ def build_trophy_cabinet_components(user_id: str, note: str = "") -> list:
     act    = active_trophies(user_id)
     slots  = trophy_slots_unlocked(user_id)
     copies = {t: n for t, n in owned.items() if n > 0 and t in TROPHY_EFFECTS}
-    lines = [f"## {emoji('trophy')} TROPHY CABINET",
-             f"-# Collected: {len(owned)} / {len(MYTHIC_CREATURES)} · "
-             f"Using a trophy spends one copy and switches its effect on for "
-             f"1–{TROPHY_MAX_ACTIVE_HOURS}h (tougher Mythicals last longer).", ""]
+    lines = [f"### {emoji('trophy')} Trophies", f"**{len(owned)}/{len(MYTHIC_CREATURES)}** collected"]
     if note:
-        lines += [note, ""]
+        lines.append(note)
     if slots:
-        lines.append(f"**ACTIVE — {len(act)}/{slots} slots**")
+        lines.append(f"**Active now: {len(act)}/{slots}**")
         for tname, exp in sorted(act.items(), key=lambda kv: kv[1]):
-            lines.append(f"{trophy_emoji(tname)} **{tname}** — ends <t:{int(exp)}:R>\n"
-                         f"-# {TROPHY_EFFECTS[tname]['desc']}")
+            lines.append(f"{trophy_emoji(tname)} **{tname}** ends <t:{int(exp)}:R>\n-# {TROPHY_EFFECTS[tname]['desc']}")
         if not act:
-            lines.append("-# Nothing running — use a trophy below.")
+            lines.append("Nothing is running. " + ("Pick a trophy below to use one." if copies else "Win a trophy from a Mythical creature, or buy one on the market."))
+        lines.append(f"-# Using a trophy spends it. Its boost lasts 1 to {TROPHY_MAX_ACTIVE_HOURS} hours.")
         next_th = next((t for t in TROPHY_SLOT_THRESHOLDS if t > len(owned)), None)
         if next_th:
-            lines.append(f"\n-# Slot {slots+1} unlocks at **{next_th}** different trophies collected.")
+            lines.append(f"-# Collect {next_th} different trophies to run {slots + 1} at once.")
     else:
-        lines.append("-# Your first trophy slot unlocks with your first trophy — "
-                     "kill a Mythical or buy one on `/market`.")
-    comps = [{"type": 10, "content": "\n".join(lines)}, {"type": 14, "divider": True, "spacing": 1}]
+        lines.append("You have no trophies yet. Beat a Mythical creature or buy one on the market. Using a trophy gives you a boost for some hours.")
+    comps = [{"type": 10, "content": "\n".join(lines)}]
     if slots and copies:
         options = []
         for tname, n in sorted(copies.items()):
@@ -15220,9 +15216,9 @@ def build_trophy_cabinet_components(user_id: str, note: str = "") -> list:
             span = f" ({part[0]['value'][0]}–{part[-1]['value'][0]})" if len(options) > 25 else ""
             comps.append({"type": 1, "components": [{"type": 3,
                 "custom_id": f"collection:use_sel:{i}:{user_id}" if i else f"collection:use_sel:{user_id}",
-                "placeholder": f"Use a trophy{span}…", "min_values": 1, "max_values": 1, "options": part}]})
+                "placeholder": f"Use a trophy{span}", "min_values": 1, "max_values": 1, "options": part}]})
     comps.append({"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "View All", "custom_id": f"collection:trophies_all:{user_id}"},
+        {"type": 2, "style": 2, "label": "All trophies", "custom_id": f"collection:trophies_all:{user_id}"},
         {"type": 2, "style": 1, "label": "Market", "custom_id": f"market:browse:trophy:{user_id}"},
         {"type": 2, "style": 2, "label": "◀ Collection", "custom_id": f"collection:hub:{user_id}"},
     ]})
@@ -15235,14 +15231,14 @@ def build_trophy_all_components(user_id: str, page: int = 0) -> list:
     names = sorted(TROPHY_EFFECTS, key=lambda t: t not in owned)          # collected ones first, otherwise the usual order
     pages = (len(names) + _TROPHIES_PER_PAGE - 1) // _TROPHIES_PER_PAGE
     page  = max(0, min(page, pages - 1))
-    lines = [f"## {emoji('trophy')} ALL TROPHIES", f"-# {len(owned)} / {len(TROPHY_EFFECTS)} collected", ""]
+    lines = [f"### {emoji('trophy')} All trophies", f"**{len(owned)}/{len(TROPHY_EFFECTS)}** collected"]
     for trophy in names[page * _TROPHIES_PER_PAGE:(page + 1) * _TROPHIES_PER_PAGE]:
         eff = TROPHY_EFFECTS[trophy]
         if trophy in owned:
-            lines.append(f"{emoji('check_mark')} {trophy_emoji(trophy)} **{trophy}** — {eff['creature']}")
+            lines.append(f"{emoji('check_mark')} {trophy_emoji(trophy)} **{trophy}** from {eff['creature']}")
             lines.append(f"-# {eff['desc']}")
         else:
-            lines.append(f"{emoji('black_question_mark_ornament')} **{trophy}** — {eff['creature']}")
+            lines.append(f"{emoji('black_question_mark_ornament')} **{trophy}** from {eff['creature']}")
     comps = [
         {"type": 10, "content": "\n".join(lines)},
         {"type": 14, "divider": True, "spacing": 1},
@@ -15255,7 +15251,7 @@ def build_trophy_all_components(user_id: str, page: int = 0) -> list:
              "custom_id": f"collection:trophies_all:{page + 1}:{user_id}"},
         ]},
         {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "◀ Trophy Cabinet", "custom_id": f"collection:trophies:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Trophies", "custom_id": f"collection:trophies:{user_id}"},
         ]},
     ]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
@@ -20667,6 +20663,8 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
 
     if a == "hunter_color_hex":
         return True
+    if a == "info" and b == "find":
+        return True
     if a == "crate" and b == "buy":
         return True
     if a == "shop" and b in ("ammo_buy", "ammo_buy_acc"):
@@ -20818,6 +20816,7 @@ _CROSS_USER_PANELS = {
     "biome":          lambda uid, it: build_biome_panel_components(uid),
     "world":          lambda uid, it: build_world_components(uid),
     "guide":          lambda uid, it: build_collection_components(uid),
+    "info":           lambda uid, it: build_collection_components(uid),
     "collection":     lambda uid, it: build_collection_components(uid),
     "exped":          lambda uid, it: build_expedition_components(uid),
     "mail":           lambda uid, it: build_mail_components(uid),
@@ -22156,27 +22155,30 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
         return
 
-    # ── /info ENCYCLOPEDIA ────────────────────
+    # ── LOOK-UP PAGES (/guide) ────────────────────
     if parts[0] == "info":
         owner_id = parts[-1]
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
         sub = parts[1] if len(parts) > 1 else ""
-        st  = _info_state.get(owner_id) or {"category": "biomes", "group": None, "name": None}
-        if sub == "cat":
-            new_cat = values[0] if values else "biomes"
-            first   = _info_entries(new_cat)[0][0]
-            st = {"category": new_cat, "group": _info_group_of(new_cat, first), "name": first}
-        elif sub == "grp":
-            _, _, g = (values[0] if values else "").partition("|")
-            ents = _info_entries_in_group(st.get("category", "biomes"), g)
-            st = {"category": st.get("category", "biomes"), "group": g,
-                  "name": ents[0][0] if ents else st.get("name")}
-        elif sub == "name":
-            _, _, nm = (values[0] if values else "").partition("|")
+        if sub == "find":
+            await interaction.response.send_modal(GuideSearchModal(owner_id))
+            return
+        st = dict(_info_state.get(owner_id) or {"category": "biomes", "group": None, "name": None})
+        cat, _, picked = (values[0] if values else "").partition("|")
+        if cat not in _INFO_CATEGORIES:
             cat = st.get("category", "biomes")
-            st = {"category": cat, "group": _info_group_of(cat, nm), "name": nm}
+        if sub == "cat":
+            first = _info_first(owner_id, cat)
+            st = {"category": cat, "group": _info_group_of(cat, first), "name": first}
+        elif sub == "grp":
+            ents = _info_entries_in_group(cat, picked)
+            st = {"category": cat, "group": picked, "name": ents[0][0] if ents else st.get("name")}
+        elif sub == "name":
+            st = {"category": cat, "group": _info_group_of(cat, picked), "name": picked}
+        elif sub in ("lore", "facts"):
+            st["lore"] = sub == "lore"
         _info_state[owner_id] = st
         await smart_update_v2(interaction, build_info_components(owner_id))
         return
@@ -26540,15 +26542,6 @@ async def _world_screen(interaction: discord.Interaction):
 async def world_cmd(interaction: discord.Interaction):
     await _world_screen(interaction)
 
-@bot.tree.command(name="guide", description="Your Collection — species, Mythicals, trophies & world completion")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-async def guide_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
-    if not user_id: return
-    await send_v2_followup(interaction, build_collection_components(user_id))
-    await check_everything(interaction, user_id)
-
 @bot.tree.command(name="expedition", description="Your tribe's expedition — vote a route, fill the bar together")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
@@ -27771,29 +27764,31 @@ async def id_cmd(interaction: discord.Interaction, user: discord.User = None):
     })
 
 # ─────────────────────────────────────────────
-# /info  — encyclopedia: biomes · tools · ammo · animals
+# The look-up inside /guide: regions · tools · ammo · animals · creatures · badges · items · story · events
 # ─────────────────────────────────────────────
 
 _INFO_CATEGORIES = ("biomes", "tools", "ammo", "animals", "myths", "badges", "items", "story", "events")
-_INFO_CAT_LABELS = {"biomes": "Biomes", "tools": "Tools", "ammo": "Ammo",
-                    "animals": "Animals", "myths": "Mythical Creatures", "badges": "Badges",
-                    "items": "Items", "story": "Story: The Hollow Star", "events": "Events & Daily Themes"}
+_INFO_CAT_LABELS = {"biomes": "Regions", "tools": "Tools", "ammo": "Ammo",
+                    "animals": "Animals", "myths": "Mythical creatures", "badges": "Badges",
+                    "items": "Items", "story": "Story: The Hollow Star", "events": "Events and daily themes"}
+_INFO_KIND = {"biomes": "region", "tools": "tool", "ammo": "ammo", "animals": "animal", "myths": "mythical creature", "badges": "badge",
+              "items": "item", "story": "story", "events": "event"}
 
 # game_data.py has no per-biome flavour text of its own — keep short blurbs here.
 _INFO_BIOME_BLURB = {
     "village":            "Rain-soaked evergreen country on the edge of the Pacific Northwest.",
     "forest":             "The hedgerows, moors and old woodland of the British Isles.",
-    "woods":              "Boreal Scandinavia — elk, bear and wolverine under tall pines.",
+    "woods":              "Boreal Scandinavia: elk, bear and wolverine under tall pines.",
     "small_desert":       "The Nile's edge and the open Sahara: scorpions, vipers, jackals.",
-    "sunken_coast":       "The cold North Atlantic off Cape Ann — cod, seals, whales and worse.",
-    "tundra":             "The treeless alpine summits of the Transylvanian Alps — the cold roof above vampire country.",
+    "sunken_coast":       "The cold North Atlantic off Cape Ann: cod, seals, whales and worse.",
+    "tundra":             "The treeless alpine summits of the Transylvanian Alps: the cold roof above vampire country.",
     "jungle":             "The steaming forests of Southeast Asia and the hills of Japan.",
     "swamp":              "The billabongs and flooded backwaters of southeastern Australia.",
     "volcanic_highlands": "The volcanic highlands of Anatolia, in Turkey.",
     "cursed_ruins":       "The ruins and mountains of Ancient Greece.",
     "rainbow":            "The reefs and rainforest of the Caribbean.",
     "abyssal_depths":     "The lightless deep of the Mediterranean Sea.",
-    "celestial_peaks":    "The roof of the world — the highest ridges of the Himalayas.",
+    "celestial_peaks":    "The roof of the world: the highest ridges of the Himalayas.",
 }
 
 # animal name -> [biome_key, ...]  (a few animals live in more than one biome)
@@ -27827,7 +27822,7 @@ def _info_entries(category: str) -> list[tuple[str, str]]:
     if category == "ammo":
         return [(n, n) for n in AMMO]
     if category == "animals":
-        return [(n, n) for n in sorted(ANIMAL_DATA)]
+        return [(n, n) for n in sorted(_ANIMAL_BIOMES)]           # animals that live somewhere (old ones no longer do)
     if category == "myths":
         return [(n, n) for n in sorted(MYTHIC_CREATURES)]
     if category == "badges":
@@ -27836,9 +27831,9 @@ def _info_entries(category: str) -> list[tuple[str, str]]:
     if category == "items":
         return [(n, n) for n in sorted(list(ITEMS) + list(HEALING_ITEMS))]
     if category == "story":
-        return ([("prologue", f"Prologue — {ED.SEASON['title']}")]
+        return ([("prologue", f"Prologue: {ED.SEASON['title']}")]
                 + [(k, f"{i}. {ED.EVENT_SPECS[k]['name']}") for i, k in enumerate(ED.STORY_ORDER, 1)]
-                + [("epilogue", "Epilogue — The Wilds Remember")])
+                + [("epilogue", "Epilogue: The Wilds Remember")])
     if category == "events":
         return ([("rules", "How events work")]
                 + [(k, ED.EVENT_SPECS[k]["name"]) for k in ED.STORY_ORDER]
@@ -27900,33 +27895,23 @@ def _info_render_biome(key: str):
     animals = BIOME_ANIMALS[key]
     vals    = [ANIMAL_DATA[a]["value"] for a in animals]
     xps     = [ANIMAL_DATA[a]["xp"] for a in animals]
-    rar: list[str] = []
-    for a in animals:
-        r = ANIMAL_DATA[a]["rarity"]
-        if r not in rar:
-            rar.append(r)
+    rar   = list(dict.fromkeys(ANIMAL_DATA[a]["rarity"] for a in animals))
     reg   = biome_region(key)
     myths = BIOME_MYTHS.get(key, [])
     lines = [
-        f"### {USER_EMOJIS['biome']} Hunting Information",
-        f"-# {emoji('location_pin')} **Location:** {reg['region']}, {reg['continent']}",
-        f"-# **Unlocks at:** Level {lvl:,}",
-        f"-# **Tool needed:** Tier {tier}+" + (f" (e.g. {at_tier[0]})" if at_tier else ""),
-        f"-# **Species:** {len(animals)}",
-        f"-# **Value range:** ◈ {min(vals):,} – ◈ {max(vals):,}",
-        f"-# **XP range:** {min(xps):,} – {max(xps):,}",
-        f"-# **Rarities:** " + " ".join(RARITY_ICONS.get(r, r.title()) for r in rar),
+        f"{emoji('location_pin')} {reg['region']}, {reg['continent']}",
+        f"Opens at **level {lvl:,}** with a **tier {tier}** tool" + (f" ({at_tier[0]})" if at_tier else ""),
+        f"Animals: ◈ {min(vals):,} to ◈ {max(vals):,}, {min(xps):,} to {max(xps):,} XP",
+        "Rarities: " + " ".join(RARITY_ICONS.get(r, r.title()) for r in rar),
     ]
     if myths:
-        lines.append(f"-# **{RARITY_ICONS.get('mythic','')} Mythical creatures:** "
-                     + ", ".join(myths))
+        lines.append(f"{RARITY_ICONS.get('mythic','')} Mythical creatures: " + ", ".join(myths))
     if FEATURE_BIOME_RULES and key in BIOME_RULES:
-        lines.append(f"-# **{emoji('compass') or ''} Region rule:** {biome_rule_line(key)}")
-    lines += ["", f"### {emoji('animal_fallback')} Animals here"]
+        lines.append(f"{emoji('compass') or ''} {biome_rule_line(key)}")
+    lines.append(f"**Animals here**")
     for a in animals:
         ad = ANIMAL_DATA[a]
-        lines.append(f"-# {RARITY_ICONS.get(ad['rarity'], '')} **{a}** — "
-                     f"◈ {ad['value']:,} · {ad['xp']:,} XP")
+        lines.append(f"-# {RARITY_ICONS.get(ad['rarity'], '')} **{a}** · ◈ {ad['value']:,} · {ad['xp']:,} XP")
     map_img = reg.get("map_image") or ""
     thumb   = map_img if map_img.startswith("http") else _emoji_cdn_url(em)
     return f"# {em} {name}", f"-# {_INFO_BIOME_BLURB.get(key, '')}", "\n".join(lines), thumb
@@ -27938,21 +27923,13 @@ def _info_render_tool(key: str):
     unlockable = [BIOME_NAMES[b] for b, _ in BIOME_LEVELS
                   if BIOME_TOOL_TIER.get(b, 1) <= t["tier"]]
     lines = [
-        f"### {emoji('bow')} Hunting Information",
-        f"-# **Tier:** {t['tier']}",
-        f"-# **Price:** {_info_price(t['price'], t['currency'])}",
-        f"-# **Luck boost:** +{t['boost_luck']}",
-        f"-# **XP boost:** +{t['boost_xp']}",
-        f"-# **Catches per hunt:** {t['multi_catch']}",
-        *([f"-# **Role:** {tool_role_info(key)['emoji']} {tool_role_info(key)['label']} — {tool_role_info(key)['blurb']}"]
-          if FEATURE_GEAR_ROLES else []),
-        f"-# **Ammo:** " + (AMMO_TYPE_LABELS.get(at, at) if at else "None needed"),
-        f"-# **Unlocks biomes up to:** " +
-            (f"{unlockable[-1]} ({len(unlockable)} total)" if unlockable else "—"),
+        f"**Tier {t['tier']}** · " + (_info_price(t['price'], t['currency']) if t['price'] else "free"),
+        f"Catches **{t['multi_catch']}** a hunt" + (f" · +{t['boost_luck']}% luck" if t['boost_luck'] else "") + (f" · +{t['boost_xp']}% XP" if t['boost_xp'] else ""),
+        *([f"{tool_role_info(key)['emoji']} **{tool_role_info(key)['label']}:** {tool_role_info(key)['blurb']}"] if FEATURE_GEAR_ROLES else []),
+        ("Ammo: " + ", ".join(n for n, a in AMMO.items() if a["ammo_type"] == at)) if at else "Needs no ammo",
     ]
-    if at:
-        lines.append("-# **Compatible ammo:** " +
-                     ", ".join(n for n, a in AMMO.items() if a["ammo_type"] == at))
+    if unlockable:
+        lines.append(f"Good enough for {len(unlockable)} region{'s' if len(unlockable) != 1 else ''}, up to {unlockable[-1]}")
     return (f"# {tool_emoji(key)} {key}", f"-# {t['description']}", "\n".join(lines),
             _emoji_cdn_url(tool_emoji(key)) or _emoji_cdn_url("bow"))
 
@@ -27961,16 +27938,13 @@ def _info_render_ammo(key: str):
     a     = AMMO[key]
     at    = a["ammo_type"]
     tools = AMMO_TYPE_TOOLS.get(at, [])
+    fx = [f"+{a[k]}% {w}" for k, w in (("boost_luck", "luck"), ("boost_sell", "sell"), ("boost_xp", "XP")) if a.get(k)]
     lines = [
-        f"### {emoji('equipment')} Hunting Information",
-        f"-# **Type:** {AMMO_TYPE_LABELS.get(at, at)}",
-        f"-# **Price:** {_info_price(a['price'], a['currency'])} per round",
-        f"-# **Luck boost:** +{a.get('boost_luck', 0)}%",
-        f"-# **Sell boost:** +{a.get('boost_sell', 0)}%"
-        + ("" if at == "nuke_only" or not a.get("boost_sell") else f" (grows {AMMO_SELL_PER_PRESTIGE * 100:.0f}% of itself per prestige)"),
-        f"-# **XP boost:** +{a.get('boost_xp', 0)}%",
-        f"-# **Used by:** " + (", ".join(tools) if tools else "—"),
-        f"-# **Max stack:** {AMMO_MAX_STACK:,}",
+        f"{_info_price(a['price'], a['currency'])} per round · {AMMO_TYPE_LABELS.get(at, at)}",
+        *([" · ".join(fx)] if fx else []),
+        *([f"-# The sell boost grows by {AMMO_SELL_PER_PRESTIGE * 100:.0f}% of itself each prestige."] if at != "nuke_only" and a.get("boost_sell") else []),
+        *(["Used by: " + ", ".join(tools)] if tools else []),
+        f"-# You can hold up to {AMMO_MAX_STACK:,}.",
     ]
     return (f"# {ammo_emoji(key)} {key}", f"-# {a['description']}", "\n".join(lines),
             _emoji_cdn_url(ammo_emoji(key)) or _emoji_cdn_url("equipment"))
@@ -27980,18 +27954,14 @@ def _info_render_animal(key: str):
     ad     = ANIMAL_DATA[key]
     r      = ad["rarity"]
     biomes = _ANIMAL_BIOMES.get(key, [])
-    b_txt  = ", ".join(BIOME_NAMES[b] for b in biomes) or "—"
+    b_txt  = ", ".join(BIOME_NAMES[b] for b in biomes) or "no region right now"
     unlock = min((dict(BIOME_LEVELS)[b] for b in biomes), default=1)
     a_em   = animal_emoji(key)
     lines = [
-        f"### {emoji('animal_fallback')} Hunting Information",
-        f"-# **Rarity:** {RARITY_ICONS.get(r, '')} {r.title()}",
-        f"-# **Found in:** {b_txt}",
-        f"-# **Unlocks at:** Level {unlock:,}",
-        f"-# **Base value:** ◈ {ad['value']:,}",
-        f"-# **Base XP:** {ad['xp']:,}",
-        f"-# **Perfect Catch:** ◈ {ad['value'] * 3:,} · {ad['xp'] * 2:,} XP",
-        f"-# Perfect Catches fire on ~5% of hits — every point of Luck raises that.",
+        f"{emoji('location_pin')} Found in: {b_txt} (from level {unlock:,})",
+        f"Worth **◈ {ad['value']:,}** and **{ad['xp']:,} XP**",
+        f"Perfect Catch: ◈ {ad['value'] * 3:,} and {ad['xp'] * 2:,} XP",
+        "-# About 1 in 20 hits is a Perfect Catch. More luck means more of them.",
     ]
     header = f"# {RARITY_ICONS.get(r, '')} {a_em} {key}".replace("  ", " ").strip()
     return header, f"-# {r.title()} animal", "\n".join(lines), _emoji_cdn_url(RARITY_ICONS.get(r))
@@ -28002,32 +27972,27 @@ def _info_render_myth(key: str):
     ico   = creature_emoji(key)
     biome = c["biome"]
     reg   = biome_region(biome)
+    lo, hi = myth_repeat_bounty_range(key)
+    style  = FIGHT_STYLES[_myth_style(key)]
+    xp     = f"{int(c['xp']*MYTH_XP_MULT):,} XP"
     lines = [
-        f"### {emoji('book')} Vital Statistics",
-        f"-# **Also known as:** {c['aka']}",
-        f"-# **Height:** {c['height']}",
-        f"-# **Description:** {c['description']}",
-        f"-# **Call:** {c['call']}",
-        f"-# **Diet:** {c['diet']}",
-        f"-# **Behavior:** {c['behavior']}",
-        "",
-        f"### {emoji('world_map')} Hunting Information",
-        f"-# **Region:** {BIOME_NAMES.get(biome, biome)} — {emoji('location_pin')} {reg['region']}, {reg['continent']}",
-        f"-# **Encounter:** ~{MYTH_ENCOUNTER_BASE*100:.1f}%–{MYTH_ENCOUNTER_MAX*100:.0f}% per hunt there "
-        f"ambiently (scales with luck); a Global Sighting there makes it guaranteed-huntable "
-        f"for {SIGHTING_ENCOUNTER_WINDOW_MIN // 60}h · **Rarity:** {RARITY_ICONS.get('mythic','')} Mythic",
-        f"-# **First-ever mythic kill:** ◈ {myth_first_kill_bounty(key):,} · {emoji('gem')} {MYTH_FIRST_KILL_GEMS:,} · {int(c['xp']*MYTH_XP_MULT):,} XP\n"
-        f"-# **Bounty:** ◈ {myth_repeat_bounty_range(key)[0]:,}–{myth_repeat_bounty_range(key)[1]:,} · "
-        f"{emoji('gem')} {MYTH_REPEAT_GEMS_RANGE[0]}–{MYTH_REPEAT_GEMS_RANGE[1]} · {int(c['xp']*MYTH_XP_MULT):,} XP",
-        f"-# **Drops:** {c['drop']} — trophy, use for {trophy_duration_hours(c['drop'])}h: "
-        f"{TROPHY_EFFECTS.get(c['drop'], {}).get('desc', '')} (tradeable on `/market`)",
-        f"-# **The fight:** {FIGHT_STYLES[_myth_style(key)]['label']} — {FIGHT_STYLES[_myth_style(key)]['blurb']}. "
-        f"{_myth_monster_hp(biome)} HP. It shows its next move: answer with Attack, Power Attack, Defend or Dodge. "
-        f"With a loaded ranged weapon each attack uses **{FIGHT_SHOOT_AMMO} rounds**. At half HP it is cornered and hits harder. "
-        f"Lose and it costs at most **{int(MYTH_DEATH_LOSS_CASH*100)}%** of your cash.",
+        f"{emoji('location_pin')} **{BIOME_NAMES.get(biome, biome)}** · {reg['region']}, {reg['continent']}",
+        f"Chance: about {MYTH_ENCOUNTER_BASE*100:.1f}% to {MYTH_ENCOUNTER_MAX*100:.0f}% a hunt, more with luck. During a Global Sighting it's certain to be there for {SIGHTING_ENCOUNTER_WINDOW_MIN // 60} hours.",
+        f"First Mythical kill ever: ◈ {myth_first_kill_bounty(key):,} · {emoji('gem')} {MYTH_FIRST_KILL_GEMS:,} · {xp}",
+        f"After that: ◈ {lo:,} to ◈ {hi:,} · {emoji('gem')} {MYTH_REPEAT_GEMS_RANGE[0]} to {MYTH_REPEAT_GEMS_RANGE[1]} · {xp}",
+        f"{emoji('trophy')} Drops **{c['drop']}**: {TROPHY_EFFECTS.get(c['drop'], {}).get('desc', '')} ({trophy_duration_hours(c['drop'])} hours, can be sold on `/market`)",
+        f"**The fight:** {style['label']}, {_myth_monster_hp(biome)} HP. {style['blurb'][:1].upper() + style['blurb'][1:]}.",
+        f"-# It shows its next move, you pick the answer. Attacks with a ranged weapon use {FIGHT_SHOOT_AMMO} rounds. "
+        f"At half health it hits harder. If you lose, it costs at most {int(MYTH_DEATH_LOSS_CASH*100)}% of your cash.",
     ]
     return (f"# {ico} {key}", f"-# {c['blurb']}", "\n".join(lines),
             _emoji_cdn_url(creature_emoji(key)))
+
+
+def _info_myth_lore(key: str) -> str:
+    c = MYTHIC_CREATURES[key]
+    return "\n".join([f"Also known as **{c['aka']}**", f"**Height:** {c['height']}", c['description'],
+                      f"**Call:** {c['call']}", f"**Diet:** {c['diet']}", f"**Behavior:** {c['behavior']}"])
 
 
 def _info_render_badge(key: str):
@@ -28035,11 +28000,8 @@ def _info_render_badge(key: str):
         sb  = SPECIAL_BADGES[key]
         ico = badge_emoji(key, 1) or "★"
         lines = [
-            "### `★` Special Badge",
-            "-# **Tracks:** nothing — this one is handed out by the developers.",
-            f"-# **Tag:** `[{sb['abbr']}]` (shown on your profile once granted)",
-            "",
-            "-# Can't be earned by playing. Grateful recipients only.",
+            "A special badge. The developers hand it out, you can't earn it by playing.",
+            f"-# Its tag on your profile: `[{sb['abbr']}]`",
         ]
         return (f"# {ico} {sb['label']}", f"-# {sb['blurb']}", "\n".join(lines),
                 _emoji_cdn_url(badge_emoji(key, 1)))
@@ -28047,18 +28009,10 @@ def _info_render_badge(key: str):
     gold_e  = badge_emoji(key, 1) or "🥇"
     plat_e  = badge_emoji(key, 2) or "🏆"
     lines = [
-        f"### {emoji('military_medal')} Badge Info",
-        f"-# **Tracks:** {b.get('tracks', b['stat'])}",
-        f"-# {gold_e} **Gold** at {b['gold']:,}",
-    ]
-    if b.get("plat"):
-        lines.append(f"-# {plat_e} **Platinum** at {b['plat']:,}")
-    else:
-        lines.append(f"-# {emoji('trophy')} No Platinum tier — Gold is the top of this one.")
-    lines += [
-        f"-# **Tag:** `[{b['abbr']}]` (shown on your profile once earned)",
-        "",
-        f"-# Earn badges just by playing — check progress in `/progression` → {emoji('military_medal')} Badges.",
+        f"Counts: {b.get('tracks', b['stat'])}",
+        f"{gold_e} **Gold** at {b['gold']:,}",
+        f"{plat_e} **Platinum** at {b['plat']:,}" if b.get("plat") else "-# Gold is the highest tier of this one.",
+        f"-# Its tag on your profile: `[{b['abbr']}]`. All your badges are in `/progression`.",
     ]
     return (f"# {gold_e} {b['label']}", f"-# {b['blurb']}", "\n".join(lines),
             _emoji_cdn_url(badge_emoji(key, 1)))
@@ -28090,20 +28044,13 @@ def _info_render_item(key: str):
     if key in HEALING_ITEMS:
         it = HEALING_ITEMS[key]
         source = "Gold shop (Healing tab)" if key != "Regen Tonic" else _ITEM_SOURCE_LINES["Regen Tonic"]
-        lines = [
-            f"### {emoji('adhesive_bandage')} Item Information",
-            f"-# **Heals:** {it['heal']} HP",
-            f"-# **Tradable on `/market`:** No",
-            f"-# **Source:** {source}",
-        ]
+        lines = [f"Heals **{it['heal']} HP**", f"Get it from: {source}", "-# Tradable on `/market`: no"]
         return f"# {it['emoji']} {key}", "-# Healing item", "\n".join(lines), None
     it = ITEMS[key]
     lines = [
-        f"### {emoji('crate_sample')} Item Information",
-        f"-# **Effect:** {it['description']}",
-        f"-# **Tradable on `/market`:** {'Yes' if it['tradable'] else 'No'}",
-        f"-# **Max stack:** {ITEM_STACK_CAP}",
-        f"-# **Source:** {_ITEM_SOURCE_LINES.get(key, '—')}",
+        it['description'],
+        f"Get it from: {_ITEM_SOURCE_LINES.get(key, 'nowhere right now')}",
+        f"-# Tradable on `/market`: {'yes' if it['tradable'] else 'no'} · you can hold {ITEM_STACK_CAP}",
     ]
     return f"# {it['emoji']} {key}", "-# Consumable item", "\n".join(lines), None
 
@@ -28121,12 +28068,12 @@ _MECH_BLURB = {
 
 def _info_render_story(key: str):
     if key == "prologue":
-        cast = "\n".join(f"**{n}** — {t}" for n, t in ED.CAST.items())
+        cast = "\n".join(f"-# **{n}**: {t}" for n, t in ED.CAST.items())
         return (f"# {ED.SEASON['title']}", f"-# {ED.SEASON['tagline']}",
                 f"{ED.SEASON['prologue']}\n\n### Who's who\n{cast}\n\n"
-                f"-# Play the events to unlock each chapter — your **Chronicle** is in `/events`.", None)
+                f"-# Play the events to unlock each chapter. Your **Chronicle** is in `/events`.", None)
     if key == "epilogue":
-        return ("# Epilogue — The Wilds Remember", "-# The last page",
+        return ("# Epilogue: The Wilds Remember", "-# The last page",
                 "Finish enough of the season's chapters in your Chronicle and the last page writes itself.", None)
     sp = ED.EVENT_SPECS[key]
     chapters = "\n".join(f"-# {i}. **{c['title']}**" for i, c in enumerate(sp["story"], 1))
@@ -28139,7 +28086,7 @@ def _info_render_event(key: str):
     if key == "rules":
         return ("# How events work", "-# The rules every event follows",
                 "- Events change **what you do**, never what things cost: no price cuts, no doubled income, no free ammo.\n"
-                "- Every event has a **fixed reward budget** per player — a token cap, at most one capped crate.\n"
+                "- Every event has a **fixed reward budget** per player: a token cap, at most one capped crate.\n"
                 "- Event tokens can't be traded or turned into gold, and they only buy **cosmetics**: titles, badges and "
                 "profile keepsakes.\n"
                 "- Each event is a **chapter** of *The Hollow Star*. Progress unlocks story in your Chronicle.\n"
@@ -28196,98 +28143,172 @@ def _info_render(category: str, key: str):
     return "# ?", "", "Nothing to show.", None
 
 
+def _info_yours(user_id: str, cat: str, key: str) -> str:
+    """What this player has done with the thing on the page, shown first."""
+    d = data[user_id]
+    if cat == "biomes":
+        lvl = dict(BIOME_LEVELS)[key]
+        rec, sp = d.get("record", {}) or {}, _region_species(key)
+        ex, total = _guide_region_progress(user_id, key)
+        if d.get("level", 1) < lvl:
+            return f"{emoji('lock')} You need level {lvl:,}. You are level {d.get('level', 1):,}."
+        return f"{emoji('collection')} You found **{sum(1 for a in sp if rec.get(a, {}).get('count', 0) > 0)}/{total}** animals, 🧭 {ex}/{total} in Explore Mode"
+    if cat == "tools":
+        return (f"{emoji('check_mark')} You're using it" if d.get("tool") == key else f"{emoji('check_mark')} You own it"
+                if key in d.get("owned_tools", []) or key == "Bare Hands" else "You don't own it yet")
+    if cat == "ammo":
+        return f"You have **{d.get('ammo_inv', {}).get(key, 0):,}**"
+    if cat == "animals":
+        e = (d.get("record", {}) or {}).get(key) or {}
+        if not e.get("count"):
+            return "You haven't caught it yet"
+        return (f"{emoji('check_mark')} Caught **{e['count']:,}** · best ◈ {e.get('best', 0):,}"
+                + (" · 🧭 also in Explore Mode" if (d.get("explore_record", {}) or {}).get(key) else ""))
+    if cat == "myths":
+        k = (d.get("myth_record", {}) or {}).get(key, {}).get("kills", 0)
+        t = (d.get("myth_items", {}) or {}).get(MYTHIC_CREATURES[key]["drop"], 0)
+        return f"{emoji('check_mark')} Beaten **{k:,}** time{'s' if k != 1 else ''} · trophies: {t:,}" if k else "You haven't beaten it yet"
+    if cat == "badges":
+        tier = _badge_tier(user_id, key)
+        if key in SPECIAL_BADGES:
+            return f"{emoji('check_mark')} You have it" if tier else "You don't have it"
+        have = d.get("stats", {}).get(BADGES[key]["stat"], 0)
+        have = f"**{have:,}** so far" if isinstance(have, int) else ""
+        return " · ".join(x for x in ((f"{emoji('check_mark')} You have {'Platinum' if tier > 1 else 'Gold'}" if tier else "Not earned yet"), have) if x)
+    if cat == "items":
+        n = (d.get("healing_inv" if key in HEALING_ITEMS else "items", {}) or {}).get(key, 0)
+        return f"You have **{n:,}**"
+    return ""
+
+
+def _info_first(user_id: str, cat: str) -> str:
+    """The page a category opens on: the player's own region or tool where that makes sense."""
+    d, b = data[user_id], data[user_id].get("biome", "village")
+    mine = {"biomes": b, "tools": d.get("tool"), "ammo": d.get("equipped_ammo"), "animals": next(iter(BIOME_ANIMALS.get(b, [])), None),
+            "myths": next(iter(BIOME_MYTHS.get(b, [])), None)}.get(cat)
+    keys = [k for k, _ in _info_entries(cat)]
+    return mine if mine in keys else keys[0]
+
+
 def build_info_components(user_id: str) -> list:
     st  = _info_state.get(user_id) or {}
     cat = st.get("category") if st.get("category") in _INFO_CATEGORIES else "biomes"
-    key = st.get("name")
-
     entries = _info_entries(cat)
-    keyset  = {k for k, _ in entries}
-    if key not in keyset:
-        key = entries[0][0]
-    grp = st.get("group") or _info_group_of(cat, key)
-    _info_state[user_id] = {"category": cat, "group": grp, "name": key}
+    key = st.get("name")
+    if key not in {k for k, _ in entries}:
+        key = _info_first(user_id, cat)
+    groups = _info_groups(cat)
+    grp    = st.get("group") if st.get("group") in {g for g, _ in groups} else _info_group_of(cat, key)
+    lore   = cat == "myths" and bool(st.get("lore"))
+    _info_state[user_id] = {"category": cat, "group": grp, "name": key, "lore": lore}
 
     header, blurb, body, img = _info_render(cat, key)
-    top_text = f"{header}\n{blurb}" if blurb else header
+    if lore:
+        body = _info_myth_lore(key)
+    yours = _info_yours(user_id, cat, key)
+    top   = {"type": 10, "content": "\n".join(x for x in ("##" + header[1:], blurb, yours) if x)}
     if img:
-        top = {"type": 9,
-               "components": [{"type": 10, "content": top_text}],
-               "accessory": {"type": 11, "media": {"url": img}}}
-    else:
-        top = {"type": 10, "content": top_text}
+        top = {"type": 9, "components": [top], "accessory": {"type": 11, "media": {"url": img}}}
 
-    rows: list = [
-        top,
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 10, "content": body},
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [{"type": 3,
-            "custom_id": f"info:cat:{user_id}",
-            "placeholder": "Category…", "min_values": 1, "max_values": 1, "flows": {},
-            "options": [{"label": _INFO_CAT_LABELS[c], "value": c, "default": c == cat}
-                        for c in _INFO_CATEGORIES]}]},
-    ]
+    btns = []
+    if cat == "items" and key != "Scratch Pad" and _use_owned(user_id)["heal" if key in HEALING_ITEMS else "item"].get(key):
+        btns.append({"type": 2, "style": 3, "label": "Use it", "custom_id": f"use:card:{key}:{user_id}"})
+    elif cat in ("tools", "ammo"):
+        btns.append({"type": 2, "style": 2, "label": "Equipment", "emoji": emoji_partial("equipment"), "custom_id": f"nav:equip:{user_id}"}
+                    if cat == "tools" and key in data[user_id].get("owned_tools", []) else
+                    {"type": 2, "style": 2, "label": "Shop", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop{'_ammo' if cat == 'ammo' else ''}:{user_id}"})
+    elif cat == "myths":
+        btns.append({"type": 2, "style": 2, "label": "Hunting facts" if lore else "About it", "custom_id": f"info:{'facts' if lore else 'lore'}:{user_id}"})
+    btns += [_info_search_btn(user_id), {"type": 2, "style": 2, "label": "◀ Collection", "custom_id": f"collection:hub:{user_id}"}]
 
-    groups = _info_groups(cat)
+    rows = [top, {"type": 10, "content": body}, {"type": 1, "components": btns}]
     if groups:
-        rows.append({"type": 1, "components": [{"type": 3,
-            "custom_id": f"info:grp:{user_id}",
-            "placeholder": "Filter…", "min_values": 1, "max_values": 1, "flows": {},
-            "options": [{"label": lbl, "value": f"{cat}|{g}", "default": g == grp}
-                        for g, lbl in groups[:25]]}]})
-        name_entries = _info_entries_in_group(cat, grp)
-    else:
-        name_entries = entries
-
-    rows.append({"type": 1, "components": [{"type": 3,
-        "custom_id": f"info:name:{user_id}",
-        "placeholder": "Select an entry…", "min_values": 1, "max_values": 1, "flows": {},
-        "options": [{"label": lbl[:100], "value": f"{cat}|{k}", "default": k == key}
-                    for k, lbl in name_entries[:25]]}]})
-
-    rows.append(_back_row(user_id))
+        rows.append({"type": 1, "components": [{"type": 3, "custom_id": f"info:grp:{user_id}",
+            "placeholder": "Filter", "min_values": 1, "max_values": 1, "flows": {},
+            "options": [{"label": lbl, "value": f"{cat}|{g}", "default": g == grp} for g, lbl in groups[:25]]}]})
+    names = _info_entries_in_group(cat, grp) if groups else entries
+    for i in range(0, len(names), 25):                          # a menu holds 25: a long list gets a second one
+        part = names[i:i + 25]
+        rows.append({"type": 1, "components": [{"type": 3, "custom_id": f"info:name:{i}:{user_id}" if i else f"info:name:{user_id}",
+            "placeholder": f"{len(part)} more" if i else "Look at another one", "min_values": 1, "max_values": 1, "flows": {},
+            "options": [{"label": lbl[:100], "value": f"{cat}|{k}", "default": k == key} for k, lbl in part]}]})
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": rows}]
 
 
-async def _info_name_autocomplete(interaction: discord.Interaction, current: str):
-    cat = getattr(interaction.namespace, "category", None) or "biomes"
-    cur = (current or "").lower()
-    out = []
-    for key, label in _info_entries(cat):
-        if cur in label.lower() or cur in key.lower():
-            out.append(app_commands.Choice(name=label[:100], value=key[:100]))
-        if len(out) >= 25:
-            break
-    return out
+def _info_find(query: str, limit: int = 25) -> list[tuple[str, str, str]]:
+    """(category, key, label) for everything whose name has `query` in it: exact names first, then names that start with it."""
+    q = (query or "").strip().lower()
+    cat, _, key = (query or "").partition("|")
+    if cat in _INFO_CATEGORIES and any(k == key for k, _ in _info_entries(cat)):
+        return [(cat, key, key)]                                # picked from the list
+    if not q:
+        return []
+    hits = []
+    for c in _INFO_CATEGORIES:
+        for k, lbl in _info_entries(c):
+            names = (lbl.lower(), k.lower())
+            if any(q in n for n in names):
+                hits.append((0 if q in names else 1 if any(n.startswith(q) for n in names) else 2, len(hits), (c, k, lbl)))
+    return [h for _r, _i, h in sorted(hits, key=lambda x: x[:2])[:limit]]
 
 
-@bot.tree.command(name="info",
-                  description="Look up info on biomes, tools, ammo, animals, mythical creatures and badges")
+def info_open(user_id: str, cat: str, key: str) -> list:
+    _info_state[user_id] = {"category": cat, "group": _info_group_of(cat, key), "name": key}
+    return build_info_components(user_id)
+
+
+def build_guide_search_components(user_id: str, query: str) -> list:
+    """The page itself when one thing matches, a short list when several do, and a way to try again when nothing does."""
+    hits  = _info_find(query)
+    exact = [h for h in hits if query.strip().lower() in (h[1].lower(), h[2].lower())]
+    if len(hits) == 1 or len(exact) == 1:
+        c, k, _ = (exact or hits)[0]
+        return info_open(user_id, c, k)
+    shown = _clip(discord.utils.escape_markdown(query.strip()), 60)
+    text  = (f"### 🔎 {len(hits)}{' or more' if len(hits) >= 25 else ''} results for \"{shown}\"\nPick one below." if hits else
+             f"### 🔎 Nothing called \"{shown}\"\nTry a part of the name, like `wolf` or `bow`, or pick a topic below.")
+    row = {"type": 1, "components": [_info_search_btn(user_id, 2 if hits else 3),
+                                     {"type": 2, "style": 2, "label": "◀ Collection", "custom_id": f"collection:hub:{user_id}"}]}
+    pick = _info_pick_row(user_id, "Choose one", [(c, k, f"{lbl} · {_INFO_KIND[c]}") for c, k, lbl in hits]) if hits else _info_cat_select(user_id)
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [{"type": 10, "content": text}, pick, row]}]
+
+
+class GuideSearchModal(_V2Modal, title="Search the guide"):
+    query = discord.ui.TextInput(label="What are you looking for?", placeholder="An animal, tool, item, badge, region...", max_length=60)
+
+    def __init__(self, user_id: str):
+        super().__init__()
+        self.user_id = str(user_id)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.user_id):
+            return
+        await smart_update_v2(interaction, build_guide_search_components(self.user_id, self.query.value))
+
+
+async def _guide_autocomplete(interaction: discord.Interaction, current: str):
+    uid = str(interaction.user.id)
+    if current.strip():
+        hits = _info_find(current)
+    elif uid in data:                                           # nothing typed yet: where you are and what you hold
+        b    = data[uid].get("biome", "village")
+        hits = [("biomes", b, BIOME_NAMES.get(b, b)), ("tools", data[uid].get("tool", "Bare Hands"), data[uid].get("tool", "Bare Hands"))]
+        hits += [("animals", a, a) for a in _region_species(b)] + [("myths", m, m) for m in BIOME_MYTHS.get(b, [])]
+    else:
+        hits = []
+    return [app_commands.Choice(name=f"{lbl} · {_INFO_KIND[c]}"[:100], value=f"{c}|{k}"[:100]) for c, k, lbl in hits[:25]]
+
+
+@bot.tree.command(name="guide", description="Your collection, and a search for anything in the game")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(category="What kind of thing to look up",
-                       name="Which one — type to search")
-@app_commands.choices(category=[
-    app_commands.Choice(name=_INFO_CAT_LABELS[c], value=c) for c in _INFO_CATEGORIES
-])
-@app_commands.autocomplete(name=_info_name_autocomplete)
-async def info_cmd(interaction: discord.Interaction,
-                   category: app_commands.Choice[str], name: str):
+@app_commands.describe(search="An animal, tool, item, badge, region... Leave empty for your collection")
+@app_commands.autocomplete(search=_guide_autocomplete)
+async def guide_cmd(interaction: discord.Interaction, search: str | None = None):
     user_id = await _common_init(interaction)
-    if not user_id:
-        return
-    cat = category.value
-    key = _info_resolve(cat, name)
-    if key is None:
-        await send_ephemeral_v2(
-            interaction,
-            f"{emoji('cross_mark')} Couldn't find a **{_INFO_CAT_LABELS.get(cat, cat)}** entry called `{name}`.\n"
-            f"-# Start typing in the **name** field and pick one from the list.",
-            0xE74C3C)
-        return
-    _info_state[user_id] = {"category": cat, "group": _info_group_of(cat, key), "name": key}
-    await send_v2_followup(interaction, build_info_components(user_id))
+    if not user_id: return
+    await send_v2_followup(interaction, build_guide_search_components(user_id, search) if (search or "").strip() else
+                           build_collection_components(user_id))
     await check_everything(interaction, user_id)
 
 
@@ -28705,6 +28726,9 @@ _use_busy: dict[str, float] = {}         # user -> until when another click on a
 async def use_click(interaction, parts: list, values: list) -> None:
     """use:open | use:pick_<kind> | use:go:<count you had>:<amount>:<name>"""
     uid = parts[-1]
+    if parts[1] == "card" and len(parts) == 4 and _use_info(parts[2])[0]:
+        await smart_update_v2(interaction, build_use_card_components(uid, parts[2]))
+        return
     if parts[1].startswith("pick_") and values and _use_info(values[0])[0]:
         await smart_update_v2(interaction, build_use_card_components(uid, values[0]))
         return

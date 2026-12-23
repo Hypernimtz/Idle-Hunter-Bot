@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import time
+import types
 
 for _s in (sys.stdout, sys.stderr):
     _s.reconfigure(encoding="utf-8", errors="replace")
@@ -486,6 +487,69 @@ def test_use_fits_with_everything_owned_and_every_card_reads_well():
         fits(app.build_use_card_components(U, name))
         assert all(len(i) <= 100 for i in ids(app.build_use_card_components(U, name)))
     assert app._use_resolve("mythic") and app._use_resolve("medkit") == "Field Medkit" and app._use_resolve("nope") is None
+
+
+# ───────── /guide (and what was /info) ─────────
+def test_guide_finds_anything_by_name():
+    tr._reset()
+    new()
+    assert "guide" in names() and "info" not in names()
+    for q, cat, key in (("longbow", "tools", "Longbow"), ("Bigfoot", "myths", "Bigfoot"), ("Bandage", "items", "Bandage"),
+                        ("Wooden Arrow", "ammo", "Wooden Arrow"), ("biomes|tundra", "biomes", "tundra")):
+        fits(app.build_guide_search_components(U, q))
+        assert (app._info_state[U]["category"], app._info_state[U]["name"]) == (cat, key), q
+    many = app.build_guide_search_components(U, "wolf")
+    assert "results for" in fits(many) and f"info:name:{U}" in ids(many)
+    none = app.build_guide_search_components(U, "zzz *x*")
+    assert "Nothing called" in fits(none) and f"info:find:{U}" in ids(none) and f"info:cat:{U}" in ids(none)
+    assert app._cid_opens_modal(["info", "find", U], [])
+    it = types.SimpleNamespace(user=types.SimpleNamespace(id=int(U)))
+    for q in ("", "wo", "a"):
+        got = run(app._guide_autocomplete(it, q))
+        assert 0 < len(got) <= 25 and all(len(c.name) <= 100 and "|" in c.value for c in got)
+        assert all(app._info_find(c.value) for c in got)
+
+
+def test_every_page_of_the_look_up_fits_and_every_entry_can_be_reached():
+    tr._reset()
+    for setup in (new, maxed):
+        setup()
+        for cat in app._INFO_CATEGORIES:
+            reach = set()
+            for key, _ in app._info_entries(cat):
+                comps = app.info_open(U, cat, key)
+                fits(comps)
+                for row in comps[0]["components"]:
+                    for s in row.get("components", []) if row["type"] == 1 else []:
+                        if s["custom_id"].startswith("info:name"):
+                            reach |= {o["value"].partition("|")[2] for o in s["options"]}
+            assert reach == {k for k, _ in app._info_entries(cat)}, cat                 # 17 badges used to be missing from the menu
+    panels, _ = click(U, f"info:cat:{U}", ["myths"])
+    lore = click(U, f"info:lore:{U}")[0][-1]
+    assert "Diet" in fits(lore) and "Diet" not in fits(panels[-1]) and "Diet" not in fits(click(U, f"info:facts:{U}")[0][-1])
+    app._info_state.clear()                                                              # after a restart an old menu still opens the right page
+    assert "Longbow" in fits(click(U, f"info:name:{U}", ["tools|Longbow"])[0][-1])
+    assert fits(click(U, f"info:grp:{U}", ["ammo|bolt"])[0][-1])
+    app.data[U]["healing_inv"] = {"Bandage": 2}
+    page = app.info_open(U, "items", "Bandage")
+    assert f"use:card:Bandage:{U}" in ids(page) and "Bandage" in fits(click(U, f"use:card:Bandage:{U}")[0][-1])
+
+
+def test_collection_screens_put_progress_first_and_lead_to_the_pages():
+    tr._reset()
+    d = new()
+    hub = app.build_collection_components(U)
+    fits(hub)
+    assert buttons(hub)["Search"]["style"] == 3
+    a, m = gd.BIOME_ANIMALS["village"][0], gd.BIOME_MYTHS["village"][0]
+    d["record"], d["explore_record"] = {a: {"count": 1234, "best": 5}}, {a: 1}
+    d["myth_record"], d["myth_items"] = {m: {"kills": 2}}, {gd.MYTHIC_CREATURES[m]["drop"]: 1}
+    for cid in ("species", "mythicals", "regions", "trophies", "trophies_all", "hub"):
+        fits(click(U, f"collection:{cid}:{U}")[0][-1])
+    sp = app.build_collection_species_components(U, "village")
+    assert "1,234" in fits(sp) and f"info:name:{U}" in ids(sp)
+    assert m in fits(app.build_collection_mythicals_components(U, "village"))
+    assert "1,234" in fits(app.info_open(U, "animals", a))
 
 
 if __name__ == "__main__":

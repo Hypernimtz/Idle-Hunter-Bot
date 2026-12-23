@@ -2652,7 +2652,7 @@ TRIBE_EXPEDITION_POINTS = {"hunt": 1, "catch": 1, "myth_kill": 25, "daily": 8, "
 # `drop` item; a failed kill costs the hunter 40% of their cash. They can be
 # met and killed again; drops stack.
 #
-# Card fields mirror a field-guide entry (see /info):
+# Card fields mirror a field-guide entry (see the look-up in /guide):
 #   aka · height · description · call · diet · behavior · blurb (funny one-liner)
 # `fallback_emoji` shows until a custom "creature_<slug>" emoji is uploaded.
 
@@ -4403,8 +4403,8 @@ COMMAND_ID = {
 # ─────────────────────────────────────────────
 
 # `icon` → EMOJI keys "badge_<icon>_gold" / "badge_<icon>_plat".
-# `tracks` → plain-English description of the stat (shown in /info).
-# `blurb`  → a funny one-liner (shown in /info).
+# `tracks` → plain-English description of the stat (shown in the /guide look-up).
+# `blurb`  → a funny one-liner (shown in the /guide look-up).
 BADGES = {
     "ammo_master":      {"label": "Ammo Master",         "abbr": "AM", "stat": "ammo_used",        "gold": 250_000, "plat": 1_000_000, "icon": "ammo_master",
                          "tracks": "Total ammo rounds fired while hunting",
