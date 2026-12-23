@@ -390,6 +390,7 @@ HALLOWEEN_ALWAYS         = _flag("HALLOWEEN_ALWAYS", "0")     # keep Halloween L
 FEATURE_EXPLORE          = _flag("FEATURE_EXPLORE")           # on-foot map hunting (also needs the per-player setting)
 FEATURE_GUILD_WELCOME    = _flag("FEATURE_GUILD_WELCOME")     # one public card when the bot is added to a server
 FEATURE_JOIN_IN          = _flag("FEATURE_JOIN_IN")           # newcomers: tutorial from anyone's panel, then hunts others can see
+FEATURE_HUNT_CLAIM       = _flag("FEATURE_HUNT_CLAIM")        # "Claim quest" right on a hunt result
 
 # Feature-gated background loops defined later in the file register themselves
 # here; on_ready starts every entry. Keeps task wiring next to its own code.
@@ -11287,6 +11288,21 @@ def quest_claim_line(user_id: str) -> str:
     return f"{emoji('check_mark')} **Quest complete** — claim your reward" + (f" ({n} ready)" if n > 1 else "") if n else ""
 
 
+def _hunt_claim_btns(user_id: str) -> list:
+    """[the "Claim quest" button of a hunt result] while a finished quest waits, else []. See hunt:claim."""
+    n = quests_ready(user_id) if FEATURE_HUNT_CLAIM else 0
+    return [_mbtn(f"Claim {n} quests" if n > 1 else "Claim quest", f"hunt:claim:{user_id}", "gift", 3)] if n else []
+
+
+def build_quests_claimed_components(user_id: str, text: str) -> list:
+    """What a press on "Claim quest" paid, and the way back to hunting."""
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": text},
+        {"type": 1, "components": [_mbtn("Hunt Again", f"hunt:again:{user_id}", "bow", 3), _mbtn("Quests", f"nav:quests:{user_id}", "quests"),
+                                   _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
+    ]}]
+
+
 def region_goal_line(user_id: str) -> str:
     """How much of your region's collection you have caught in Explore, or "" once it is complete."""
     biome = data[user_id].get("biome", "village")
@@ -11519,7 +11535,8 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
     last_row = {"type": 1, "components": [
         _b("Really start new?" if confirm else "New Expedition", "new", 4 if confirm else (3 if over else 2)),
         _b("⚡ Quick Hunt", "quick"),
-        {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]}
+        {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"},
+        *_hunt_claim_btns(user_id)]}
     ammo_row = []
     if ammo_why:                         # right under the Fire button they unlock
         ammo_row = [{"type": 1, "components": ([_b("Equip Ammo", "ammo_equip", 1)] if _ex_owned_ammo(user_id) else [])
@@ -12342,6 +12359,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
              "custom_id": f"hunt:again:{user_id}"},
             {"type": 2, "style": 1, "label": "Sell All", "custom_id": f"hunt:sell_all:{user_id}", "disabled": not data[user_id].get("inv")},
             {"type": 2, "style": 2, "label": "◀ Back",   "custom_id": f"hunt:back:{user_id}"},
+            *(_hunt_claim_btns(user_id) if kind == "win" else []),
         ]},
     ]}]
 
@@ -14169,7 +14187,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
     if _sess_line:
         footer_bits.append(_sess_line)
     footer_block = "\n".join(f"-# {b}" for b in footer_bits)
-    _goal = next_goal_line(user_id)
+    _goal = "" if onboarding else next_goal_line(user_id)      # the tutorial has its own next step
     if _goal:
         footer_block += f"\n-# {_goal}"
     _sky = weather_line(result.get("biome", d.get("biome", "village")))
@@ -14201,6 +14219,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         {"type": 2, "style": 3, "label": "Hunt Again", "custom_id": f"hunt:again:{user_id}"},
         {"type": 2, "style": 1, "label": "Sell All",   "custom_id": f"hunt:sell_all:{user_id}"},
         *([_open_crates_btn(user_id)] if crate_drops and crates_owned(user_id) else []),
+        *_hunt_claim_btns(user_id),
     ]}
     btn_row2 = {"type": 1, "components": [
         {"type": 2, "style": 2, "label": "Inventory", "emoji": emoji_partial("inventory"),
@@ -21939,6 +21958,20 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await smart_update_v2(interaction, build_menu_components(owner_id, interaction.user.display_name))
             return
 
+        if parts[1] == "claim":            # "Claim quest" on a hunt result: collect everything, then back to hunting
+            init_user(owner_id)
+            got = await _claim_all_quests(interaction, owner_id, say=False)
+            if not got:                    # a double click, or claimed on another screen: the panel is left alone
+                await send_ephemeral_v2(interaction, f"{emoji('check_mark')} Your quests are already claimed. Keep hunting!", 0x2ECC71)
+            elif explore_enabled(owner_id) and not _ex_blocked(owner_id):
+                async with user_transaction(owner_id):
+                    _ex_state(owner_id)["msg"] = got
+                    mark_user_dirty(owner_id)
+                await explore_show(interaction, owner_id)
+            else:
+                await smart_update_v2(interaction, build_quests_claimed_components(owner_id, got))
+            return
+
     # ── MENU NAV ──────────────────────────────
     if parts[0] == "menu":
         owner_id = parts[-1]
@@ -25419,8 +25452,9 @@ async def send_ammo_help(interaction, user_id: str, msg: str) -> None:
         {"type": 10, "content": msg}, {"type": 1, "components": row}]}], ephemeral=True)
 
 
-async def _claim_all_quests(interaction, owner_id: str) -> bool:
-    """Claim every finished quest, daily and weekly, in one go and say what it all came to. False if there was nothing to claim."""
+async def _claim_all_quests(interaction, owner_id: str, *, say: bool = True) -> str:
+    """Claim every finished quest, daily and weekly, in one go and say what it all came to (privately; with ``say=False`` the
+    caller shows the text). Returns that text, "" if there was nothing to claim."""
     results = []
     async with user_transaction(owner_id):
         while True:                      # a claim can finish the "complete other quests" quest: take that one along too
@@ -25431,7 +25465,7 @@ async def _claim_all_quests(interaction, owner_id: str) -> bool:
             if not got:
                 break
     if not results:
-        return False
+        return ""
     await track_activity(owner_id, "task")
     xp = sum(r["xp"] for r in results)
     bits = [f"+{xp:,} XP"]
@@ -25452,14 +25486,15 @@ async def _claim_all_quests(interaction, owner_id: str) -> bool:
     text = f"{emoji('check_mark')} **{len(results)} quest{'s' if len(results) != 1 else ''} claimed!**\n" + " · ".join(bits)
     if ups:
         text += f"\n{emoji('level_up')} You are now level **{lv:,}**!{level_cash_note(lv, ups)}{region_unlock_note(owner_id, lv, ups)}"
-    await send_ephemeral_v2(interaction, text, 0x2ECC71)
+    if say:
+        await send_ephemeral_v2(interaction, text, 0x2ECC71)
     for r in results:
         if r.get("milestone_hit"):
             await send_ephemeral_v2(interaction,
                 f"{emoji('gem')} **Weekly goal reached!** {r['milestone_hit']} daily quests completed this week — "
                 f"**+{r['milestone_gems']}** {emoji('gem')} · 1× {ITEMS['Weather Vane']['emoji']} Weather Vane.", 0x9B59B6)
         await _hunters_path_notify(interaction, owner_id, r.get("hunters_path_result"))
-    return True
+    return text
 
 
 async def explore_hunt_entry(interaction, user_id: str, *, owner: bool = True) -> bool:

@@ -1,0 +1,155 @@
+"""
+What a new player runs into between two hunts: claiming quests on the hunt result, playing where friends can see it, the "Play too"
+button, coming back after a day, finishing a region, and the small wrongs of the Explore map.
+
+Runs without pytest:  python tests/test_newuser_flow.py
+"""
+import asyncio
+import json
+import os
+import random
+import re
+import sys
+import time
+import types
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import test_races as tr            # noqa: E402
+import test_growth as tg           # noqa: E402
+import app                         # noqa: E402
+import backend                     # noqa: E402
+
+run, A, B = tr.run, "8701", "8702"
+SERVER = {"guild": 777}
+
+
+def _user(uid, **over):
+    d = tr._mk_user(uid, **over)
+    d["quests"], d["weekly_quests"] = [], []
+    d["last_daily_date"] = app.today_utc()
+    return d
+
+
+def _quest(qid, done=True, **over):
+    return dict({"id": qid, "stat": "x", "label": "Catch 3 animals", "goal": 3, "progress": 3 if done else 1, "completed": done, "claimed": False,
+                 "xp_reward": 10, "money_reward": 100}, **over)
+
+
+def _buttons(blob_or_comps):
+    """custom_id -> button, and the length of every button row checked on the way."""
+    comps = json.loads(blob_or_comps) if isinstance(blob_or_comps, str) else blob_or_comps
+    out, n = {}, 0
+
+    def walk(x):
+        nonlocal n
+        if isinstance(x, list):
+            for y in x:
+                walk(y)
+        elif isinstance(x, dict):
+            n += "type" in x and x.get("type") in (1, 2, 3, 9, 10, 11, 12, 14, 17)
+            if x.get("type") == 1:
+                assert 1 <= len(x["components"]) <= 5, x
+            if x.get("type") == 2 and "custom_id" in x:
+                assert x["custom_id"] not in out, x["custom_id"]          # Discord refuses a repeated custom_id
+                out[x["custom_id"]] = x
+            for y in x.values():
+                walk(y)
+    walk(comps)
+    assert n <= 40, n
+    return out
+
+
+class _Map:
+    """Explore panels as text, without drawing the picture."""
+
+    def __enter__(self):
+        self.shown, self.saved = [], app.explore_show
+
+        async def show(interaction, uid, *, new=False, ephemeral=False, **kw):
+            comps = kw.get("top", []) + app.build_explore_components(uid, image=False)
+            self.shown.append(({"new": new, "ephemeral": ephemeral}, json.dumps(comps, ensure_ascii=False)))
+        app.explore_show = show
+        return self
+
+    def __exit__(self, *a):
+        app.explore_show = self.saved
+
+
+# ── A1: claim on the hunt result ──────────────────────────────
+def test_a_hunt_result_with_a_finished_quest_has_a_claim_button():
+    with tg._InServer(), tg._Clicks() as c:
+        tr._reset()
+        d = _user(A)
+        d["stats"]["lifetime_hunts"] = 500
+        assert f"hunt:claim:{A}" not in _buttons(c.press(A, f"hunt:again:{A}", **SERVER)[0][1])
+        d["quests"], d["weekly_quests"] = [_quest("q1"), _quest("q2", done=False)], [_quest("w1")]
+        b = _buttons(c.press(A, f"hunt:again:{A}", **SERVER)[0][1])
+        assert b[f"hunt:claim:{A}"]["label"] == "Claim 2 quests"
+        money = d["money"]
+        out = c.press(A, f"hunt:claim:{A}", **SERVER)
+        assert d["money"] == money + 200 and [q["claimed"] for q in d["quests"] + d["weekly_quests"]] == [True, False, True]
+        assert out[-1][0] == "edit" and "2 quests claimed" in out[-1][1] and "◈200" in out[-1][1] and f"hunt:again:{A}" in _buttons(out[-1][1])
+        out = c.press(A, f"hunt:claim:{A}", **SERVER)                                 # a double click pays nothing and says so
+        assert d["money"] == money + 200 and [k for k, _ in out] == ["private"] and "already claimed" in out[0][1]
+
+
+def test_a_stranger_cannot_claim_and_the_switch_works():
+    with tg._InServer(), tg._Clicks() as c:
+        tr._reset()
+        d, _ = _user(A), _user(B)
+        d["quests"] = [_quest("q1")]
+        out = c.press(B, f"hunt:claim:{A}", **SERVER)
+        assert "controlled by" in out[0][1] and not d["quests"][0]["claimed"]
+        assert app._hunt_claim_btns(A)
+        app.FEATURE_HUNT_CLAIM = False
+        try:
+            assert not app._hunt_claim_btns(A)
+        finally:
+            app.FEATURE_HUNT_CLAIM = True
+
+
+def test_the_explore_map_claims_and_stays_on_the_map():
+    with tg._InServer(), tg._Clicks() as c, _Map() as m:
+        tr._reset()
+        d = _user(A, explore_mode=True)
+        d["stats"]["lifetime_hunts"] = 500
+        d["quests"] = [_quest("q1")]
+        c.press(A, f"hunt:again:{A}", **SERVER)
+        assert _buttons(m.shown[-1][1])[f"hunt:claim:{A}"]["label"] == "Claim quest"
+        c.press(A, f"hunt:claim:{A}", **SERVER)
+        assert d["quests"][0]["claimed"] and "1 quest claimed" in m.shown[-1][1] and f"explore:fire:{A}" in _buttons(m.shown[-1][1])
+        assert f"hunt:claim:{A}" not in m.shown[-1][1]
+
+
+def _all_tests():
+    return [n for n in globals() if n.startswith("test_")]
+
+
+if __name__ == "__main__":
+    asyncio.set_event_loop(asyncio.new_event_loop())
+    run(tr._ensure_db())
+    failed = 0
+    for name in _all_tests():
+        try:
+            globals()[name]()
+            print(f"  ok   {name}", flush=True)
+        except Exception as e:
+            import traceback
+            failed += 1
+            print(f"  FAIL {name}: {type(e).__name__}: {e}", flush=True)
+            traceback.print_exc()
+    try:
+        run(asyncio.sleep(0.3))                                                   # let the last analytics writes land
+        run(backend.close_databases())
+    except Exception:
+        pass
+    print("all passed" if not failed else f"{failed} failed")
+    sys.exit(1 if failed else 0)
