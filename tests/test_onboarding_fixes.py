@@ -497,7 +497,7 @@ def test_the_menu_shows_a_single_objective_and_the_full_list_is_behind_a_button(
     d["hunters_path"] = {"completed": False, "rewarded": []}
     comps = app.build_menu_components(U, "Tester")
     txt = _text(comps)
-    assert txt.count("NEXT GOAL") == 1 and "Buy your first real tool" in txt
+    assert txt.count("Do this now") == 1 and "Buy your first real tool" in txt
     assert "Discover 5 species" not in txt                       # the rest of the list is not on the menu
     labels = [b["label"] for b in _buttons(comps)]
     assert "Beginner Track" in labels

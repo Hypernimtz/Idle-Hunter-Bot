@@ -2999,8 +2999,9 @@ def test_season_commands_menu_entry_leaderboard_and_banner_setting():
     finally:
         app.data.pop(other, None)
     with season_live():
-        menu = json.dumps(app.build_menu_components(U, "Tester"), ensure_ascii=False)
-        assert '"value": "season"' in menu and "Season of the Newborn" in menu and "level 2/50" in menu
+        goals = json.dumps(app.build_menu_topic_components(U, "goals"), ensure_ascii=False)
+        assert f"nav:season:{U}" in goals and "level 2/50" in goals
+        assert f"season:claim:{U}" in json.dumps(app.menu_todo(U), ensure_ascii=False)          # two level rewards are waiting
     bot_cmds = {c.name for c in app.bot_group.commands}
     assert "seasonbanner" in bot_cmds
     saved = []
@@ -3015,7 +3016,7 @@ def test_season_commands_menu_entry_leaderboard_and_banner_setting():
     assert saved and saved[-1]["season_banner_url"] == "https://example.invalid/bg.png"
     app.FEATURE_SEASON = False
     try:
-        assert app.season_menu_line(U) == "" and '"value": "season"' not in json.dumps(app.build_menu_components(U, "T"), ensure_ascii=False)
+        assert app.season_ready(U) == 0 and "nav:season" not in json.dumps(app.build_menu_topic_components(U, "goals"), ensure_ascii=False)
     finally:
         app.FEATURE_SEASON = True
 

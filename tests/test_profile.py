@@ -386,8 +386,8 @@ def test_dropdown_text_is_plain_and_ends_on_a_word():
     d = _fresh(owned_tools=[t for t in app.TOOLS])
     d["gift_mails"] = [{"sender_name": "x", "amt_str": "1", "message": "", "ts": 1, "read": False}]
     d["gift_mail_notice_seen"] = ""
-    opts = [o for c in _walk(app.build_menu_components("1", "H")) for o in c.get("options", [])]
-    assert not any("<" in o["label"] for o in opts) and any(o["label"] == "Mail 🔴" for o in opts)
+    labels = [c["label"] for c in _walk(app.build_menu_components("1", "H")) if c.get("label")]
+    assert not any("<" in x for x in labels) and "new mail" in str(app.build_menu_components("1", "H"))
     roles = {app.tool_role_info(t)["blurb"] for t in app.TOOLS}
     for row in (app._gear_select_row("1", "track", "x"), app.build_equip_components("1")[0]):
         for o in (o for c in _walk([row]) for o in c.get("options", []) if o["value"] in app.TOOLS):

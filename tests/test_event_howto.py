@@ -162,7 +162,7 @@ def test_the_theme_brief_fits_the_player():
         if t["key"] == "recovery":
             app._theme_day(U)["sun_heal"] = True
             assert "Free heal used" in app._theme_brief(U)[0]
-        assert len(app.daily_theme_line()) < 160 and "/events" in app.daily_theme_line()
+        assert len(app.daily_theme_line()) < 160 and "None" not in app.daily_theme_line()
 
 
 def _all_tests():

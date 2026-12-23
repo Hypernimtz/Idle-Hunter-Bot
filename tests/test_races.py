@@ -784,7 +784,7 @@ def test_modal_watchdog_defers_slow_submit():
 def test_menu_uses_registry_icons_not_literals():
     _reset()
     uid = "1501"
-    _mk_user(uid, level=24, money=166_902, gems=75)
+    _mk_user(uid, level=24, money=166_902, gems=75, last_daily_date=app.today_utc())       # nothing to claim: the goal line shows
     import json
     blob = json.dumps(app.build_menu_components(uid, "Tester"), ensure_ascii=False)
     # 🏹 / 🎯 / 📬 have custom art in the registry; the menu must use it.

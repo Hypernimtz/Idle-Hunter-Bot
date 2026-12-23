@@ -3051,7 +3051,7 @@ def theme_key() -> str:
 def daily_theme_line() -> str:
     """One short line for the menu."""
     t = current_theme()
-    return f"{ev_icon(t)} **{t['name']}** — {_THEME_SHORT[t['key']]} · `/events`"
+    return f"{ev_icon(t)} **{t['name']}**: {_THEME_SHORT[t['key']]}"
 
 
 _THEME_SHORT = {"explorer": "travel takes half the time", "training": "+10% XP on your first 40 hunts",
@@ -13622,126 +13622,209 @@ def build_title_components(user_id: str) -> list:
 # MENU PANEL
 # ─────────────────────────────────────────────
 
+def _mbtn(label: str, cid: str, icon: str = "", style: int = 2, disabled: bool = False) -> dict:
+    """One button. ``icon`` is an EMOJI registry key or a plain glyph (custom art never goes in the label)."""
+    b = {"type": 2, "style": style, "label": label[:80], "custom_id": cid}
+    em = emoji_partial(icon) if icon else None
+    if em:
+        b["emoji"] = em
+    if disabled:
+        b["disabled"] = True
+    return b
+
+
+def _btn_rows(btns: list, per: int = 3) -> list:
+    return [{"type": 1, "components": btns[i:i + per]} for i in range(0, len(btns), per)]
+
+
+def quests_ready(user_id: str) -> int:
+    """Finished quests (daily and weekly) still waiting for their claim."""
+    return sum(1 for key in ("quests", "weekly_quests") for q in data[user_id].get(key, [])
+               if q.get("completed") and not q.get("claimed"))
+
+
+def season_ready(user_id: str) -> int:
+    """Season tasks and level rewards that one press of Claim would collect right now."""
+    if not FEATURE_SEASON or season_phase() not in ("live", "grace"):
+        return 0
+    return len(_season_unclaimed(season_state(user_id))) + len(season_claimable(user_id))
+
+
+def menu_todo(user_id: str) -> list:
+    """Everything the player could finish or collect right now, most urgent first: (what it is, a short name for it, the button)."""
+    d, out = data[user_id], []
+    if player_in_combat(user_id):
+        out.append((f"{emoji('fight_punch')} **You are in a fight.** Finish it first.", "a fight",
+                    _mbtn("Back to the fight", f"hunt:again:{user_id}", "fight_punch", 3)))
+    if d.get("last_daily_date", "") != today_utc():
+        out.append((f"{emoji('daily')} **Your daily reward is ready.**", "daily reward",
+                    _mbtn("Claim daily", f"daily:claim:{user_id}", "daily", 3)))
+    n = quests_ready(user_id)
+    if n:
+        many = f"{n} quests are" if n != 1 else "1 quest is"
+        out.append((f"{emoji('quests')} **{many} finished.** Collect the reward{'s' if n != 1 else ''}.",
+                    f"{n} quest{'s' if n != 1 else ''}",
+                    _mbtn(f"Claim {n} quest{'s' if n != 1 else ''}", f"quests:claimall:{user_id}", "quests", 3)))
+    n = season_ready(user_id)
+    if n:
+        out.append((f"{SEASON_PASS['emoji']} **Season rewards are waiting for you.**", "season rewards",
+                    _mbtn("Claim season", f"season:claim:{user_id}", "gift", 3)))
+    if d.get("idle", {}).get("stacks", 0) and idle_pending_preview(user_id) >= idle_capacity(user_id):
+        out.append((f"{emoji('idle_camp')} **Your camp is full.** It catches nothing more until you empty it.", "a full camp",
+                    _mbtn("Open camp", f"nav:idle:{user_id}", "idle_camp", 3)))
+    if d.get("tribe_inv") in tribe_data and not d.get("tribe"):
+        out.append((f"{emoji('tribe')} **{d['tribe_inv']}** wants you in their tribe.", "a tribe invite",
+                    _mbtn("See the invite", f"nav:mail:{user_id}", "mail", 3)))
+    elif has_unread_mail(user_id):
+        out.append((f"{emoji('mail')} **You have new mail.**", "new mail", _mbtn("Open mail", f"nav:mail:{user_id}", "mail", 3)))
+    if vote_ready_sites(user_id):
+        out.append((f"{emoji('ballot_box')} **Vote for the bot** and get a crate.", "a vote reward",
+                    _mbtn("Vote", f"nav:vote:{user_id}", "ballot_box", 3)))
+    return out
+
+
+def _menu_goal(user_id: str) -> tuple:
+    """(line, button) when there is nothing to collect: the Beginner Track step, else the next upgrade, else just hunt."""
+    hunt = _mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3)
+    if is_traveling(user_id):
+        return f"{emoji('target')} You can hunt again when you land.", _mbtn("See your trip", f"nav:world:{user_id}", "earth", 3)
+    obj = beginner_objective(user_id)
+    if obj:
+        # ONE objective: the next step of the Beginner Track (the full list is behind its own button).
+        return (f"{emoji('target')} **{obj['label']}** ({obj['index']}/{obj['total']})\n-# {obj['hint']}"
+                + (f"\n-# Reward: {obj['reward']}" if obj["reward"] else ""),
+                _mbtn(obj["go_label"], obj["go"], "bow" if obj["go"].startswith("hunt:") else "", 3))
+    t = next_upgrade_tool(user_id)
+    if t:
+        v, d = TOOLS[t], data[user_id]
+        have, sym = (d.get("money", 0), "◈") if v["currency"] == "money" else (d.get("gems", 0), emoji("gem"))
+        if have >= v["price"] and d.get("level", 1) >= tool_min_level(t):
+            return (f"{emoji('target')} **You can afford the {t}** ({sym} {v['price']:,}).",
+                    _mbtn("Buy it in the shop", f"nav:shop_tools:{user_id}", "shop", 3))
+        if have < v["price"]:
+            return f"{emoji('target')} Next: save for the **{t}** ({sym} {_short_num(have)} of {_short_num(v['price'])}).", hunt
+    goals = three_goals_lines(user_id)
+    soon = next((g for g in goals if "**Now:**" not in g), "")
+    return f"{emoji('target')} " + (re.sub(r"^.*?:\*\* ", "Next: ", soon) if soon else "Nothing to collect. Go hunting!"), hunt
+
+
 def build_menu_components(user_id: str, display_name: str) -> list:
-    """Menu answers one question: 'what should I do?' Everything else — the
-    full stat dump, tribe/vehicle/ammo detail, inventory contents — lives one
-    tap away on its own screen (Profile, Equipment, Inventory, Progression).
-    Redesigned 2026-09-15: was a 20-line debug-dashboard text wall plus a
-    flat 22-item dropdown; now ~5 things visible before any buttons."""
-    d         = data[user_id]
+    """The home screen: who you are in three lines, the ONE thing to do now with a green button, and the way to everything else.
+    Shop, inventory and world are one press away; every other screen is two (a topic button, then the screen)."""
+    d = data[user_id]
     refresh_health(user_id)
-    biome     = d.get("biome", "village")
-    tool_name = d.get("tool", "Bare Hands")
-    level     = d["level"]
-    mail_indicator = " 🔴" if has_unread_mail(user_id) else ""          # option labels can't draw custom emoji
-
-    where_line = (travel_status_line(user_id) if is_traveling(user_id)
-                  else f"{BIOME_NAMES[biome]} · {tool_name} · {hp_status_line(user_id)}")
-    header = ui_header(emoji('bow'), f"{display_name} — Level {level}", where_line)
-
-    xp_bar, xp_pct = ui_progress(d["xp"], xp_for_level(level))
-    wallet_block = (
-        f"{ui_money(d['money'])}    {emoji('gem')} **{d['gems']}**\n"
-        f"XP {xp_bar} {xp_pct}"
-    )
-
-    ammo_name  = d.get("equipped_ammo")
-    ammo_count = get_ammo_count(user_id, ammo_name) if ammo_name else 0
-    ammo_line  = f"{ammo_emoji(ammo_name)} {ammo_name} ×{ammo_count}" if ammo_name else f"{ph(emoji('diamond_small'))} No ammo"
-    vehicle_name = d.get("vehicle", "None")
-    v_info       = VEHICLES.get(vehicle_name, {})
-    equip_bits = [f"{tool_emoji(tool_name)} {tool_name}"] + ([ammo_line] if ammo_name or tool_needs_ammo(tool_name) else [])
-    if vehicle_name and vehicle_name != "None":
-        equip_bits.append(f"{ph(v_info.get('emoji', emoji('jeep')))} {vehicle_name}")
-    equip_block = f"\n-# {emoji('equipment')} Equipped: " + " · ".join(equip_bits)
-
-    goal_block = ""
-    _obj = beginner_objective(user_id)
-    if _obj:
-        # ONE prominent objective: the next step of the Beginner Track (the full list is behind a button).
-        _rw = f"\n-# Reward: {_obj['reward']}" if _obj["reward"] else ""
-        goal_block = (f"\n\n{ph(emoji('target'))} **NEXT GOAL** · Beginner Track {_obj['index']}/{_obj['total']}\n"
-                      f"{emoji(_obj['step']['emoji'])} **{_obj['label']}**\n-# {_obj['hint']}{_rw}")
+    biome, tool_name, level = d.get("biome", "village"), d.get("tool", "Bare Hands"), d["level"]
+    if is_traveling(user_id):
+        where = travel_status_line(user_id)
     else:
-        _goals = three_goals_lines(user_id)
-        if _goals:
-            _goal_text = _goals[0].split("**Now:** ", 1)[-1]
-            goal_block = f"\n\n{ph(emoji('target'))} **NEXT GOAL**\n{_goal_text}"
+        where = f"{BIOME_NAMES[biome]} · {tool_name} · {hp_status_line(user_id)}"
+        if tool_needs_ammo(tool_name) and not d.get("equipped_ammo"):
+            where += " · No ammo"
+    _bar, pct = ui_progress(d["xp"], xp_for_level(level))
+    head = (f"{ui_header(emoji('bow'), f'{_clip(display_name, 40)} · Level {level:,}', where)}\n"
+            f"{ui_money(d['money'])} · {emoji('gem')} {d['gems']:,}\n"
+            f"-# {_bar} {pct} to level {level + 1:,}")
 
-    now_bits = []
-    _wc_here = active_world_condition(biome)
-    if _wc_here and not is_traveling(user_id):
-        now_bits.append(f"{BIOME_EMOJIS[biome]} {world_condition_line(biome)}")
-    _sg_line = active_sighting_line()
-    if _sg_line:
-        now_bits.append(_sg_line)
-    if get_active_event():
-        now_bits.append(event_banner_line())
-    now_bits.append(daily_theme_line())
-    _season_line = season_menu_line(user_id)
-    if _season_line:
-        now_bits.append(_season_line)
-    stacks = d.get("idle", {}).get("stacks", 0)
-    if stacks:
-        idle_haul = idle_pending_preview(user_id)
-        idle_cap  = idle_capacity(user_id)
-        now_bits.append(f"{emoji('idle_camp')} Camp haul: **{idle_haul}/{idle_cap}**")
-    now_block = ("\n\n" + "\n".join(f"-# {b}" for b in now_bits)) if now_bits else ""
+    todo = menu_todo(user_id)
+    starter = beginner_objective(user_id) is not None
+    urgent = [t for t in todo if not starter or t[1] == "a fight" or "quest" in t[1]]      # a beginner's next step beats the daily extras
+    if urgent:
+        text, _name, button = urgent[0]
+        rest = [t for t in todo if t is not urgent[0]]
+    else:
+        (text, button), rest = _menu_goal(user_id), todo
+    now = f"**Do this now**\n{text}"
+    if rest:
+        now += "\n-# Also ready: " + ", ".join(t[1] for t in rest[:4]) + "."
+    news = [f"-# {event_banner_line()}"] if get_active_event() else []
+    news.append(f"-# {daily_theme_line()}")
+    if active_sighting_line():
+        news.insert(0, f"-# {active_sighting_line()}")
 
-    content = f"{header}\n\n{wallet_block}{equip_block}{goal_block}{now_block}"
-
-    row1 = {"type": 1, "components": [
-        {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"),
-         "custom_id": f"hunt:again:{user_id}"},
-        {"type": 2, "style": 2, "label": "World", "emoji": emoji_partial('earth'),
-         "custom_id": f"nav:world:{user_id}"},
-        {"type": 2, "style": 2, "label": "Shop", "emoji": emoji_partial("shop"),
-         "custom_id": f"nav:shop:{user_id}"},
-    ]}
-    row2 = {"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "Inventory", "emoji": emoji_partial("inventory"),
-         "custom_id": f"nav:inv:{user_id}"},
-        {"type": 2, "style": 2, "label": "Progress", "emoji": emoji_partial("achievements"),
-         "custom_id": f"nav:progression:{user_id}"},
-    ]}
-    more_row = {"type": 1, "components": [{"type": 3,
-        "custom_id": f"menu:nav:{user_id}",
-        "placeholder": "More...",
-        "min_values": 1, "max_values": 1, "flows": {},
-        "options": [
-            {"label": "Equipment",      "emoji": emoji_partial("equipment"),      "value": "equip",       "description": "Equip tools, ammo and vehicles"},
-            {"label": "Quests",         "emoji": emoji_partial('quests'),                  "value": "quests",      "description": "Daily quest progress and rewards"},
-            {"label": "Daily",          "emoji": emoji_partial("daily"),          "value": "daily",       "description": "Claim your daily reward"},
-            {"label": "Camp",           "emoji": emoji_partial("idle_camp"),      "value": "idle",        "description": "Manage your Hunting Camp"},
-            {"label": "Tribe",          "emoji": emoji_partial("tribe"),          "value": "tribe",       "description": "View your tribe"},
-            {"label": "Crafting",       "emoji": emoji_partial("crystal_rare"),  "value": "craft",       "description": "Fuse shards into crystals & buy crates"},
-            {"label": "Leaderboard",    "emoji": emoji_partial("leaderboard"),    "value": "leaderboard", "description": "View global leaderboards"},
-            {"label": "Events",         "emoji": emoji_partial('earth'),                  "value": "events",      "description": "Today's theme and limited-time events"},
-            *([{"label": "Season",       "emoji": {"name": "🐣"},                       "value": "season",      "description": "The season pass: tasks, levels and free rewards"}]
-              if FEATURE_SEASON else []),
-            {"label": "Gamble",         "emoji": emoji_partial("dice"),           "value": "gamble",      "description": "Try your luck at mini-games"},
-            {"label": "Lottery",        "emoji": emoji_partial("lottery_ticket"), "value": "lottery",     "description": "Buy tickets for the daily lottery"},
-            {"label": f"Mail{mail_indicator}", "emoji": emoji_partial("mail"),    "value": "mail",        "description": "Check your mailbox"},
-            {"label": "Settings",       "emoji": emoji_partial("settings"),       "value": "settings",    "description": "Preferences and the hunter's guide"},
-            {"label": "Updates",        "emoji": emoji_partial("list"),           "value": "update",      "description": "View latest updates"},
-            {"label": "Collection",     "emoji": emoji_partial('book'),                  "value": "guide",       "description": "Species, Mythicals, trophies & world completion"},
-            {"label": "Refer a Friend", "emoji": emoji_partial('handshake'),                  "value": "refer",       "description": "Your referral code — you both earn"},
-            {"label": "Market",         "emoji": emoji_partial("shop"),           "value": "market",      "description": "Buy & sell crates and Mythical trophies"},
-            {"label": "Vote",           "emoji": emoji_partial("ballot_box"),     "value": "vote",        "description": "Vote for Idle Hunter and claim a reward"},
-        ]
-    }]}
-
-    menu_rows = [row1, row2, more_row]
+    top = [button]
+    if button["custom_id"] != f"hunt:again:{user_id}":
+        top.append(_mbtn("Hunt", f"hunt:again:{user_id}", "bow", 1))
     if hunters_path_active(user_id):
-        menu_rows.append({"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "Beginner Track", "emoji": emoji_partial('world_map'),
-             "custom_id": f"nav:hpath:{user_id}"},
-        ]})
-
+        top.append(_mbtn("Beginner Track", f"nav:hpath:{user_id}", "world_map"))
+    dot = {"goals": any(t[1] in ("daily reward", "season rewards", "a vote reward") or "quest" in t[1] for t in rest),
+           "me": any("mail" in t[1] or "invite" in t[1] for t in rest)}
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 2},
-        *menu_rows,
+        {"type": 10, "content": head},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 10, "content": now},
+        {"type": 1, "components": top},
+        {"type": 10, "content": "\n".join(news)},
+        {"type": 1, "components": [_mbtn("Inventory", f"nav:inv:{user_id}", "inventory"), _mbtn("Shop", f"nav:shop:{user_id}", "shop"),
+                                   _mbtn("World", f"nav:world:{user_id}", "earth")]},
+        *_btn_rows([_mbtn(t["label"], f"menu:topic:{k}:{user_id}", t["icon"], 1 if dot.get(k) else 2) for k, t in _MENU_TOPICS.items()]),
+    ]}]
+
+
+# The menu's topics. Each opens a small page whose buttons go straight to the screens: (nav panel, label, icon, what it is).
+_MENU_TOPICS = {
+    "goals":   {"label": "Goals", "icon": "target", "title": "Goals and rewards", "items": [
+        ("daily", "Daily", "daily", "a reward every day"), ("quests", "Quests", "quests", "small jobs that pay"),
+        ("season", "Season", "gift", "free rewards for playing"), ("events", "Events", "calendar", "what is on now"),
+        ("vote", "Vote", "ballot_box", "a crate for your vote"), ("progression", "Achievements", "trophy", "badges and titles too"),
+        ("prestige", "Prestige", "prestige", "start over, stay stronger")]},
+    "gear":    {"label": "Gear", "icon": "equipment", "title": "Gear and items", "items": [
+        ("equip", "Equipment", "equipment", "tools, ammo and vehicles"), ("craft", "Craft", "crystal_rare", "turn shards into crates"),
+        ("idle", "Camp", "idle_camp", "catches animals while you are away"), ("market", "Market", "money_bag", "buy from and sell to hunters"),
+        ("guide", "Collection", "book", "every animal you have found")]},
+    "friends": {"label": "Friends", "icon": "tribe", "title": "Tribe and friends", "items": [
+        ("tribe", "Tribe", "tribe", "your team and its boosts"), ("expedition", "Expedition", "world_map", "a trip with your tribe"),
+        ("fight", "Fight", "fight_punch", "a duel against a friend"), ("leaderboard", "Leaderboard", "leaderboard", "the best hunters"),
+        ("refer", "Invite a friend", "handshake", "you both get a reward")]},
+    "games":   {"label": "Games", "icon": "dice", "title": "Games of chance", "items": [
+        ("gamble", "Casino", "dice", "blackjack, slots and more"), ("lottery", "Lottery", "lottery_ticket", "one big winner every day")]},
+    "me":      {"label": "Me and help", "icon": "settings", "title": "You and help", "items": [
+        ("profile", "Profile", "bow", "your stats and records"), ("mail", "Mail", "mail", "gifts, invites and news"),
+        ("settings", "Settings", "settings", "colors, messages, privacy"), ("update", "Updates", "list", "what is new in the game"),
+        ("help", "Help", "book", "every command by topic")]},
+}
+
+
+def _menu_topic_status(user_id: str, panel: str) -> str:
+    """What is going on behind a topic button, or "" to show what it is for."""
+    d = data[user_id]
+    if panel == "daily":
+        return "**ready to claim**" if d.get("last_daily_date", "") != today_utc() else f"claimed, next <t:{next_midnight_ts()}:R>"
+    if panel == "quests":
+        n = quests_ready(user_id)
+        return f"**{n} ready to claim**" if n else ""
+    if panel == "season":
+        n = season_ready(user_id)
+        return (f"level {season_level(season_state(user_id)['xp'])}/{SEASON_PASS['levels']}"
+                + (f", **{n} to claim**" if n else ""))
+    if panel == "events":
+        return f"{(get_active_event() or current_theme())['name']}"
+    if panel == "vote":
+        return "**ready**" if vote_ready_sites(user_id) else ""
+    if panel == "idle" and d.get("idle", {}).get("stacks", 0):
+        have, cap = idle_pending_preview(user_id), idle_capacity(user_id)
+        return f"**full, {cap}/{cap} caught**" if have >= cap else f"{have}/{cap} caught"
+    if panel == "tribe":
+        return _clip(d["tribe"], 40) if d.get("tribe") else "join a team for boosts"
+    if panel == "mail" and (has_unread_mail(user_id) or d.get("tribe_inv") in tribe_data):
+        return "**new mail**"
+    return ""
+
+
+def build_menu_topic_components(user_id: str, topic: str) -> list:
+    t = _MENU_TOPICS.get(topic) or _MENU_TOPICS["goals"]
+    lines, btns = [], []
+    for panel, label, icon, what in t["items"]:
+        if panel == "season" and (not FEATURE_SEASON or season_phase() == "over"):
+            continue
+        status = _menu_topic_status(user_id, panel)
+        ready = status.startswith("**") or "to claim" in status
+        lines.append(f"{emoji(icon)} **{label}**: {status or what}")
+        btns.append(_mbtn(label, f"nav:{panel}:{user_id}", icon, 3 if ready else 2))
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": f"### {emoji(t['icon'])} {t['title']}\n" + "\n".join(lines)},
+        {"type": 14, "divider": True, "spacing": 1},
+        *_btn_rows(btns),
+        ui_footer(user_id),
     ]}]
 
 # ─────────────────────────────────────────────
@@ -22177,7 +22260,15 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
 
-        if parts[1] == "nav":
+        if parts[1] == "topic":
+            init_user(owner_id)
+            if onboarding_active(owner_id):
+                await smart_update_v2(interaction, build_onboarding_components(owner_id))
+                return
+            await smart_update_v2(interaction, build_menu_topic_components(owner_id, parts[2]))
+            return
+
+        if parts[1] == "nav":            # the "More..." list on menus sent before the topic buttons
             panel = values[0] if values else "menu"
             init_user(owner_id)
             if onboarding_active(owner_id):
@@ -25434,7 +25525,7 @@ class SuggestionReplyModal(_V2Modal, title="Reply to Suggester"):
                     print("Suggestion lock-patch error:", e)
 
 
-@bot.tree.command(name="menu", description="Open the main hunter menu")
+@bot.tree.command(name="menu", description="See what to do now and open any part of the game")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def menu_cmd(interaction: discord.Interaction):
@@ -26101,16 +26192,6 @@ def season_claim(user_id: str) -> list:
         mark_user_dirty(user_id)
         analytics(user_id, "season_claim", levels=len(lines))
     return lines
-
-
-def season_menu_line(user_id: str) -> str:
-    if not FEATURE_SEASON or season_phase() not in ("live", "grace"):
-        return ""
-    st = season_state(user_id)
-    n = len(season_claimable(user_id))
-    return (f"{SEASON_PASS['emoji']} **{SEASON_PASS['name']}** · level {season_level(st['xp'])}/{SEASON_PASS['levels']}"
-            + (f" · ⭐{season_laps(st['xp'])[0]}" if season_laps(st["xp"])[0] else "")
-            + (f" · **{n}** reward{'s' if n != 1 else ''} to claim" if n else ""))
 
 
 # ── drawing the pass ─────────────────────────────────────────────────────────
