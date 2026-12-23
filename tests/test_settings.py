@@ -248,7 +248,7 @@ def test_animal_fights_show_the_animal_art_top_right():
         assert "ITS HP" in flat and "WILD INLAND TAIPAN" in flat
     else:                                                  # unicode-only animal: plain layout, no thumbnail
         assert '"type": 11' not in flat
-    assert "hunt:afight:attack:e1:41" in flat
+    assert "hunt:afight:attack:e1.1:41" in flat
     out = app.build_animal_fight_outcome_components("41", {"kind": "escape", "animal": "Inland Taipan"})
     assert ('"type": 11' in json.dumps(out, ensure_ascii=False)) == ico.startswith("<")
 

@@ -435,7 +435,7 @@ def test_the_coyote_challenge_is_optional_unlocked_later_and_pays_once():
     for _ in range(25):
         if not d.get("fight"):
             break
-        _cid(f"hunt:afight:attack:{d['fight']['eid']}:{U}")
+        _cid(f"hunt:afight:attack:{app._fight_ref(d['fight'])}:{U}")
     if d.get("_onb_danger_rewarded"):                                   # the fight is winnable but not guaranteed
         assert d["money"] >= gd.BEGINNER_CHALLENGE_REWARD["money"]
         assert "Rookie Hunter" in d["earned_titles"] and d["healing_inv"].get("First Aid Kit", 0) == 1

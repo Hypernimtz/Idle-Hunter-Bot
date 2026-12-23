@@ -387,8 +387,10 @@ def test_region_rules_apply_to_animal_fights_too():
                   "mhp_max": 9999, "turn": 1, "guard": False, "log": [], "bonus": "normal", "ts": time.time()}
     random.random = lambda: 0.99                     # nothing procs, nobody hits
     try:
+        d["fight"]["tell"] = {"m": "open"}           # it isn't attacking: only the cold can hurt
         app.animal_fight_turn(U, "defend")
         hp1 = d["health"]["hp"]
+        d["fight"]["tell"] = {"m": "open"}
         app.animal_fight_turn(U, "defend")
     finally:
         random.random = real
@@ -799,7 +801,7 @@ def test_slayer_gear_meets_mythicals_more_and_hits_them_far_harder():
             d["health"].update(hp=100, max_hp=100)
             d["_boss"] = {"creature": "Bigfoot", "biome": "village", "ts": int(time.time()), "eid": "m2", "mhp": 9000,
                           "mhp_max": 9000, "turn": 1, "fallen": False, "guard": False, "enrage": False,
-                          "mdebuff": True, "log": []}
+                          "tell": {"m": "quick"}, "log": []}
             real = random.randint
             random.randint = lambda a, b: a if (a, b) != (1, 100) else 1
             try:
@@ -876,7 +878,7 @@ def test_mythic_fight_damage_follows_the_role():
             d["health"].update(hp=100, max_hp=100)
             d["_boss"] = {"creature": "Bigfoot", "biome": "village", "ts": int(time.time()), "eid": "m1", "mhp": 5000,
                           "mhp_max": 5000, "turn": 1, "fallen": False, "guard": False, "enrage": False,
-                          "mdebuff": True, "log": []}
+                          "tell": {"m": "quick"}, "log": []}
             real = random.randint
             random.randint = lambda a, b: a if (a, b) != (1, 100) else 1       # always land the punch
             try:

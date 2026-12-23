@@ -189,6 +189,83 @@ def test_ko_starts_a_short_cooldown_on_dangerous_encounters():
     assert app.ko_cooldown_left(U) == 0
 
 
+def _spar(action, tell, rolls=1, **over):
+    """One round of an animal fight against a known move. Returns (your HP loss, its HP loss, fight)."""
+    d = _setup(tool="Longbow", **over)
+    f = _animal_fight()
+    f.update(tell={"m": tell}, mhp=900, mhp_max=900)
+    real = random.randint
+    random.randint = lambda a, b: rolls if (a, b) == (1, 100) else a
+    try:
+        app.animal_fight_turn(U, action)
+    finally:
+        random.randint = real
+    return 100 - d["health"]["hp"], 900 - f["mhp"], f
+
+
+def test_animal_fights_reward_reading_the_next_move():
+    assert _spar("defend", "quick")[0] < _spar("attack", "quick")[0]
+    took, _, f = _spar("dodge", "heavy")
+    assert took == 0 and f["tell"] == {"m": "open"}
+    assert _spar("power", "guard")[1] > 3 * _spar("attack", "guard")[1]
+    assert _spar("attack", "open", rolls=100)[1] > _spar("attack", "quick")[1]        # wide open: can't miss
+
+
+def _animal_winrate(policy, animal, biome, tool, n=150):
+    wins, hp = 0, 0
+    for _ in range(n):
+        d = _setup(tool=tool)
+        f = _animal_fight(animal, biome)
+        app._animal_fight_ensure(U)
+        for _ in range(200):
+            out = app.animal_fight_turn(U, policy(f))
+            if out["kind"] != "ongoing":
+                break
+        wins += out["kind"] == "win"
+        hp += d["health"]["hp"] if out["kind"] == "win" else 0
+    return wins / n, hp / n
+
+
+def test_one_button_spam_does_clearly_worse_in_animal_fights():
+    random.seed(5)
+    def read(f):                                                # reads the panel three times out of four
+        if random.random() > 0.75:
+            return random.choice(["attack", "power", "defend", "dodge"])
+        return app.FIGHT_TELLS[f["tell"]["m"]]["best"]
+    for spec in (("Giant Squid", "abyssal_depths", "Void Bow"), ("Himalayan Snow Leopard", "celestial_peaks", "Dragon Cannon")):
+        good, hp_good = _animal_winrate(read, *spec)
+        assert good >= 0.80, (spec, good)
+        for a in ("attack", "power", "defend", "dodge"):
+            spam, hp_spam = _animal_winrate(lambda f, a=a: a, *spec, n=80)
+            assert spam <= good - 0.15 and hp_spam < hp_good, (spec, a, spam, good)
+
+
+def test_animal_fight_buttons_belong_to_one_round():
+    import test_races as tr
+    d = _setup()
+    uid = "7711"
+    tt._mk_user(uid)
+    d = app.data[uid]
+    d["fight"] = {"kind": "animal", "animal": "British Grey Wolf", "biome": "forest", "eid": "e7", "mhp": 900, "mhp_max": 900,
+                  "turn": 1, "tell": {"m": "heavy"}, "log": [], "bonus": "normal", "ts": time.time()}
+    def click(cid):
+        with tr.Harness() as h:
+            run(app._dispatch_component_inner(tr.FakeInteraction(uid, cid)))
+        return h
+    cid = f"hunt:afight:dodge:{app._fight_ref(d['fight'])}:{uid}"
+    click(cid)
+    assert d["fight"]["turn"] == 2
+    before = str(d["fight"])
+    h = click(cid)                                              # double click
+    click(f"hunt:afight:attack:e7:{uid}")                       # a button from before the rework
+    assert str(d["fight"]) == before and h.panels
+    # a fight that was running when the rules changed keeps its HP and round
+    d["fight"] = {"kind": "animal", "animal": "British Grey Wolf", "biome": "forest", "eid": "e8", "mhp": 31, "mhp_max": 74,
+                  "turn": 3, "guard": False, "log": ["x"], "bonus": "normal", "ts": time.time()}
+    click(f"hunt:afight:attack:e8:{uid}")
+    assert d["fight"]["mhp"] == 31 and d["fight"]["turn"] == 3 and d["fight"]["tell"]
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 

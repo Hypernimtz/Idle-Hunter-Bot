@@ -252,6 +252,367 @@ def test_the_gambling_cooldown_is_claimed_when_checked():
     assert d["stats"].get("cf_wins", 0) + (1 if d["money"] < 10_000 else 0) >= 0
 
 
+# ── autosave writes only what changed ───────────────────────────
+def _disk(uid):
+    async def go():
+        async with backend._pool.execute("SELECT data, money FROM users WHERE user_id = ?", (uid,)) as c:
+            return await c.fetchone()
+    row = run(go())
+    return None if row is None else (json.loads(row[0]), row[1])
+
+
+def _disk_now(uid):
+    """The money column as another program sees it (committed data only)."""
+    import sqlite3
+    con = sqlite3.connect(backend._db_path)
+    try:
+        return con.execute("SELECT money FROM users WHERE user_id = ?", (uid,)).fetchone()[0]
+    finally:
+        con.close()
+
+
+class _CountRows:
+    """Counts the player rows really handed to SQLite; ``fail`` makes writes that include those accounts blow up."""
+    def __init__(self):
+        self.rows, self.fail = [], set()
+
+    def __enter__(self):
+        self.real = backend._pool._execute
+
+        async def spy(fn, *a, **k):
+            if getattr(fn, "__name__", "") == "work":
+                cells = dict(zip(fn.__code__.co_freevars, (c.cell_contents for c in fn.__closure__ or ())))
+                ids = [r[0] for r in cells.get("rows", cells.get("user_rows", ()))]
+                if self.fail & set(ids):
+                    raise OSError("disk full")
+                self.rows += ids
+            return await self.real(fn, *a, **k)
+        backend._pool._execute = spy
+        return self
+
+    def __exit__(self, *a):
+        del backend._pool._execute
+
+    def take(self):
+        got, self.rows = sorted(self.rows), []
+        return got
+
+
+def _fresh(n=25):
+    run(tr._ensure_db())
+    tt._reset()
+    app.register_state_refs(app.data, app.tribe_data)
+    backend._saved_sig.clear()
+    ids = [str(88_000 + i) for i in range(n)]
+    for u in ids:
+        tt._mk_user(u, money=100)
+    return ids
+
+
+def _autosave():
+    run(app.autosave_users.coro())
+
+
+def test_autosave_writes_everybody_once_then_only_real_changes():
+    ids = _fresh()
+    with _CountRows() as c:
+        _autosave()
+        assert c.take() == ids, "nothing is known about the disk yet: write everybody"
+        _autosave()
+        assert c.take() == [], "nothing changed: nothing written"
+        app.data[ids[3]]["money"] = 777                       # no transaction, no dirty mark
+        app.data[ids[7]]["stats"]["some_new_counter"] = {"deep": [1, 2]}
+        app.data[ids[9]].setdefault("inv", []).append("Rabbit")
+        _autosave()
+        assert c.take() == sorted([ids[3], ids[7], ids[9]])
+        app.data[ids[7]]["stats"]["some_new_counter"]["deep"][1] = 3     # deep inside, in place
+        _autosave()
+        assert c.take() == [ids[7]]
+    for u in ids:
+        assert _disk(u)[0] == json.loads(json.dumps(app.data[u]))
+    assert _disk(ids[3])[1] == 777, "the money column follows"
+
+
+def test_a_restart_and_the_periodic_check_write_everybody_again():
+    ids = _fresh(5)
+    _autosave()
+    with _CountRows() as c:
+        backend._saved_sig.clear()                            # what a restart starts with
+        _autosave()
+        assert c.take() == ids
+        backend._last_full_save = time.monotonic() - backend._FULL_SAVE_EVERY - 1
+        _autosave()
+        assert c.take() == ids
+        _autosave()
+        assert c.take() == []
+
+
+def test_a_failed_autosave_is_retried_and_blocks_nobody_else():
+    ids = _fresh()
+    _autosave()
+    for u in ids:
+        app.data[u]["money"] += 1
+    with _CountRows() as c:
+        c.fail = {ids[4]}
+        _autosave()                                           # must not raise: an error would stop the loop for good
+        assert c.take() == sorted(set(ids) - {ids[4]})
+        assert _disk(ids[4])[1] == 100
+        _autosave()
+        assert c.take() == []
+        c.fail = set()
+        _autosave()
+        assert c.take() == [ids[4]] and _disk(ids[4])[1] == 101
+        app.data[ids[2]]["bad"] = {1, 2}                      # can't be turned into JSON
+        app.data[ids[5]]["money"] = 5
+        _autosave()
+        assert c.take() == [ids[5]]
+        del app.data[ids[2]]["bad"]
+        app.data[ids[2]]["money"] = 6
+        _autosave()
+        assert _disk(ids[2])[1] == 6
+
+
+def test_a_write_that_failed_halfway_or_was_overtaken_is_never_trusted():
+    ids = _fresh(3)
+    _autosave()
+    u = ids[0]
+
+    async def overlap():
+        d = app.data[u]
+        d["money"] = 1
+        first = asyncio.ensure_future(backend.bulk_save_users({u: d}))
+        await asyncio.sleep(0)
+        d["money"] = 2
+        second = asyncio.ensure_future(backend.bulk_save_users({u: d}))
+        await asyncio.sleep(0)
+        d["money"] = 1                                        # back to what the FIRST write held
+        await second
+        await first
+    run(overlap())
+    _autosave()
+    assert _disk(u)[1] == 1
+
+    async def cancelled():
+        app.data[u]["money"] = 3
+        t = asyncio.ensure_future(backend.bulk_save_users({u: app.data[u]}))
+        await asyncio.sleep(0)
+        t.cancel()                                            # it may or may not land: treat it as unknown
+        await asyncio.gather(t, return_exceptions=True)
+        app.data[u]["money"] = 1
+    run(cancelled())
+    _autosave()
+    assert _disk(u)[1] == 1
+
+
+def test_a_rolled_back_transaction_ends_up_on_disk_as_rolled_back():
+    ids = _fresh(3)
+    _autosave()
+    old = backend._save_users_fn
+    backend._save_users_fn = app._flush_dirty_users
+    try:
+        async def broken():
+            async with app.user_transaction(ids[0]):
+                app.data[ids[0]]["money"] = 9_999
+                await app.autosave_users.coro()               # the autosave catches it halfway through
+                raise RuntimeError("crashed")
+        try:
+            run(broken())
+        except RuntimeError:
+            pass
+        assert app.data[ids[0]]["money"] == 100 and _disk(ids[0])[1] == 100
+
+        async def unsavable():
+            async with app.user_transaction(ids[1]):
+                app.data[ids[1]]["money"] = 5
+        with _CountRows() as c:
+            c.fail = {ids[1]}
+            try:
+                run(unsavable())
+                raise AssertionError("a save that fails must raise")
+            except backend.SaveFailed:
+                pass
+        _autosave()
+        assert app.data[ids[1]]["money"] == 100 and _disk(ids[1])[1] == 100
+    finally:
+        backend._save_users_fn = old
+
+
+def test_resets_and_deleted_accounts_are_saved_correctly():
+    ids = _fresh(3)
+    _autosave()
+    app.data[ids[0]]["money"] = 10 ** 9
+    app.apply_account_reset(ids[0], prestige=False)
+    _autosave()
+    assert _disk(ids[0])[0] == json.loads(json.dumps(app.data[ids[0]]))
+    before = json.dumps(app.data[ids[1]])
+
+    async def delete_midway():
+        app.data[ids[1]]["money"] = 4
+        t = asyncio.ensure_future(app.autosave_users.coro())
+        await asyncio.sleep(0)
+        app.data.pop(ids[1])
+        app._dirty_users.discard(ids[1])
+        await app._backend_delete_user(ids[1])
+        await t
+    run(delete_midway())
+    assert _disk(ids[1]) is None, "a deleted account must not come back"
+    app.data[ids[1]] = json.loads(before)                     # plays again, with a record identical to the old one
+    _autosave()
+    assert _disk(ids[1]) is not None
+
+
+def test_no_saves_after_the_instance_lock_is_lost():
+    ids = _fresh(3)
+    _autosave()
+    app.data[ids[0]]["money"] = 555
+    backend.disable_saves()
+    try:
+        with _CountRows() as c:
+            _autosave()
+            run(backend.bulk_save_users(app.data))
+            assert c.take() == []
+    finally:
+        backend.SAVES_DISABLED = False
+    assert _disk(ids[0])[1] == 100
+    _autosave()
+    assert _disk(ids[0])[1] == 555, "a skipped save must not count as saved"
+
+
+def test_a_transaction_is_saved_even_if_another_players_click_took_its_mark():
+    ids = _fresh(3)
+    _autosave()
+    old = backend._save_users_fn
+    backend._save_users_fn = app._flush_dirty_users
+    try:
+        async def go():
+            async with app.user_transaction(ids[0]):
+                async with app.user_transaction(ids[1]):
+                    app.data[ids[1]]["money"] = 1             # saves, and clears every mark
+                app.data[ids[0]]["money"] = 2
+        run(go())
+        assert _disk(ids[0])[1] == 2
+
+        async def looks_only():
+            async with app.user_transaction(ids[0]):
+                pass
+        with _CountRows() as c:
+            run(looks_only())
+            assert c.take() == [], "a click that changed nothing writes nothing"
+    finally:
+        backend._save_users_fn = old
+
+
+def test_a_click_right_after_the_daily_rollover_saves_only_its_own_player():
+    ids = _fresh(60)
+    _autosave()
+    old, loaded = backend._save_users_fn, app._data_loaded_ok
+    backend._save_users_fn, app._data_loaded_ok = app._flush_dirty_users, True
+
+    async def go(c):
+        assert app._lb_rebase_daily("2099-01-01") == 60
+        async with app.user_transaction(ids[0]):
+            app.data[ids[0]]["money"] = 2
+        assert c.rows.count(ids[0]) >= 1 and len(c.rows) <= 11, c.rows      # itself + at most one background batch
+        assert _disk_now(ids[0]) == 2
+        await app._dirty_saver
+    try:
+        with _CountRows() as c:
+            run(go(c))
+            assert set(c.take()) == set(ids) and not app._dirty_users
+            _autosave()
+            assert c.take() == []
+            app._dirty_users.update(ids[:3])  # a few marks: saved with the click, as before
+            for u in ids[:3]:
+                app.data[u]["money"] = 9
+
+            async def click():
+                async with app.user_transaction(ids[5]):
+                    app.data[ids[5]]["money"] = 9
+            run(click())
+            assert c.take() == sorted([*ids[:3], ids[5]])
+        assert _disk(ids[59])[0]["lb_snap"]["daily"]["tag"] == "2099-01-01"
+    finally:
+        backend._save_users_fn, app._data_loaded_ok = old, loaded
+
+
+def test_loading_shows_all_players_or_none_and_refuses_commands_meanwhile():
+    ids = _fresh(130)
+    app.data[ids[0]].update(total_caught=77, stats={})
+    app.data[ids[1]].pop("schema_version", None)              # an old row: still migrated
+    app.data[ids[2]]["inv"] = ["Rabbit"] * 500
+    want = json.loads(json.dumps(app.data))
+    run(backend._pool.execute("DELETE FROM users"))
+    run(backend.bulk_save_users(app.data))
+    old_data, old_tribes, loaded = app.data, app.tribe_data, app._data_loaded_ok
+    app.data, app._data_loaded_ok = {}, False
+    seen, said = [], []
+
+    async def fake_send(interaction, comps, **k):
+        said.append(json.dumps(comps))
+
+    async def go():
+        t = asyncio.ensure_future(app.load_all_data())
+        while not t.done():
+            seen.append(len(app.data))
+            await asyncio.sleep(0)
+        await t
+    real = app.send_v2_followup
+    app.send_v2_followup = fake_send
+    try:
+        run(go())
+        assert set(seen) <= {0, 130} and seen.count(0) > 5, "never a half-loaded list, and the loop keeps running"
+        assert app.data.keys() == want.keys()
+        assert app.data[ids[0]]["stats"]["lifetime_caught"] == 77
+        assert app.data[ids[1]]["schema_version"] == backend.CURRENT_SCHEMA
+        assert app.data[ids[2]]["inv"] == ["Rabbit"] * 500 and app.data[ids[3]]["money"] == 100
+        assert set(app._inv_shadow) == set(ids)
+        # until start-up is finished, slash commands and clicks are refused and create nobody
+        for uid in ("777000", next(iter(app.BOT_ADMIN_ID))):
+            it = tr.FakeInteraction(uid, "menu:open")
+            it.type = app.discord.InteractionType.application_command
+            it.command = None
+            assert run(app._tree_gate(it)) is False
+            assert run(app._common_init(tr.FakeInteraction(uid, "menu:open"))) is None
+        assert len(said) == 4 and all("Still Starting Up" in s for s in said) and "777000" not in app.data
+    finally:
+        app.send_v2_followup = real
+        app.data, app.tribe_data, app._data_loaded_ok = old_data, old_tribes, loaded
+        app.register_state_refs(app.data, app.tribe_data)
+        backend._saved_sig.clear()
+
+
+def test_the_rollback_copy_of_a_big_animal_list_is_complete_and_separate():
+    ids = _fresh(2)
+    d = app.data[ids[0]]
+    d["inv"] = ["Rabbit", "Red Fox"] * 3000
+    d["alias"] = d["inv"]
+    want = json.dumps(d)
+    snap = backend._snap_user(ids[0])
+    assert json.dumps(snap) == want and snap["inv"] is not d["inv"] and snap["alias"] is snap["inv"]
+    d["inv"].append("Coyote")
+    d["stats"]["x"] = 1
+    assert json.dumps(snap) == want
+
+    async def sell_then_crash():
+        async with app.user_transaction(ids[0]):
+            d["inv"].clear()
+            d["money"] += 10 ** 6
+            raise RuntimeError("crashed")
+    for inv in (["Rabbit"] * 5000, [], [{"name": "Rabbit", "tags": ["old"]}, "Coyote"], None):    # odd old shapes: copied in full
+        d["inv"], d["money"] = inv, 5
+        before = json.dumps(d)
+        if inv and isinstance(inv[0], dict):
+            snap = backend._snap_user(ids[0])
+            inv[0]["tags"].append("new")
+            assert json.dumps(snap) == before
+            inv[0]["tags"].pop()
+        try:
+            run(sell_then_crash())
+        except (RuntimeError, AttributeError):
+            pass
+        assert json.dumps(d) == before, "every animal is back"
+
+
 def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 

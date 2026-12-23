@@ -6,6 +6,7 @@ Runs without pytest:  python tests/test_tribe_treasury.py
 """
 import asyncio
 import json
+import math
 import os
 import sys
 import tempfile
@@ -209,8 +210,8 @@ def test_boss_spawns_only_from_unlock_level_and_scales():
     b = hi["boss"]
     assert b["stage"] == "active" and b["dealt"] == 0 and b["tag"] == app._week_tag()
     spec = app._boss_spec(b["key"])
-    scale = max(game_data.TRIBE_CONTRACT_MIN_GROUP, hi["week"]["scale_group"])
-    assert b["max_hp"] == int(game_data.TRIBE_BOSS_HP_PER_SCALE * scale * spec["hp_mult"])
+    left = math.ceil((app._week_end_ts() - time.time()) / 86400)                    # days it can still be fought this week
+    assert b["max_hp"] == int(game_data.TRIBE_BOSS_HP_PER_SCALE * 1 * spec["hp_mult"] * left / 7)     # one hunter
     # leveling up mid-week spawns it on the next touch
     low["level"] = game_data.TRIBE_UNLOCK_BOSS
     app._ensure_tribe_fields(low)
@@ -222,6 +223,7 @@ def test_boss_defeat_pays_once_and_rewards_top_damage():
     td = _mk_tribe("T", "L", members=["M1", "M2"], level=game_data.TRIBE_UNLOCK_BOSS)
     td["upgrades"]["trophy_hall"] = 1
     b = td["boss"]
+    b["max_hp"] = 3_600                                          # a full-week boss, whatever day the test runs
     xp0, money0 = td["xp"], td["treasury"]["money"]
     assert not app._boss_feed(td, "M1", "hunt", 3)               # 4 dmg
     assert b["damage"]["M1"] == 4
@@ -268,6 +270,51 @@ def test_one_boss_crate_a_week_even_from_two_tribes():
     assert crates("H") == 1 and crates("L1") == crates("L2") == 1
     beat("T2", "L2", "2099-W01")                                       # another week pays again
     assert crates("H") == 2 and app.data["H"]["stats"]["tribe_bosses"] == 3
+
+
+def _monday(fn):
+    """Run fn as if the week had just begun."""
+    real = app._week_end_ts
+    app._week_end_ts = lambda: int(time.time() + 7 * 86400 - 60)
+    try:
+        return fn()
+    finally:
+        app._week_end_ts = real
+
+
+def test_boss_is_a_weeks_goal_whatever_your_gear():
+    """One day's hunting can't kill it, however strong the hunter; a tribe of any size needs a few days each."""
+    for active in (1, 2, 3, 12):
+        _reset()
+        td = _mk_tribe("T", "L", level=game_data.TRIBE_UNLOCK_BOSS)
+        td["boss"], td["week"]["active"] = None, active
+        _monday(lambda: app._boss_ensure(td))
+        b = td["boss"]
+        hunters = [f"h{i}" for i in range(active)]
+        real, days = app.today_utc, 0
+        try:
+            while b["stage"] == "active" and days < 8:
+                days += 1
+                app.today_utc = lambda d=days: f"day-{d}"
+                for h in hunters:
+                    for _ in range(400):                          # a veteran's evening: far past the limit
+                        app._boss_feed(td, h, "hunt", 6)
+                    app._boss_feed(td, h, "myth_kill", 0)
+                    assert b["day"]["by"].get(h, 0) <= game_data.TRIBE_BOSS_DAY_CAP
+        finally:
+            app.today_utc = real
+        assert 3 <= days <= 5, (active, days, b["max_hp"])
+
+
+def test_a_boss_already_being_fought_keeps_its_old_rules():
+    _reset()
+    td = _mk_tribe("T", "L", level=game_data.TRIBE_UNLOCK_BOSS)
+    td["boss"] = {"tag": app._week_tag(), "key": "roc", "stage": "active", "damage": {"L": 100}, "dealt": 100, "max_hp": 3300}
+    app._ensure_tribe_fields(td)
+    for _ in range(200):
+        app._boss_feed(td, "L", "hunt", 6)
+    assert td["boss"]["max_hp"] == 3300 and td["boss"]["dealt"] == 1500          # no daily limit, same HP
+    assert app._boss_day_left(td["boss"], "L") is None
 
 
 def test_boss_pay_out_survives_unpaid_rollover():

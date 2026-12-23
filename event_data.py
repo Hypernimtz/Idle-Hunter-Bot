@@ -623,6 +623,10 @@ RAMPAGE = {
     "min_engagements_reward": 3, "reward_crate": "Uncommon Crate",
     "first_kill_title": "Colossus Breaker", "badge": "event_rampage",
     "keepsake": "husk_horn",                          # for the third win, see app._sat_claim
+    # Each clash is one choice against the move it shows: (your damage x, the damage you take x).
+    "read_right": (1.0, 0.6), "read_wrong": (0.55, 1.3), "while_down": (1.5, 0.0),
+    # Right answers from ANYONE stagger it. At this many it goes down and the next few clashes, whoever makes them, hit hard.
+    "stagger_need": 6, "down_clashes": 3,
 }
 
 # ════════════════════════════════════════════════════════════════
