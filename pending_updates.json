@@ -363,5 +363,10 @@
     "key": "2026-12-22-more-for-veterans",
     "title": "More to do for veterans",
     "message": "• **Prestige** costs 100M more each time: 1B, 1.1B, 1.2B and so on.\n• **Hunting Camp** animals sell for much more, and storage upgrades cost less. A full camp is worth about 10 minutes of hunting.\n• **Daily quests** pay by what you earn from hunting, so they stay worth doing.\n• **Explore** pays more when you own a vehicle, so it's about twice Quick Hunt with any of them.\n• From Prestige 1 you can also buy the **Celestial Lance** (1B) and the **Dragon Cannon** (2B) with money.\n• **Camp Lodge:** build it as high as you like. It's just for show, and it stays when you prestige.\n• **Season pass:** after level 50 you do laps, for stars on your badge and new titles.\n• Ammo **sell bonuses** grow with each prestige.\n• After 100 hunts in a day you still earn some **tribe XP**.\n• The biggest achievements for catching and ammo pay less money, and some now come with a title. What you already claimed stays yours."
+  },
+  {
+    "key": "2026-12-22-easier-on-phones",
+    "title": "Easier on phones",
+    "message": "• **Explore:** the arrows and Fire are right under the map, so no more scrolling on every step. Weapon reach, map size and region progress moved to **Info**.\n• **Inventory:** Sell All is at the top, and **All Animals** shows your full bag.\n• **Shop, Craft, Market** and the **leaderboard** are shorter and easier to read.\n• **/tribe info** shows your tribe at a glance, with a Members button for the full list.\n• The **season pass** picture shows 5 levels at a time, big enough to read."
   }
 ]
