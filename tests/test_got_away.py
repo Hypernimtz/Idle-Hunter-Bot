@@ -658,6 +658,93 @@ def test_screens_fit_and_speak_plainly():
             assert n <= 40 and chars < 4000, (n, chars)
 
 
+# ── help a friend in a fight ──────────────────────────────────
+def _card(uid, public=True, guild="777"):
+    app._ix_public.set(public)
+    app._ix_guild.set(guild)
+    return json.dumps(app.build_myth_fight_components(uid), ensure_ascii=False)
+
+
+def _hidden(uid, move="heavy", alt="quick"):
+    app.data[uid]["_boss"]["tell"] = {"m": move, "alt": alt}
+
+
+def test_a_friend_sees_the_move_points_and_is_remembered():
+    jay, mika, duy = _fresh()
+    edits, real = [], app.edit_v2
+    with _Play() as c:
+        async def edit(it, comps):
+            edits.append((it, json.dumps(comps, ensure_ascii=False)))
+        app.edit_v2 = edit
+        try:
+            _meet(MIKA)
+            _hidden(MIKA)
+            look = _button(_card(MIKA), "Help mika")
+            assert look and "points at" not in _card(MIKA)
+            assert "for your friends" in c.click(MIKA, look)[0][1]                # the fighter gets no peek
+            out = c.click(DUY, look)
+            assert out[0][0] == "private" and "Crushing blow is coming" in out[0][1] and "mika can't tell" in out[0][1]
+            dodge = _button(out[0][1], "Dodge")
+            out = c.click(DUY, dodge, private=True)
+            assert out[0][0] == "edit" and "You pointed at Dodge" in out[0][1]
+            assert len(edits) == 1 and edits[0][0].data["custom_id"] == look      # mika's own card, through the first press
+            assert "**duy** points at **Dodge** (never helped before)" in edits[0][1] and "Help mika" in edits[0][1]
+            attack = dodge.replace(":dodge:", ":attack:")
+            c.together((DUY, attack), (DUY, dodge))                               # one point per person per round
+            assert mika["_boss"]["spot"] == {DUY: ["dodge", 0, 0]} and duy["stats"]["points"] == [1, 1] and len(edits) == 1
+            money = {u: (app.data[u]["money"], app.data[u]["gems"], app.data[u]["xp"]) for u in (MIKA, DUY)}
+            _press(c, MIKA, "dodge")
+            assert "**duy** was right!" in _card(MIKA) and "spot" not in mika["_boss"] and mika["health"]["hp"] == 100
+            # now a lie: it shows, and it counts
+            _hidden(MIKA, "heavy")
+            look = _button(_card(MIKA), "Help mika")
+            out = c.click(DUY, look)
+            c.click(DUY, _button(out[0][1], "Power Attack"), private=True)
+            assert "**duy** points at **Power Attack** (right 1 of 1 times before)" in _card(MIKA)      # no hint that it is one
+            old = _button(_card(MIKA), "Help mika")
+            _press(c, MIKA, "power")
+            assert "pointed you the wrong way" in _card(MIKA) and duy["stats"]["points"] == [1, 2]
+            assert money == {u: (app.data[u]["money"], app.data[u]["gems"], app.data[u]["xp"]) for u in (MIKA, DUY)}
+            # too late: the round is over, so they just see the next one
+            late = c.click(DUY, old.replace("hunt:help:", "hunt:point:dodge:"), private=True)
+            assert "spot" not in mika["_boss"] and "Best answer" in late[0][1] and duy["stats"]["points"] == [1, 2]
+            mika["_boss"].update(mhp=1, tell={"m": "open"})
+            c.click(DUY, f"hunt:point:attack:{app._fight_ref(mika['_boss'])}:{MIKA}", private=True)
+            out = _win(c, MIKA)
+            assert "**duy** called the last hit" in out[0][1]
+            assert "fight is over" in c.click(DUY, look)[0][1]
+        finally:
+            app.edit_v2 = real
+
+
+def test_where_there_is_no_help_button():
+    jay, mika, duy = _fresh()
+    with _Play() as c:
+        _meet(MIKA)
+        assert "hunt:help" in _card(MIKA)
+        assert "hunt:help" not in _card(MIKA, public=False) and "hunt:help" not in _card(MIKA, guild=None)
+        assert "hunt:help" not in _card(MIKA, guild="555")                        # only the player has the bot there
+        look = _button(_card(MIKA), "Help mika")
+        app.set_setting(MIKA, "no_helpers", True)
+        assert "hunt:help" not in _card(MIKA) and "wants to fight alone" in c.click(DUY, look)[0][1]
+        app.set_setting(MIKA, "no_helpers", False)
+        app.FEATURE_HELP_FRIEND = False
+        try:
+            assert "hunt:help" not in _card(MIKA)
+            c.click(DUY, f"hunt:point:dodge:{app._fight_ref(mika['_boss'])}:{MIKA}")
+            assert "spot" not in mika["_boss"]
+        finally:
+            app.FEATURE_HELP_FRIEND = True
+        tg._new("9106")
+        assert "onb:hunt:9106" in c.click("9106", look)[0][1]
+        # the biggest card there is: loose, five helpers, every tool, a full log
+        mika.update(owned_tools=list(app.TOOLS), healing_inv={"Bandage": 1})
+        _hidden(MIKA)
+        mika["_boss"].update(log=["x" * 160] * 6, cornered=True, spot={str(9300 + i): ["dodge", 99, 999] for i in range(5)})
+        n, chars = _size(json.loads(_card(MIKA)))
+        assert n <= 40 and chars < 4000 and _card(MIKA).count("points at") == 3
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     names = sorted(n for n in globals() if n.startswith("test_"))

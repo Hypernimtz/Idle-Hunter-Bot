@@ -394,6 +394,7 @@ FEATURE_RETURN_CARD      = _flag("FEATURE_RETURN_CARD")       # back after a day
 FEATURE_REGION_FOUND     = _flag("FEATURE_REGION_FOUND")      # all animals of a region found: say so once, and where to go next
 FEATURE_HUNT_CLAIM       = _flag("FEATURE_HUNT_CLAIM")        # "Claim quest" right on a hunt result
 FEATURE_GOT_AWAY         = _flag("FEATURE_GOT_AWAY")          # a Mythical that beat a player stays loose in that server for others
+FEATURE_HELP_FRIEND      = _flag("FEATURE_HELP_FRIEND")       # a friend can look at a Mythical fight and point at a move
 
 # Feature-gated background loops defined later in the file register themselves
 # here; on_ready starts every entry. Keeps task wiring next to its own code.
@@ -13061,7 +13062,7 @@ def _myth_fight_win(user_id: str, name: str, c: dict, biome: str, b: dict) -> di
             "level_ups": level_ups, "level": data[user_id]["level"],
             "balance": data[user_id]["money"], "php": php_left, "healed": healed,
             "is_first_kill": is_first_kill, "first_title": first_title, "sighting_bonus": sighting_bonus,
-            "share_id": _sid}
+            "called": b.get("called", ""), "share_id": _sid}
 
 def _myth_fight_lose(user_id: str, name: str, c: dict, free: bool = False) -> dict:
     data[user_id]["_boss"] = None
@@ -13153,6 +13154,8 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
     opens = rep.get("opens") == "always"
     if "alt" in b["tell"]:
         log.append(f"{FIGHT_TELLS[move]['icon']} It was a **{FIGHT_TELLS[move]['name'].lower()}**!")
+    if (helped := _help_result(b, action)):
+        log.append(helped)
     _fight_learn(user_id, b, action)
 
     # ── YOUR MOVE ──
@@ -13271,10 +13274,15 @@ _ga_where: dict[str, str] = {}          # id -> link to the message of the fight
 _GA_EATS = (("🎩", "hat"), ("🧤", "glove"), ("🧦", "sock"), ("🥪", "sandwich"), ("🧢", "cap"), ("🧣", "scarf"))
 
 
-def ga_here() -> str:
-    """The server this click or command came from, if loose creatures live there ("" in DMs and where the bot isn't a member)."""
+def _bot_server() -> str:
+    """The server this click or command came from ("" in DMs, and in a server where only the player has the bot)."""
     gid = _ix_guild.get()
-    return gid if FEATURE_GOT_AWAY and gid and bot.get_guild(int(gid)) else ""
+    return gid if gid and bot.get_guild(int(gid)) else ""
+
+
+def ga_here() -> str:
+    """The server whose loose creatures count for this click or command ("" = nowhere)."""
+    return _bot_server() if FEATURE_GOT_AWAY else ""
 
 
 def _ga_fighter(c: dict) -> str:
@@ -13642,6 +13650,128 @@ def build_loose_gone_components(user_id: str, cid: str) -> list:
     return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
         {"type": 10, "content": f"{text}\nYou lost nothing."},
         {"type": 1, "components": [_mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3)]}]}]
+
+# ═══════════════════════════════════════════════════════════════
+# HELP A FRIEND IN A FIGHT  ·  a friend sees what the fighter can't and points at a move
+# ═══════════════════════════════════════════════════════════════
+# `_boss["spot"]` = {helper uid: [action, how often they were right before, how often they pointed before]} for the round on
+# screen; the next move of the fighter clears it. No reward of any kind: the helper only gets a record of being right.
+# A helper may lie. The record they carry is the answer to that, so it never includes the point that is on screen.
+
+_help_ix: dict[tuple, discord.Interaction] = {}      # (helper, fight) -> their press on the fighter's message, to redraw it
+
+
+def help_on(user_id: str) -> bool:
+    """Whether the fight card on screen gets a Help button: in a channel of a server the bot is in, unless they fight alone."""
+    return bool(FEATURE_HELP_FRIEND and _ix_public.get() and _bot_server() and not data[user_id].get("no_helpers"))
+
+
+def _help_btns(user_id: str, b: dict) -> list:
+    return [_mbtn(f"Help {_clip(get_username(user_id), 24)}", f"hunt:help:{_fight_ref(b)}:{user_id}", "👀")] if help_on(user_id) else []
+
+
+def _help_lines(b: dict) -> str:
+    """Who points where, newest three."""
+    out = ""
+    for uid, (act, right, n) in list((b.get("spot") or {}).items())[-3:]:
+        rec = f"right {right} of {n} times before" if n else "never helped before"
+        out += f"\n👀 **{get_username(uid)}** points at **{FIGHT_ACTIONS[act]['label']}** ({rec})"
+    return out
+
+
+def _help_result(b: dict, action: str) -> str:
+    """The fighter moved: did the friends point well? One short line for the log, and the pointing is over."""
+    spots, best = b.pop("spot", None) or {}, FIGHT_TELLS[b["tell"]["m"]]["best"]
+    b["called"] = next((u for u, s in spots.items() if s[0] == action == best), "")
+    if not spots:
+        return ""
+    if b["called"]:
+        return f"👀 **{get_username(b['called'])}** was right!"
+    liar = next((u for u, s in spots.items() if s[0] == action), "")
+    if liar:
+        return f"👀 **{get_username(liar)}** pointed you the wrong way. Ask them about it."
+    good = next((u for u, s in spots.items() if s[0] == best), "")
+    return f"👀 **{get_username(good)}** was right. You didn't listen." if good else ""
+
+
+def _help_fight(owner_id: str, ref: str) -> dict | None:
+    """The fight this button belongs to, if it is still going on."""
+    b = (data.get(owner_id) or {}).get("_boss")
+    if not b or b.get("eid") != ref.split(".")[0] or "tell" not in b or time.time() - b.get("ts", 0) > COMBAT_IDLE_TIMEOUT_SEC:
+        return None
+    return b
+
+
+def build_fight_help_components(helper: str, owner_id: str, b: dict) -> list:
+    """Only the helper sees this: what really comes next."""
+    name, t = get_username(owner_id), FIGHT_TELLS[b["tell"]["m"]]
+    mine = (b.get("spot") or {}).get(helper)
+    if mine:
+        body = (f"### 👀 You pointed at {FIGHT_ACTIONS[mine[0]]['label']}\n{name} can see it now. "
+                "When they have made their move, look again.")
+        row = [_mbtn("Look again", f"hunt:help:{_fight_ref(b)}:{owner_id}", "👀", 1)]
+    else:
+        body = (f"### {t['icon']} {t['name']} is coming\n"
+                + (f"You see it from here. {name} can't tell!\n" if "alt" in b["tell"] else "")
+                + f"Best answer: **{FIGHT_ACTIONS[t['best']]['label']}**. Point {name} to a move:\n"
+                "-# You may lie. But next time they see how often you were right.")
+        row = [{"type": 2, "style": 1, "label": FIGHT_ACTIONS[a]["label"], "emoji": _fa_partial(a),
+                "custom_id": f"hunt:point:{a}:{_fight_ref(b)}:{owner_id}"} for a in ("attack", "power", "defend", "dodge")]
+    return [{"type": 17, "accent_color": 0x4B0082, "spoiler": False, "components": [
+        {"type": 10, "content": body}, {"type": 1, "components": row}]}]
+
+
+async def _help_component(interaction: discord.Interaction, parts: list[str]) -> None:
+    """hunt:help:<fight.round>:<fighter> looks, hunt:point:<action>:<fight.round>:<fighter> points."""
+    uid, owner_id, ref = str(interaction.user.id), parts[-1], parts[-2]
+    if not FEATURE_HELP_FRIEND or uid == owner_id:
+        await send_ephemeral_v2(interaction, "👀 This button is for your friends. They can see what you can't, and point at a move.", 0x3498DB)
+        return
+    init_user(uid)
+    b, why, private = _help_fight(owner_id, ref), "", _on_private_message(interaction)
+    if not b:
+        why = "👀 This fight is over."
+    elif data[owner_id].get("no_helpers"):
+        why = f"👀 **{get_username(owner_id)}** wants to fight alone."
+    elif parts[1] == "point" and parts[2] in FIGHT_ACTIONS:
+        async with multi_user_transaction(uid, owner_id):
+            b = _help_fight(owner_id, ref)
+            if b and _fight_ref(b) == ref and uid not in (b.get("spot") or {}):
+                st = data[uid].setdefault("stats", {})
+                right, n = st.get("points") or (0, 0)
+                b["spot"] = {**(b.get("spot") or {}), uid: [parts[2], right, n]}
+                st["points"] = [right + (parts[2] == FIGHT_TELLS[b["tell"]["m"]]["best"]), n + 1]
+                done = True
+            else:
+                done = False
+        if not b:
+            why = "👀 This fight is over."
+        elif done:
+            await smart_update_v2(interaction, build_fight_help_components(uid, owner_id, b))
+            first = _help_ix.get((uid, b["eid"]))
+            now = _help_fight(owner_id, ref)
+            if first and now:
+                _ix_public.set(True)
+                try:
+                    await edit_v2(first, build_myth_fight_components(owner_id))
+                    if b.get("_end"):                       # they won or lost while this was on its way: show that again
+                        await edit_v2(first, b["_end"])
+                    elif _fight_ref(b) != ref and _help_fight(owner_id, ref):
+                        await edit_v2(first, build_myth_fight_components(owner_id))
+                except discord.HTTPException as e:          # their press is too old, or the message is gone
+                    logger.info("fight card not redrawn for a helper: %s", e)
+            return
+    if why:
+        await send_ephemeral_v2(interaction, why, 0xE67E22)
+        return
+    if private:                                             # "Look again", or a point that came too late: their own private card
+        await smart_update_v2(interaction, build_fight_help_components(uid, owner_id, b))
+        return
+    _help_ix[(uid, b["eid"])] = interaction
+    while len(_help_ix) > 200:
+        _help_ix.pop(next(iter(_help_ix)))
+    await send_v2_followup(interaction, build_fight_help_components(uid, owner_id, b), ephemeral=True)
+
 
 # ─────────────────────────────────────────────
 # PROGRESS BAR / FORMAT HELPERS
@@ -14882,12 +15012,12 @@ def build_myth_fight_components(user_id: str, intro: bool = False) -> list:
         _myth_art_block(head, name),
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
-        {"type": 10, "content": _fight_tell_text(user_id, b) + no_ammo + weapon},
+        {"type": 10, "content": _fight_tell_text(user_id, b) + _help_lines(b) + no_ammo + weapon},
         {"type": 1, "components": [_btn("attack", 1), _btn("power", 1), _btn("defend", 1), _btn("dodge", 1)]},
         {"type": 1, "components": [
             _btn("heal", 2, disabled=not any(data[user_id].get("healing_inv", {}).get(n, 0) > 0
                                              for n in HEALING_ITEMS)),
-            _btn("flee", 2)]},
+            _btn("flee", 2), *_help_btns(user_id, b)]},
         *([_ar] if (_ar := _gear_select_row(user_id, "myth", eid)) else []),
     ]}]
 
@@ -14935,6 +15065,7 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
         body = (
             f"### {ico} {name} — DOWN!\n"
             f"You beat the **{name}** into the dirt. {finish}\n"
+            + (f"👀 **{get_username(outcome['called'])}** called the last hit.\n" if outcome.get("called") else "") +
             f"{away}"
             f"{first_line}"
             f"-# **+ ◈ {outcome['bounty']:,}** · **+ {emoji('gem')} {outcome.get('gems', 0):,}** · "
@@ -16402,6 +16533,7 @@ SETTINGS = [
     ("Hunting", "explore_mode", "compass", "Explore Mode (beta)", "Hunt by walking a small map and aiming your own shots."),
     ("Hunting", "auto_open_crates", "crate_sample", "Open crates right away", "Crates you find while hunting open by themselves."),
     ("Hunting", "hunt_new_message", "bow", "New message per hunt", "The Hunt button posts a new message and keeps the old one."),
+    ("Hunting", "no_helpers", "shield", "Fight alone", "Friends can't point at moves in your Mythical fights."),
     ("Hunting", "tips_enabled", "tip", "Hunt tips", "A short tip now and then while you hunt."),
     ("Messages to you", "daily_dm", "daily", "Daily reminder", "A DM when your daily reward is ready."),
     ("Messages to you", "leaderboard_dm", "leaderboard", "Rank alerts", "A DM when you drop out of the global top 3."),
@@ -22308,6 +22440,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 return
             parts[1] = "again"
 
+        if parts[1] in ("help", "point"):  # a friend looks at this fight, or points at a move
+            await _help_component(interaction, parts)
+            return
+
         if parts[1] == "again":
             # A stranger clicking someone else's "Hunt" button just hunts for
             # themselves — their result is posted as a new message in the channel
@@ -22417,7 +22553,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             if outcome.get("kind") == "kill":
                 await track_activity(owner_id, "myth_kill", biome=data[owner_id].get("biome", ""))
                 await _guild_goal_contribute(interaction, owner_id, 1)
-            await smart_update_v2(interaction, build_myth_outcome_components(owner_id, outcome))
+            boss["_end"] = build_myth_outcome_components(owner_id, outcome)      # (the fight is off the player: never saved)
+            await smart_update_v2(interaction, boss["_end"])
             await check_everything(interaction, owner_id)
             return
 
