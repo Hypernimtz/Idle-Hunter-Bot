@@ -476,7 +476,7 @@ def _ix(dc, uid, msg=0, chan=77, guild=55, name=None):
     it.client = NS(http=NS(request=dc.request))
     it.channel_id, it.guild_id, it.application_id, it.token = chan, guild, 1, f"tok{it.id}"
     it.message = NS(id=msg) if msg else None
-    it.user.display_name = name or f"Name{uid[-1]}"
+    it.user.display_name = it.user.name = name or f"Name{uid[-1]}"
     it.response.done = True
     return it
 
