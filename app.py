@@ -19245,6 +19245,8 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
                                      scope: str = "global", stat: str = "Level",
                                      page: int = 0, period: str = "all") -> list:
     PS     = 10
+    if guild is None:
+        scope = "global"           # a private chat has no server list
     medals = {0: f"{emoji('first_place_medal')}", 1: f"{emoji('second_place_medal')}", 2: f"{emoji('third_place_medal')}"}
     current_only = mode == "hunter" and stat in LB_CURRENT_ONLY
     if current_only:
@@ -19260,6 +19262,7 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
                              stat, period, _lb_period_tag(period)), _rank_hunters)
         ranked = [u for u in ranked if u in data and _lb_eligible(u)]      # an account deleted since caching
         total  = len(ranked)
+        page   = max(0, min(page, (total - 1) // PS))
         items  = ranked[page * PS:(page + 1) * PS]
         lines  = []
         for i, uid in enumerate(items):
@@ -19272,13 +19275,13 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
             fb = featured_badge_suffix(uid)
             lines.append(f"{medals.get(pos, f'**#{pos+1}**')} `{_lb_name(get_username(uid))}`{fb} — {val_str}{you}")
         vpos   = next((i for i, u in enumerate(ranked) if u == user_id), None)
-        footer = f"-# Your rank: **#{vpos+1}**" if vpos is not None else "-# Not ranked."
-        scope_label  = f"{guild.name} Server" if scope == "server" and guild else "Global"
+        footer = f"-# Your rank: **#{vpos+1:,}**" if vpos is not None else "-# Not ranked."
+        scope_label  = _clip(guild.name, 40) if scope == "server" and guild else "Global"
         period_label = "Current" if current_only else LB_PERIOD_LABELS.get(period, "All-Time")
         content = (
             f"### {emoji('leaderboard')} {scope_label} Leaderboard — {stat} ({period_label})\n\n"
-            + "\n".join(lines)
-            + f"\n\n{footer} · Page **{page+1}/{max(1,(total+PS-1)//PS)}**"
+            + ("\n".join(lines) or "Nobody is on this list yet.")
+            + f"\n\n{footer} · Page **{page+1:,}/{max(1,(total+PS-1)//PS):,}**"
         )
     else:
         def _rank_tribes():
@@ -19294,23 +19297,24 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
         ranked  = [t for t in _lb_cached(("t", scope, getattr(guild, "id", None) if scope == "server" else None),
                                          _rank_tribes) if t in tribe_data]   # drop tribes disbanded since caching
         total   = len(ranked)
+        page    = max(0, min(page, (total - 1) // PS))
         items   = ranked[page * PS:(page + 1) * PS]
         vtribe  = data.get(user_id, {}).get("tribe")
         lines   = []
         for i, tname in enumerate(items):
             pos = page * PS + i
             lv  = tribe_data[tname].get("level", 1)
-            cnt = 1 + len(tribe_data[tname]["roles"]["officer"]) + len(tribe_data[tname]["roles"]["members"])
+            cnt = 1 + sum(len(tribe_data[tname]["roles"].get(r, [])) for r in ("officer", "members", "recruits"))
             you = " ← your tribe" if tname == vtribe else ""
             _emb = _tribe_emblem(tribe_data[tname])
-            lines.append(f"{medals.get(pos, f'**#{pos+1}**')} {_emb + ' ' if _emb else ''}**{_lb_name(tname)}** — Lv. {lv} · {cnt} members{you}")
+            lines.append(f"{medals.get(pos, f'**#{pos+1}**')} {_emb + ' ' if _emb else ''}**{_lb_name(tname)}** — Lv. {lv:,} · {cnt:,} member{'' if cnt == 1 else 's'}{you}")
         vpos   = next((i for i, t in enumerate(ranked) if t == vtribe), None)
-        footer = f"-# Tribe rank: **#{vpos+1}**" if vpos is not None else "-# Not ranked."
-        scope_label = f"{guild.name} Server" if scope == "server" and guild else "Global"
+        footer = f"-# Your tribe's rank: **#{vpos+1:,}**" if vpos is not None else "-# You're not in a tribe on this list."
+        scope_label = _clip(guild.name, 40) if scope == "server" and guild else "Global"
         content = (
             f"### {emoji('leaderboard')} {scope_label} Tribe Leaderboard\n\n"
-            + "\n".join(lines)
-            + f"\n\n{footer} · Page **{page+1}/{max(1,(total+PS-1)//PS)}**"
+            + ("\n".join(lines) or "Nobody is on this list yet.")
+            + f"\n\n{footer} · Page **{page+1:,}/{max(1,(total+PS-1)//PS):,}**"
         )
 
     # Page arrows sit right under the list (not buried at the bottom) and are grey.
@@ -19323,7 +19327,7 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
          "custom_id": f"lb:next:{user_id}", "disabled": (page >= total_pages - 1)},
         {"type": 2, "style": 1, "label": "Global" if scope == "server" else "Server",
          "emoji": emoji_partial("globe_with_meridians" if scope == "server" else "home"),
-         "custom_id": f"lb:scope:{user_id}"},
+         "custom_id": f"lb:scope:{user_id}", "disabled": guild is None},
         {"type": 2, "style": 1, "label": "Tribes" if mode == "hunter" else "Hunters",
          "emoji": emoji_partial("tribe" if mode == "hunter" else "profile"),
          "custom_id": f"lb:mode:{'tribe' if mode == 'hunter' else 'hunter'}:{user_id}"},
