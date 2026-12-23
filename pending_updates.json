@@ -372,7 +372,7 @@
   {
     "key": "2026-12-23-simpler-commands",
     "title": "Simpler commands",
-    "message": "Fewer commands, and each one opens a screen with buttons. Nothing was removed from the game, it just moved:\n• **/quests**, **/season**, **/tribe**, **/market**, **/gamble** and **/fight** are one command each. No more second word to remember.\n• **/profile** has your records, hunt log, bag and sessions in tabs.\n• **/world** replaces /travel and /biomes. Pick a place and press **Go now**.\n• **/idle** is now **/camp**.\n• **/guide** finds any animal, tool, item or region by name (it replaces /info).\n• **/settings** has your color and clearing DMs.\n• Your tribe's expedition is in **/tribe**, and the server goal is in **/tribe** and **/events**.\n• **/update view** is now **/updates**."
+    "message": "Fewer commands, and each one opens a screen with buttons. Nothing was removed from the game, it just moved:\n• **/quests**, **/season**, **/tribe**, **/market**, **/gamble** and **/fight** are one command each. No more second word to remember.\n• **/profile** has your records, hunt log, bag and sessions in tabs.\n• **/world** replaces /travel and /biomes. Pick a place and press **Go now**.\n• **/idle** is now **/camp**.\n• **/guide** finds any animal, tool, item or region by name (it replaces /info).\n• **/settings** has your color and clearing DMs.\n• Your tribe's expedition and the server goal are in **/tribe**.\n• **/update view** is now **/updates**."
   },
   {
     "key": "2026-12-23-easier-screens",
