@@ -1131,6 +1131,43 @@ async def funnel_report(since_days: int = 30) -> list[dict]:
             for (k, lbl, _), c in zip(FUNNEL_STEPS, counts)]
 
 
+async def player_sources(since_days: int = 30) -> dict:
+    """Where the players of the last `since_days` came from: {"sources": [(source, players, of those who hunted)] most
+    first, "guilds": servers they came from, "added" / "removed": servers, "share_clicks"}. "" = logged before sources were."""
+    out = {"sources": [], "guilds": 0, "added": 0, "removed": 0, "share_clicks": 0}
+    if _pool is None:
+        return out
+    since = f"-{int(since_days)} days"
+    async with _pool.execute(
+        """SELECT ae.user_id, MIN(ae.metadata), EXISTS(SELECT 1 FROM analytics_events h
+                  WHERE h.user_id = ae.user_id AND h.event IN ('onboarding_first_track', 'hunt'))
+           FROM analytics_events ae
+           WHERE ae.event = 'user_created' AND ae.user_id IS NOT NULL AND ae.created_at >= datetime('now', ?)
+           GROUP BY ae.user_id""", (since,)) as cur:
+        rows = await cur.fetchall()
+    count: dict[str, list[int]] = {}
+    guilds = set()
+    for _uid, meta, hunted in rows:
+        try:
+            m = json.loads(meta or "{}") or {}
+        except ValueError:
+            m = {}
+        c = count.setdefault(str(m.get("source") or ""), [0, 0])
+        c[0] += 1
+        c[1] += bool(hunted)
+        if m.get("guild"):
+            guilds.add(m["guild"])
+    out["sources"] = sorted(((s, n, h) for s, (n, h) in count.items()), key=lambda r: -r[1])
+    out["guilds"] = len(guilds)
+    async with _pool.execute(
+        """SELECT event, COUNT(*) FROM analytics_events
+           WHERE event IN ('guild_added', 'guild_removed', 'share_hunt_click') AND created_at >= datetime('now', ?)
+           GROUP BY event""", (since,)) as cur:
+        n = dict(await cur.fetchall())
+    out.update(added=n.get("guild_added", 0), removed=n.get("guild_removed", 0), share_clicks=n.get("share_hunt_click", 0))
+    return out
+
+
 async def guild_goal_get(guild_id: str) -> dict | None:
     if _pool is None:
         return None

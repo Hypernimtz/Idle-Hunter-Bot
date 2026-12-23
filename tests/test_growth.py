@@ -88,7 +88,7 @@ def test_welcome_goes_to_the_system_channel_once():
         body = lv.posts[0][1]
         assert body["allowed_mentions"] == {"parse": []} and body["flags"] & app.V2_FLAGS
         blob = json.dumps(body, ensure_ascii=False)
-        assert "Start Hunting" in blob and "announce:hunt:go" in blob and app.SUPPORT_SERVER_URL in blob
+        assert "Start Hunting" in blob and "welcome:hunt:go" in blob and app.SUPPORT_SERVER_URL in blob
         assert "</menu:" in blob and "</help:" in blob and "—" not in blob
         app._guild_welcomes["1"] -= app.GUILD_WELCOME_GAP_S + 5           # a month later it may be greeted again
         run(app.on_guild_join(g))
@@ -193,6 +193,7 @@ class _Clicks(tr.Harness):
         if uid in app.data:
             app.data[uid]["hunt_cd"] = 0
             app.data[uid]["_hunt_times"] = []
+        app.RateLimiter._hunt_cooldowns.pop(uid, None)
         run(app._dispatch_component(it))
         return list(self.out)
 
@@ -208,12 +209,60 @@ def test_start_hunting_on_a_public_card_teaches_a_new_player():
     tr._reset()
     _new(B)
     with _Clicks() as c:
-        out = c.press(B, "announce:hunt:go")
+        out = c.press(B, "welcome:hunt:go")
         assert [k for k, _ in out] == ["private"] and f"onb:hunt:{B}" in out[0][1]
         assert app.data[B]["stats"].get("lifetime_hunts", 0) == 0                 # no bare hunt ran
         tr._mk_user(A)
         out = c.press(A, "announce:hunt:go")                                      # an existing player hunts, in public
         assert out[0][0] == "public" and app.data[A]["stats"].get("lifetime_hunts", 0) == 1
+
+
+# ── 2. where players come from ────────────────────────────────
+def test_new_players_carry_their_source_and_server():
+    tr._reset()
+    tr._mk_user(A)
+    app._share_store["s1"] = {"owner": A, "owner_name": "x", "kind": "myth_kill", "creature": "Bigfoot"}
+    assert f"share:hunt:{A}" in json.dumps(app.build_share_public_components("s1"))
+    for cid, src in ((f"share:hunt:{A}", "btn:share:hunt"), (f"hunt:again:{A}", "btn:hunt:again"),
+                     ("welcome:hunt:go", "btn:welcome:hunt"), ("announce:hunt:go", "btn:announce:hunt")):
+        app.data.pop(B, None)
+        with _Live() as lv, _Clicks() as c:
+            out = c.press(B, cid, guild=777)
+            got = {e: m for u, e, m in lv.events if u == B}
+            assert got["user_created"] == {"source": src, "guild": "777"}, (cid, got)
+            assert "onboarding_started" in got and ("share_hunt_click" in got) == cid.startswith("share:")
+            assert out[0][0] == "private" and f"onb:hunt:{B}" in out[0][1]
+    with _Live() as lv, _Clicks() as c:                                           # known players still just hunt
+        out = c.press(A, f"share:hunt:{A}", guild=777)
+        assert out[0][0] == "edit" and app.data[A]["stats"]["lifetime_hunts"] == 1
+
+
+def test_servers_that_add_or_remove_the_bot_are_logged_without_names():
+    g = _guild(12, None, [])
+    with _Live() as lv:
+        run(app.on_guild_join(g))
+        run(app.on_guild_remove(g))
+        meta = {"guild": "12", "members": 42}
+        assert lv.events == [(None, "guild_added", meta), (None, "guild_removed", meta)]
+    with _Live(loaded=False) as lv:
+        run(app.on_guild_join(g))
+        run(app.on_guild_remove(g))
+        assert not lv.events
+
+
+def test_the_funnel_report_lists_the_sources():
+    async def fill():
+        await backend._pool.execute("DELETE FROM analytics_events")
+        rows = [("1", "user_created", {"source": "cmd:/hunt", "guild": "5"}), ("2", "user_created", {"source": "btn:welcome:hunt", "guild": "5"}),
+                ("3", "user_created", {"source": "btn:welcome:hunt", "guild": "6"}), ("4", "user_created", None),
+                ("3", "hunt", None), (None, "guild_added", {}), (None, "guild_added", {}), (None, "guild_removed", {}),
+                ("1", "share_hunt_click", {})]
+        await backend._write_analytics_rows([{"user_id": u, "event": e, "metadata": json.dumps(m) if m else None} for u, e, m in rows])
+        return await app._funnel_report_text(30)
+    text = run(fill())
+    assert "the welcome card: **2** (1 hunted)" in text and "`/hunt`: **1** (0 hunted)" in text and "not recorded (older): **1**" in text
+    assert "From 2 servers" in text and "2 added the bot, 1 removed it" in text and "share card clicks: 1" in text
+    assert len(text) < 3900
 
 
 def _all_tests():

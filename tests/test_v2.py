@@ -503,7 +503,7 @@ def test_share_card_and_stranger_start():
     # the button targets the owner's id, and the hunt handler's "again" branch
     # makes a *stranger* (clicker != owner) hunt as themselves — verified here by
     # the custom_id shape the handler keys on.
-    assert start_btn["custom_id"] == f"hunt:again:{owner}"
+    assert start_btn["custom_id"] == f"share:hunt:{owner}"
     # rarity rule
     # only a PERFECT legendary or a mythical is worth a Show Off; epic / plain legendary / rare never get the button
     assert app._rarity_shareable("mythic") and app._rarity_shareable("legendary", perfect=True)

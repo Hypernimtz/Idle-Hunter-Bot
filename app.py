@@ -3886,6 +3886,12 @@ _dirty_users: set[str] = set()
 # their last-known inventory.
 import contextvars
 _inv_src: "contextvars.ContextVar[str]" = contextvars.ContextVar("inv_src", default="system")
+# The server the current command or click came from (its id), None in a DM and in background work.
+_ix_guild: "contextvars.ContextVar[str | None]" = contextvars.ContextVar("ix_guild", default=None)
+
+def _tag_guild(interaction) -> None:
+    gid = getattr(interaction, "guild_id", None)
+    _ix_guild.set(str(gid) if gid else None)
 # Which hunting mode the code running right now belongs to ("quick" unless an Explore shot set it) - quests can count one mode only.
 _hunt_mode: "contextvars.ContextVar[str]" = contextvars.ContextVar("hunt_mode", default="quick")
 _inv_touched: dict[str, str] = {}      # uid -> source tag at the last mark_user_dirty
@@ -4375,7 +4381,7 @@ def init_user(user_id: str):
         log_economy_event(user_id, "starting balance", data[user_id]["money"], data[user_id]["money"])
         log_economy_event(user_id, "starting balance", data[user_id]["gems"], data[user_id]["gems"], currency="gems")
         if FEATURE_ANALYTICS:
-            analytics(user_id, "user_created")
+            analytics(user_id, "user_created", source=_inv_src.get(), guild=_ix_guild.get())
     else:
         for k, v in defaults.items():
             # An EXISTING account that somehow lacks onboarding/health must NOT
@@ -11693,7 +11699,7 @@ def build_share_public_components(sid: str) -> list:
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Start Hunting", "emoji": emoji_partial('bow'), "custom_id": f"hunt:again:{owner}"},
+            {"type": 2, "style": 3, "label": "Start Hunting", "emoji": emoji_partial('bow'), "custom_id": f"share:hunt:{owner}"},
             {"type": 2, "style": 5, "label": "Add Idle Hunter", "url": invite_url()},
         ]},
     ]}]
@@ -19891,6 +19897,7 @@ async def _tree_gate(interaction: discord.Interaction) -> bool:
     else:
         root = ((getattr(interaction, "data", {}) or {}).get("name", "") or "")
     _inv_src.set("cmd:/" + (cmd.qualified_name if cmd is not None else root))   # for the item ledger
+    _tag_guild(interaction)
     if root in _CMD_GATE_EXEMPT:
         return True
 
@@ -20611,6 +20618,7 @@ async def _dispatch_component(interaction: discord.Interaction):
     cid = ((getattr(interaction, "data", {}) or {}).get("custom_id", "") or "") \
         if interaction.type == discord.InteractionType.component else ""
     tok = _inv_src.set("btn:" + ":".join(cid.split(":")[:2])) if cid else None
+    _tag_guild(interaction)
     try:
         await _dispatch_component_inner(interaction)
     finally:
@@ -20634,6 +20642,11 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
     parts  = cid.split(":")
     if parts[:2] == ["hunt", "sellback"]:          # "◀ Back" on the sold-inventory panel: back to hunting (the map in Explore Mode)
         parts[1] = "again"
+    elif parts[:2] == ["share", "hunt"]:           # "Start Hunting" on a share card: a Hunt button with its own name, so clicks count
+        analytics(str(interaction.user.id), "share_hunt_click", guild=_ix_guild.get())
+        parts = ["hunt", "again", parts[-1]]
+    elif parts[:2] == ["welcome", "hunt"]:         # the same on the card posted when the bot joins a server
+        parts = ["announce", "hunt", parts[-1]]
 
     # ACK FIRST. Discord gives 3 seconds from the click; the gate work in
     # _common_init (and any loop stall ahead of it) used to eat into that window
@@ -21651,12 +21664,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             is_owner = actor == owner_id
 
             init_user(actor)
-            if onboarding_active(actor):
-                comps = build_onboarding_components(actor)
-                if is_owner:
-                    await smart_update_v2(interaction, comps)
-                else:
-                    await send_v2_followup(interaction, comps, ephemeral=True)
+            if is_owner and onboarding_active(actor):
+                await smart_update_v2(interaction, build_onboarding_components(actor))
+                return
+            if await _maybe_onboard(interaction, actor, private=True):       # a stranger who is new here
                 return
             if await explore_hunt_entry(interaction, actor, owner=is_owner):
                 return
@@ -30543,7 +30554,7 @@ def build_guild_welcome_components() -> list:
             f"-# Later: </menu:{COMMAND_ID.get('menu', '0')}> opens everything, </help:{COMMAND_ID.get('help', '0')}> explains it.")},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            _mbtn("Start Hunting", "announce:hunt:go", "bow", 3),
+            _mbtn("Start Hunting", "welcome:hunt:go", "bow", 3),
             {"type": 2, "style": 5, "label": "Support Server", "url": SUPPORT_SERVER_URL},
         ]},
     ]}]
@@ -30579,7 +30590,14 @@ async def _send_guild_welcome(guild) -> bool:
 
 @bot.event
 async def on_guild_join(guild):
+    if _is_live_instance():
+        analytics(None, "guild_added", guild=str(guild.id), members=guild.member_count or 0)
     await _send_guild_welcome(guild)
+
+@bot.event
+async def on_guild_remove(guild):
+    if _is_live_instance():
+        analytics(None, "guild_removed", guild=str(guild.id), members=guild.member_count or 0)
 
 @bot.event
 async def on_disconnect():
@@ -30783,12 +30801,38 @@ async def _currency_flow_block(currency: str, icon: str) -> str:
         f"**Top spend sources (all-time):**\n{_src_lines(s['top_spend'])}"
     )
 
+def _source_label(src: str) -> str:
+    """A first contact in words: "/hunt", "Hunt on someone's panel", else the button's own id."""
+    if src.startswith("cmd:"):
+        return f"`{src[4:]}`"
+    return _SOURCE_NAMES.get(src, f"button `{src[4:]}`" if src.startswith("btn:") else src)
+
+_SOURCE_NAMES = {
+    "btn:hunt:again": "Hunt on someone's panel", "btn:announce:hunt": "Hunt on an announcement",
+    "btn:welcome:hunt": "the welcome card", "btn:share:hunt": "a share card", "": "not recorded (older)",
+}
+
+async def _player_sources_lines(since_days: int) -> list[str]:
+    s = await backend.player_sources(since_days)
+    out = []
+    if s["sources"]:
+        out.append("\n**New players by source**")
+        out += [f"{_source_label(src)}: **{n:,}** ({hunted:,} hunted)" for src, n, hunted in s["sources"][:8]]
+        rest = sum(n for _s, n, _h in s["sources"][8:])
+        if rest:
+            out.append(f"-# other: {rest:,}")
+    if s["guilds"]:
+        out.append(f"-# From {s['guilds']:,} server{'s' if s['guilds'] != 1 else ''}")
+    out.append(f"-# Servers: {s['added']:,} added the bot, {s['removed']:,} removed it · share card clicks: {s['share_clicks']:,}")
+    return out
+
 async def _funnel_report_text(since_days: int) -> str:
     steps = await backend.funnel_report(since_days)
     base = steps[0]["count"]
     lines = [f"### 📉 New players, step by step (last {since_days} days)\n"]
     if base == 0:
         lines.append("-# No new players joined in this window.")
+        lines += await _player_sources_lines(since_days)
         return "\n".join(lines)
     prev = base
     for i, s in enumerate(steps):
@@ -30801,6 +30845,7 @@ async def _funnel_report_text(since_days: int) -> str:
             lines.append(f"{bar + ' ' if bar else ''}**{s['label']}: {s['count']:,}**")
             lines.append(f"-# {pct_of_start:.0f}% of new · {pct_of_prev:.0f}% of prev step")
         prev = s["count"] or prev
+    lines += await _player_sources_lines(since_days)
     lines.append(
         "\n-# Each step counts cohort members who *ever* reached it, not just "
         "within this window — D7 numbers stay low until the cohort is a week old. "
