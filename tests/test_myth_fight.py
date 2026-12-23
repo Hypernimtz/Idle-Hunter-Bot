@@ -121,7 +121,7 @@ def test_every_move_has_its_own_best_answer():
 
 def test_gathered_power_can_be_interrupted_or_braced_for():
     d = _hit("c1", "power", "charge")[2]
-    assert d["_boss"]["tell"] == {"m": "open"} and "Interrupted" in " ".join(d["_boss"]["log"])
+    assert d["_boss"]["tell"] == {"m": "open"} and "You stopped it" in " ".join(d["_boss"]["log"])
     d = _hit("c1", "power", "charge", land=False)[2]                  # missed: the big one is coming
     assert d["_boss"]["tell"] == {"m": "unleash"} and d["health"]["hp"] == 100
     braced, open_hit = _hit("c2", "defend", "unleash")[0], _hit("c2", "attack", "unleash", hp=100)[0]

@@ -123,7 +123,7 @@ def test_no_button_or_form_gets_past_the_limits():
     # a bet that got too high later: the buttons are off, and a click on an old one is refused by the game itself
     d.update(money=10 ** 9, _cf_bet=cap * 5, last_gamble=0)
     p = app.gamble_game_panel(U, "coinflip")
-    assert buttons(p)[f"gamble:cf:heads:{U}"]["disabled"] and "highest bet" in text(p)
+    assert buttons(p)[f"gamble:cf:heads:{U}"]["disabled"] and "bet limit" in text(p)
     press(U, f"gamble:cf:heads:{U}")
     assert d["money"] == 10 ** 9
 

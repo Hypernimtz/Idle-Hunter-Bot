@@ -978,7 +978,7 @@ def test_admin_panel_lists_and_shows_every_event():
 def test_hunt_panel_shows_event_lines_and_the_theme_banner_is_in_the_menu():
     _reset(level=300)
     d = app.data[U]
-    d["biome"] = "village"
+    d["biome"], d["shards"] = "village", {"common": 5}                 # Workshop Wednesday is only for people with shards
     res = app.run_hunt(U)
     assert res.get("ok")
     res["event_lines"] = ["☄️ **You find a Star Fragment** half-buried in a fresh crater!"]

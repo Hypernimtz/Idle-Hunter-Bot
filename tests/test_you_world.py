@@ -130,7 +130,7 @@ def test_world_is_one_command_and_says_where_you_can_go():
     fits(comps)
     assert buttons(comps)["Travel to Woods"]["style"] == 3 and buttons(comps)["Hunt"]["style"] == 2
     d["owned_tools"], d["tool"] = ["Bare Hands"], "Bare Hands"                          # no tool for it: don't send them there
-    assert "Travel to Woods" not in buttons(app.build_world_components(U)) and "needs a tier 3 tool" in fits(app.build_world_components(U))
+    assert "Travel to Woods" not in buttons(app.build_world_components(U)) and "needs a tool with Power 3" in fits(app.build_world_components(U))
     maxed()
     fits(app.build_world_components(U))
     fits(app.build_world_map_components(U))
@@ -163,7 +163,7 @@ def test_a_place_you_cannot_reach_says_why_and_offers_the_way():
     assert "unlocks at Level 200" in eph[0] and d["travel"] is None
     d["level"] = 300
     card = app._travel_confirm_components(U, "jungle")
-    assert "tier 7" in fits(card) and f"nav:shop_tools:{U}" in ids(card)
+    assert "Power 7" in fits(card) and f"nav:shop_tools:{U}" in ids(card)
     d["owned_tools"] = ["Bare Hands", "Crossbow"]
     assert f"nav:equip:{U}" in ids(app._travel_confirm_components(U, "jungle"))
 

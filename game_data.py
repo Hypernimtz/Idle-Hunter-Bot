@@ -1828,49 +1828,49 @@ ROLE_INFO = {
         "label": "Quiet", "emoji": "🤫",
         "track_risk": -15, "noise": -1, "ambush": 0.20, "dmg": 0.75, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.0,
         "capture_pp": 0.0, "lure": 0.0, "find_mult": 1.0,
-        "blurb": "Tracking -15% spook, quiet, +20% ambush chance. Hits 25% lighter.",
+        "blurb": "Fight damage -25%. On a trail -15% risk, and you surprise animals 20% more often.",
     },
     "power": {
-        "label": "Power", "emoji": "💥",
+        "label": "Strong", "emoji": "💥",
         "track_risk": 10, "noise": 2, "ambush": 0.0, "dmg": 1.5, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.0,
         "capture_pp": 0.0, "lure": 0.0, "find_mult": 1.0,
-        "blurb": "Hits 50% harder in fights. Clumsy on a trail: +10% spook, very loud.",
+        "blurb": "Loud: +10% risk on a trail. Fight damage +50%.",
     },
     "capture": {
         "label": "Capture", "emoji": "🕸️",
         "track_risk": 0, "noise": 0, "ambush": 0.0, "dmg": 0.75, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.0,
         "capture_pp": 0.12, "lure": 0.35, "find_mult": 1.4,
-        "blurb": "Lures quest targets and new species (35%), +12% Perfect Catch on a Perfect Catch quest, +40% event finds. Hits 25% lighter.",
+        "blurb": "Fight damage -25%. Finds quest animals and new species more often (35%), +40% event finds, +12% Perfect Catch on a Perfect Catch quest.",
     },
     "hauler": {
         "label": "Hauler", "emoji": "🎒",
         "track_risk": 5, "noise": 1, "ambush": 0.0, "dmg": 0.75, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.6,
         "capture_pp": 0.0, "lure": 0.0, "find_mult": 1.0,
-        "blurb": "+60% crate drops. Heavy: hits 25% lighter, +5% spook on a trail.",
+        "blurb": "Fight damage -25%, +5% risk on a trail. You find 60% more crates.",
     },
     "slayer": {
         "label": "Slayer", "emoji": "🐉",
         "track_risk": 4, "noise": 1, "ambush": 0.0, "dmg": 0.9, "myth_dmg": 1.9, "myth_enc": 1.4, "crate": 1.0,
         "capture_pp": 0.0, "lure": 0.0, "find_mult": 1.0,
-        "blurb": "Mythicals: +40% encounter chance and 90% more damage in their fights. 10% lighter on animals, +4% spook.",
+        "blurb": "Animal fight damage -10%, +4% risk on a trail. You meet 40% more Mythicals and do 90% more damage to them.",
     },
     "balanced": {
-        "label": "All-rounder", "emoji": "⚖️",
+        "label": "Balanced", "emoji": "⚖️",
         "track_risk": 0, "noise": 0, "ambush": 0.0, "dmg": 1.0, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.0,
         "capture_pp": 0.03, "lure": 0.0, "find_mult": 1.1,
-        "blurb": "No weakness, no speciality: +3% Perfect Catch on a Perfect Catch quest, +10% event finds.",
+        "blurb": "No weak side. +10% event finds, +3% Perfect Catch on a Perfect Catch quest.",
     },
 }
 
 
-# What the shop says about the first tools, for people who don't know "spook" or "ambush" yet. Same perks as "blurb".
+# What the shop says about the first tools, without numbers. Same perks as "blurb". The strong side comes last.
 ROLE_PLAIN = {
-    "quiet":    "Animals you track run away less. Weaker in fights.",
-    "power":    "Hits much harder in fights. Noisy when you track.",
-    "capture":  "Finds quest animals and new species more often. Weaker in fights.",
-    "hauler":   "Finds more crates. Weaker in fights.",
-    "slayer":   "Meets more Mythical creatures and hits them much harder.",
-    "balanced": "Good at everything, best at nothing.",
+    "quiet":    "Not the strongest in fights, but fewer animals run away from you.",
+    "power":    "A bit loud, but it hits much harder in fights.",
+    "capture":  "Not the strongest in fights, but good for quests and new species.",
+    "hauler":   "Not the strongest in fights, but it finds more crates.",
+    "slayer":   "The best against Mythicals (monsters). You also meet more of them.",
+    "balanced": "No weak side. Good for everything.",
 }
 ROLE_PLAIN_MAX_TIER = 7
 
@@ -1878,6 +1878,17 @@ ROLE_PLAIN_MAX_TIER = 7
 def tool_shop_blurb(tool_name: str) -> str:
     role = tool_role(tool_name)
     return ROLE_PLAIN[role] if TOOLS[tool_name]["tier"] <= ROLE_PLAIN_MAX_TIER else ROLE_INFO[role]["blurb"]
+
+
+TOOL_POWER_MAX = max(t["tier"] for t in TOOLS.values() if t["tier"] < 100)
+
+
+def tool_stats(tool_name: str) -> str:
+    """The one line about a tool's numbers, the same before and after buying it. Power is the tool's tier."""
+    t = TOOLS[tool_name]
+    n = t.get("multi_catch", 1)
+    return (f"Luck +{t['boost_luck']}%, XP +{t['boost_xp']}%, Power {t['tier']}" + (f" of {TOOL_POWER_MAX}" if t["tier"] <= TOOL_POWER_MAX else "")
+            + (f", {n} animals a hunt" if n > 1 else ""))
 
 
 def tool_role(tool_name: str) -> str:
@@ -2113,83 +2124,83 @@ TRACKING_EXPIRE_MIN = 20
 BIOME_RULES = {
     "village": {
         "name": "Familiar Ground",
-        "blurb": "Dogs, chimneys and voices mask your mistakes — the first time a creature is spooked on a trail, it is forgiven.",
+        "blurb": "There is a lot of noise here, so your first mistake on a trail does not count.",
         "track": {"forgive": 1},
     },
     "forest": {
         "name": "Thick Cover",
-        "blurb": "Dense undergrowth hides a sneak (-10% spook) but snaps loudly under a rush (+6%).",
+        "blurb": "The plants hide you. On a trail, sneaking is safer (-10% risk) and rushing is louder (+6% risk).",
         "fight": {"ambush": 0.10},
-        "fight_blurb": "Cover makes ambushes easier (+10%).",
+        "fight_blurb": "You can hide here: you surprise animals 10% more often.",
         "track": {"risk": {"flank": -10, "push": 6}},
     },
     "woods": {
         "name": "Held Tracks",
-        "blurb": "Snow and needles hold every print: Inspecting the sign gains an extra trail point.",
+        "blurb": "You see every footprint here. On a trail, Inspect gives one extra point.",
         "fight": {"ambush": 0.06},
-        "fight_blurb": "Quiet footing makes ambushes easier (+6%).",
+        "fight_blurb": "The ground is quiet: you surprise animals 6% more often.",
         "track": {"progress": {"observe": 1}},
     },
     "small_desert": {
         "name": "Mirage",
-        "blurb": "Heat haze makes the ground hard to read — 40% of clues mislead here. Inspecting lets the air settle, so your next read is certain.",
+        "blurb": "The heat makes it hard to see: 40% of the clues on a trail are wrong. After Inspect, the next clue is always right.",
         "fight": {"turn_hp": (3, 2)},
-        "fight_blurb": "Long fights bake you: from round 3, -2 HP a round.",
+        "fight_blurb": "It is very hot: from round 3 of a fight you lose 2 HP every round.",
         "track": {"misread": 0.4, "observe_steadies": True},
     },
     "sunken_coast": {
         "name": "Rising Tide",
-        "blurb": "The sea erases sign: one step fewer before a trail goes cold, so waiting is dangerous.",
+        "blurb": "The sea washes footprints away: you have one step less to finish a trail.",
         "fight": {"flee_strike": -0.15},
-        "fight_blurb": "Open sand makes fleeing safer (-15% parting strikes).",
+        "fight_blurb": "Open sand: when you flee, you get hit less often (-15%).",
         "track": {"extra_steps": -1},
     },
     "tundra": {
         "name": "Bitter Cold",
-        "blurb": "Warmth drains every step — long routes (Sneak around) and standing still (Inspect) burn double. At zero, frostbite costs 6 HP a step.",
+        "blurb": "Every step on a trail makes you colder. Sneak around and Inspect count double. When you have no warmth left, each step costs 6 HP.",
         "fight": {"turn_hp": (2, 3)},
-        "fight_blurb": "The cold saps you in long fights: from round 2, -3 HP a round.",
+        "fight_blurb": "It is very cold: from round 2 of a fight you lose 3 HP every round.",
         "track": {"warmth": 4, "warmth_cost": {"follow": 1, "observe": 2, "flank": 2, "push": 1}, "frost_hp": 6},
     },
     "jungle": {
         "name": "Heavy Scent",
-        "blurb": "Wet air carries scent: Following a trail gains an extra point, but rushing through vines is loud (+12% spook).",
+        "blurb": "Animals are easy to smell here. On a trail, Follow gives one extra point, but rushing is loud (+12% risk).",
         "fight": {"flee_strike": 0.15, "ambush": 0.04},
-        "fight_blurb": "Dense growth: ambushes +4%, but fleeing is harder (+15% parting strikes).",
+        "fight_blurb": "You surprise animals 4% more often, but when you flee you get hit more often (+15%).",
         "track": {"progress": {"follow": 1}, "risk": {"push": 12}},
     },
     "swamp": {
         "name": "Noisy Water",
-        "blurb": "Splashing draws predators. Every step adds Noise (a rush adds 2, Inspecting calms it) and at 3 something bites. Loud gear makes it worse; quiet gear helps.",
+        "blurb": "Every step in the water makes noise (rushing makes 2, Inspect makes it less). At 3 noise something bites you. Quiet tools help, loud tools make it worse.",
         "fight": {"loud_hit": 0.30},
-        "fight_blurb": "Power Attacks are loud — 30% of the time a second hunter joins in for a free hit.",
+        "fight_blurb": "A Power Attack is loud: 3 times out of 10 a second animal comes and hits you too.",
         "track": {"noise": 3},
     },
     "volcanic_highlands": {
         "name": "Ember Heat",
-        "blurb": "Ash and heat sap 3 HP every step — and standing still (Inspecting) costs 7. Move with purpose.",
+        "blurb": "It is very hot: every step on a trail costs 3 HP, and Inspect costs 7.",
         "fight": {"turn_hp": (1, 2)},
-        "fight_blurb": "The heat saps you in a fight: -2 HP every round.",
+        "fight_blurb": "It is very hot: you lose 2 HP every round of a fight.",
         "track": {"step_hp": {"*": 3, "observe": 7}},
     },
     "cursed_ruins": {
         "name": "Strange Markings",
-        "blurb": "Odd carvings can be Investigated (twice a trail): a hidden shortcut (+3 trail), nothing at all, or a trap that costs HP.",
+        "blurb": "You can Investigate strange stones, two times on each trail. You find a shorter way (+3 points), nothing, or a trap that costs HP.",
         "track": {"investigate": True},
     },
     "rainbow": {
         "name": "Fickle Squalls",
-        "blurb": "Sudden storms roll through. When a squall is warned, every move but Inspecting is +10% spooky — wait it out or gamble.",
+        "blurb": "Storms come and go. In a storm every move on a trail has +10% risk, only Inspect is safe.",
         "track": {"squall": 0.3},
     },
     "abyssal_depths": {
         "name": "Crushing Dark",
-        "blurb": "Pressure punishes errors: every spook also costs 10 HP. Choose the careful move.",
+        "blurb": "It is deep and dark: every mistake on a trail also costs 10 HP.",
         "track": {"mistake_hp": 10},
     },
     "celestial_peaks": {
         "name": "Thin Air",
-        "blurb": "The air is clear — clues never mislead here — but exertion costs breath: Rushing costs 8 HP, Sneaking around 4.",
+        "blurb": "You see far here, so every clue on a trail is right. But the air is thin: rushing costs 8 HP and sneaking around costs 4.",
         "track": {"misread": 0.0, "step_hp": {"push": 8, "flank": 4}},
     },
 }
@@ -2546,7 +2557,8 @@ def biome_rule_line(biome: str) -> str:
     r = BIOME_RULES.get(biome)
     if not r:
         return ""
-    return f"**{r['name']}** — {r['blurb']}" + (f" *In a fight:* {r['fight_blurb']}" if r.get("fight_blurb") else "")
+    return (f"**{r['name']}:** {r['blurb']} (A trail leads you to a Mythical creature.)"
+            + (f" *In a fight:* {r['fight_blurb']}" if r.get("fight_blurb") else ""))
 
 
 # ─────────────────────────────────────────────
@@ -4198,17 +4210,17 @@ STARTER_PACKS = {
                "boosts": {"luck": 25},
                "kit": {"item": {"Smoke Bomb": 1}},
                "duration": 1800,
-               "blurb": "+25% Luck for 30 min and a Smoke Bomb — rarer animals and new species sooner."},
+               "blurb": "+25% Luck for 30 min and a Smoke Bomb. You find rare animals more often."},
     "hunter": {"label": "Hunter", "emoji": "🎯",
                "boosts": {"xp": 25},
                "kit": {"heal": {"Bandage": 1}},
                "duration": 1800,
-               "blurb": "+25% XP for 30 min and a Bandage — level up faster and unlock regions sooner."},
+               "blurb": "+25% XP for 30 min and a Bandage. You level up faster."},
     "trader": {"label": "Trader", "emoji": "💰",
                "boosts": {"sell": 25},
                "kit": {"money": 100},
                "duration": 1800,
-               "blurb": "+25% Sell Value for 30 min and ◈ 100 — more coin for every catch."},
+               "blurb": "+25% Sell Value for 30 min and ◈ 100. You get more money for your animals."},
 }
 
 
@@ -4342,29 +4354,29 @@ SLOT_BIOME_CONFIG = {
 # TIPS
 # ─────────────────────────────────────────────
 
+# (the tip, who can use it): "" = everyone, else a check in tips_for() in app.py. Nobody is told about what they can't do yet.
 TIPS = [
-    "Join a tribe to get Luck, Sell, and XP boosts!",
-    "Higher biomes give bigger money rewards per hunt!",
-    "Rare catches triple your money and double your XP!",
-    "Hire hunters in /camp to earn ◈ while you're away!",
-    "Stack idle hours for massive passive income!",
-    "Unlock new biomes as you level up, then travel there with /world!",
-    "Want another color next to your screens? Change it in /settings!",
-    "Buy boosts from /shop to improve your hunting!",
-    "Upgrade your tools to unlock higher biomes!",
-    "Prestige at level 1,000 for permanent boost multipliers!",
-    "Open /profile and tap Records to see every animal you've ever caught!",
-    "Use /leaderboard to see how you rank globally!",
-    "Higher tier tools let you catch multiple animals per hunt!",
-    "Open /profile and tap Hunt log to look back at your last hunts!",
-    "Use /daily every day to build up your streak bonus!",
-    "Equip ammo in /equip for extra Luck, Sell, and XP boosts!",
-    "Ammo is consumed per hunt — stock up before long sessions!",
-    "Gem-bought ammo gives up to 50% boosts on top of your tool!",
-    "Running out of ammo? Head to /shop → Ammo tab!",
-    "Some ammo types focus on specific stats — pick what you need!",
-    "Use /refer to invite a friend — when they get going, you both earn gems and a title!",
-    "Bring friends along: /invite has the link to add Idle Hunter to your server.",
+    ("Join a tribe with /tribe. All members get more Luck, money and XP.", "no_tribe"),
+    ("Later regions have animals that pay more.", ""),
+    ("A Perfect Catch pays 3 times the money and 2 times the XP.", ""),
+    ("Hire hunters in /camp. They catch animals while you are away.", "camp"),
+    ("New regions open when you level up. Travel there with /world.", ""),
+    ("Do you want another color next to your screens? Change it in /settings.", ""),
+    ("Buy boosts in /shop for more Luck, money and XP.", ""),
+    ("You need better tools to hunt in later regions.", ""),
+    ("At level 1,000 you can use /prestige: you start again and stay stronger for ever.", "prestige"),
+    ("Open /profile and press Records to see every animal you caught.", ""),
+    ("Use /leaderboard to see the best hunters.", ""),
+    ("Better tools can catch more than one animal in a hunt.", ""),
+    ("Open /profile and press Hunt log to see your last hunts.", ""),
+    ("Use /daily every day. The more days in a row, the more you get.", ""),
+    ("Better ammo gives more Luck, money and XP. Change it in /equip.", "ammo"),
+    ("Every hunt uses ammo. Buy enough before you hunt a lot.", "ammo"),
+    ("Ammo for gems gives the biggest boosts.", "ammo"),
+    ("Is your ammo running out? Open /shop and choose Ammo.", "ammo"),
+    ("Some ammo is best for Luck, other ammo for money or XP.", "ammo"),
+    ("Invite a friend with /refer. You both get gems and a title when they start to play.", ""),
+    ("Do you want Idle Hunter in your server? Use /invite.", ""),
 ]
 
 
@@ -4877,7 +4889,7 @@ QUEST_TEMPLATES = [
     },
     {
         "id":          "perfect_catch",
-        "description": "Land **{count}** Perfect Catches (rare bonus).",
+        "description": "Get **{count}** Perfect Catches (they pay 3 times more).",
         "icon":        emoji('sparkles'),
         "stat":        "perfect_catches",
         "base_count":  3,
@@ -4889,7 +4901,7 @@ QUEST_TEMPLATES = [
     # ── Tools ─────────────────────────────────
     {
         "id":          "use_tool_tier",
-        "description": "Hunt **{count}** times using a Tier **{tier}**+ tool.",
+        "description": "Hunt **{count}** times with a tool of Power **{tier}** or more.",
         "icon":        emoji('equipment'),
         "stat":        "tool_tier_hunts",
         "base_count":  10,
@@ -4911,7 +4923,7 @@ QUEST_TEMPLATES = [
     # ── Crates ────────────────────────────────
     {
         "id":          "open_crate_any",
-        "description": "Open **{count}** crates (any tier).",
+        "description": "Open **{count}** crates (any kind).",
         "icon":        emoji('crate_sample'),
         "stat":        "crates_opened_quest",
         "base_count":  3,
@@ -4999,7 +5011,7 @@ QUEST_TEMPLATES = [
     # ── Idle ──────────────────────────────────
     {
         "id":          "collect_idle",
-        "description": "Collect from your idle worker **{count}** time(s).",
+        "description": "Collect animals from your camp **{count}** time(s).",
         "icon":        emoji('idle_camp'),
         "stat":        "idle_collections_quest",
         "base_count":  3,
@@ -5053,7 +5065,7 @@ DAILY_QUEST_WEEKLY_GEMS   = 50
 WEEKLY_QUEST_TEMPLATES = [
     {
         "id":          "maintain_streak",
-        "description": "Reach a daily streak of **{count}** days.",
+        "description": "Claim your daily reward **{count}** days in a row.",
         "icon":        emoji('fire'),
         "stat":        "daily_streak_reached",
         "base_count":  5,
@@ -5087,7 +5099,7 @@ WEEKLY_QUEST_TEMPLATES = [
     },
     {
         "id":          "weekly_crates",
-        "description": "Open **{count}** crates (any tier) this week.",
+        "description": "Open **{count}** crates (any kind) this week.",
         "icon":        emoji('crate_sample'),
         "stat":        "crates_opened_quest",
         "base_count":  15,
@@ -5456,24 +5468,24 @@ POWER_ATTACK_DAMAGE_MULT  = 1.4
 FIGHT_TELLS = {
     "quick":   {"icon": "⚡", "name": "Quick strike",  "power": 0.9, "best": "defend",
                 "tells": ["It darts in low and fast.", "It feints left, right, then lunges.", "It springs at you."],
-                "hint": "**Defend** blocks it and hits back."},
+                "hint": "Press **Defend**: you block it and hit back."},
     "heavy":   {"icon": "💥", "name": "Crushing blow", "power": 1.9, "best": "dodge",
                 "tells": ["It rears back to its full height.", "It plants its weight and winds up.", "It raises everything it has over you."],
-                "hint": "**Dodge** it and it's left wide open."},
+                "hint": "Press **Dodge**. Then it can't defend itself, so attack."},
     "guard":   {"icon": "🛡️", "name": "On guard",      "power": 0.6, "best": "power",
                 "tells": ["It hunkers down and dares you to swing.", "It curls behind its thickest hide.", "It backs up, watching your hands."],
-                "hint": "Normal hits bounce off and it bites back. **Power Attack** breaks the guard."},
+                "hint": "It protects itself, so Attack does little. Press **Power Attack**."},
     "charge":  {"icon": "🌀", "name": "Gathering power", "power": 0.0, "best": "power",
                 "tells": ["It goes still and draws a deep, deep breath.", "The air tightens around it."],
-                "hint": "Something huge comes next round. **Power Attack** can stop it."},
+                "hint": "Next round it hits very hard. **Power Attack** can stop it."},
     "unleash": {"icon": "🔥", "name": "Full power",    "power": 2.7, "best": "defend",
                 "tells": ["Here it comes, everything at once!"],
-                "hint": "Too big to dodge. **Defend!** It will be worn out afterwards."},
+                "hint": "You can't dodge this. Press **Defend**. After this it is tired."},
     "open":    {"icon": "🎯", "name": "Wide open",     "power": 0.0, "best": "attack",
                 "tells": ["It stumbles, off balance.", "It's catching its breath."],
-                "hint": "**Attack** now: you can't miss and hit much harder."},
+                "hint": "Press **Attack** now: you can't miss, and you hit much harder."},
 }
-FIGHT_BLUR_HINT = "Not sure which? **Defend** softens both."
+FIGHT_BLUR_HINT = "Not sure? **Defend** helps against both."
 # (creature's move, your action) -> what happens. Missing keys mean: no change.
 #   acc   = your hit chance, + percentage points      dmg    = your damage multiplier (attack / power only)
 #   taken = how much of the creature's move reaches you     counter = free hit back, share of a normal hit
@@ -5785,7 +5797,7 @@ GIFT_BOX_COIN_X      = (1.5, 5.0)       # avg 3.25x -> 2.28x expected per box, ~
 ITEMS = {
     "Smoke Bomb": {
         "emoji": "💨", "tradable": False,
-        "description": "Thrown mid-fight, it lets you slip away from a danger encounter with no HP lost.",
+        "description": "Use it in a fight: you run away and lose no HP.",
     },
     "Ammo Pouch": {
         "emoji": "🎒", "tradable": False,
@@ -6033,7 +6045,7 @@ ONBOARDING_TOOL         = "Slingshot"           # the 500-coin first upgrade
 HUNTERS_PATH_STEPS = [
     {"key": "buy_tool",         "label": "Buy your first real tool",
      "emoji": "equipment", "panel": "shop_tools",
-     "hint": "Buy the **Slingshot** — it equips itself.",
+     "hint": "Buy the **Slingshot** in the shop. You use it right away.",
      "reward": {"gems": 10}},
     {"key": "hunt_with_tool",   "label": "Hunt with your new tool",
      "emoji": "bow", "panel": "hunt",
@@ -6045,39 +6057,39 @@ HUNTERS_PATH_STEPS = [
      "reward": {"gems": 5}},
     {"key": "complete_quest",   "label": "Complete a quest",
      "emoji": "quests", "panel": "quests",
-     "hint": "Finish any one of your quests, then press **Claim**.",
+     "hint": "A quest is a small job. Finish one, then press **Claim all**.",
      "reward": {"money": 750}},
     {"key": "discover_5",       "label": "Discover 5 species",
      "emoji": "book", "panel": "hunt",
-     "hint": "Keep hunting — every new animal counts.",
+     "hint": "Keep hunting. A species is one kind of animal.",
      "reward": {"crate": "Common Crate"}},
     {"key": "open_crate",       "label": "Open your first crate",
      "emoji": "crate_sample", "panel": "hunt",
-     "hint": "Keep hunting — animals sometimes drop a crate.",
+     "hint": "Keep hunting. Sometimes you find a crate, a box with prizes.",
      "reward": {"gems": 10}},
-    {"key": "start_camp",       "label": "Station a Hunting Camp",
+    {"key": "start_camp",       "label": "Start a Hunting Camp",
      "emoji": "idle_camp", "panel": "idle",
-     "hint": "Station a hunter — they catch animals while you're away.",
+     "hint": "Hire a hunter. They catch animals while you are away.",
      "reward": {"gems": 10}},
-    {"key": "first_rare",       "label": "Land a Rare or Epic catch",
+    {"key": "first_rare",       "label": "Catch a Rare or Epic animal",
      "emoji": "sparkles", "panel": "hunt",
-     "hint": "Keep hunting — a rarer catch pays out a lot more.",
+     "hint": "Keep hunting. Rare animals pay a lot more.",
      "reward": {"gems": 15}},
-    {"key": "check_camp",       "label": "Check in on your camp",
+    {"key": "check_camp",       "label": "Collect from your camp",
      "emoji": "stats", "panel": "idle",
-     "hint": "Come back in a while and collect what your camp caught.",
+     "hint": "Come back later and press **Collect** in your camp.",
      "reward": {"money": 1000}},
     {"key": "travel",           "label": "Travel to a new region",
      "emoji": "world_map", "panel": "world",
-     "hint": "Pick a new region on the map. The trip takes a few minutes.",
+     "hint": "A region is a place to hunt. Pick a new one. The trip takes a few minutes.",
      "reward": {"money": 1000}},
-    {"key": "catch_new_region", "label": "Catch something new there",
+    {"key": "catch_new_region", "label": "Catch a new animal there",
      "emoji": "animal_fallback", "panel": "hunt",
-     "hint": "Hunt in your new region — its animals aren't found in the Village.",
+     "hint": "Hunt in your new region. Other animals live there.",
      "reward": {"crate": "Uncommon Crate"}},
-    {"key": "myth_lead",        "label": "Find your first Mythical lead",
+    {"key": "myth_lead",        "label": "Meet a Mythical creature",
      "emoji": "skull", "panel": "hunt",
-     "hint": "Keep hunting — cryptid sightings start showing up from here.",
+     "hint": "Keep hunting. Mythicals are monsters from old stories, like Bigfoot. They are strong.",
      "reward": {"gems": 20}},
 ]
 # Completion bonus — what the old Rookie Chest (50 gems + a Rare Crate) and the old
@@ -6123,11 +6135,11 @@ SEASON_DAILY_TASKS = [
     dict(id="d_hunts",   stat="hunts_done",             target=20, xp=60, desc="Go on **20** hunts"),
     dict(id="d_catch",   stat="animals_caught",         target=40, xp=60, desc="Catch **40** animals"),
     dict(id="d_sell",    stat="animals_sold_quest",     target=30, xp=50, desc="Sell **30** animals"),
-    dict(id="d_perfect", stat="perfect_catches",        target=2,  xp=70, desc="Land **2** Perfect Catches", need="grown"),
+    dict(id="d_perfect", stat="perfect_catches",        target=2,  xp=70, desc="Get **2** Perfect Catches", need="grown"),
     dict(id="d_crates",  stat="crates_opened_quest",    target=3,  xp=60, desc="Open **3** crates", need="grown"),
     dict(id="d_daily",   stat="dailies_claimed_quest",  target=1,  xp=40, desc="Claim your **/daily** reward"),
     dict(id="d_ammo",    stat="ammo_used_quest",        target=25, xp=40, desc="Use **25** rounds of ammo", need="ammo"),
-    dict(id="d_camp",    stat="idle_collections_quest", target=1,  xp=40, desc="Collect your **camp haul**", need="camp"),
+    dict(id="d_camp",    stat="idle_collections_quest", target=1,  xp=40, desc="Collect animals from your **camp**", need="camp"),
     dict(id="d_rare",    stat="rarity_caught",          target=3,  xp=80, desc="Catch **3** rare (or better) animals", req={"rarity": "rare"}),
     dict(id="d_explore", stat="explore_catches",        target=5,  xp=80, desc="Catch **5** animals on the **Explore map**", need="explore"),
 ]
@@ -6135,7 +6147,7 @@ SEASON_WEEKLY_TASKS = [
     dict(id="w_hunts",   stat="hunts_done",             target=150, xp=250, desc="Go on **150** hunts", new_target=50),
     dict(id="w_catch",   stat="animals_caught",         target=300, xp=250, desc="Catch **300** animals", new_target=60),
     dict(id="w_sell",    stat="animals_sold_quest",     target=200, xp=200, desc="Sell **200** animals", new_target=50),
-    dict(id="w_perfect", stat="perfect_catches",        target=12,  xp=300, desc="Land **12** Perfect Catches", need="grown"),
+    dict(id="w_perfect", stat="perfect_catches",        target=12,  xp=300, desc="Get **12** Perfect Catches", need="grown"),
     dict(id="w_crates",  stat="crates_opened_quest",    target=15,  xp=250, desc="Open **15** crates", need="grown"),
     dict(id="w_daily",   stat="dailies_claimed_quest",  target=5,   xp=200, desc="Claim your **/daily** reward **5** times", days=5),
     dict(id="w_quests",  stat="quests_completed_today", target=8,   xp=250, desc="Claim **8** daily quests", days=3),

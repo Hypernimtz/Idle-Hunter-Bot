@@ -728,7 +728,7 @@ def test_a_level_up_that_opens_a_region_says_so():
     d = tt._mk_user(U, level=10, money=0)
     d["owned_tools"], d["tool"] = ["Bare Hands"], "Bare Hands"
     note = app.region_unlock_note(U, 10, 1)
-    assert "Forest" in note and "Tier 2" in note
+    assert "Forest" in note and "Power 2" in note
     d["owned_tools"].append("Slingshot")
     assert "Tier" not in app.region_unlock_note(U, 10, 1)
     assert app.region_unlock_note(U, 11, 1) == "" and app.region_unlock_note(U, 9, 3) == ""

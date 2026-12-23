@@ -385,7 +385,7 @@ def test_dropdown_text_is_plain_and_ends_on_a_word():
     roles = {app.tool_role_info(t)["blurb"] for t in app.TOOLS}
     for row in (app._gear_select_row("1", "track", "x"), app.build_equip_components("1")[0]):
         for o in (o for c in _walk([row]) for o in c.get("options", []) if o["value"] in app.TOOLS):
-            text, full = o["description"], app.tool_role_info(o["value"])["blurb"]
+            text, full = o["description"], app.tool_shop_blurb(o["value"])
             assert len(text) <= 100
             if text != full:
                 body = text.rstrip("…")
