@@ -149,6 +149,40 @@ def test_a_new_players_hunt_from_a_private_message_goes_to_the_channel():
             assert m.shown[-1][0] == {"new": True, "ephemeral": False}, cid
 
 
+# ── A3: "Play too" ────────────────────────────────────────────
+def test_play_too_is_on_public_cards_only_and_fits_the_row():
+    with tg._InServer(), tg._Clicks() as c, _Map() as m:
+        tr._reset()
+        d = _user(A)
+        d["stats"]["lifetime_hunts"] = 500
+        d["quests"] = [_quest("q1")]
+        cid = f"hunt:join:{A}"
+        for kw, want in ((SERVER, True), ({}, False), ({"guild": 777, "private": True}, False)):
+            text = c.press(A, f"hunt:again:{A}", **kw)[0][1]
+            assert (cid in _buttons(text)) == want and "Anyone can press" not in text, kw
+        d["explore_mode"] = True
+        for kw, want in ((SERVER, True), ({}, False)):
+            c.press(A, f"hunt:again:{A}", **kw)
+            assert (cid in _buttons(m.shown[-1][1])) == want, kw
+        d["explore_mode"] = False
+        d["stats"]["lifetime_hunts"] = 3                                              # a private hunt that moves to the channel has it too
+        assert cid in _buttons(c.press(A, f"hunt:again:{A}", private=True, **SERVER)[0][1])
+
+
+def test_play_too_starts_the_friends_own_hunt():
+    with tg._InServer(), tg._Clicks() as c:
+        tr._reset()
+        a, b = _user(A), _user(B)
+        out = c.press(B, f"hunt:join:{A}", **SERVER)
+        assert out[0][0] == "public" and f"hunt:again:{B}" in _buttons(out[0][1])
+        assert b["stats"]["lifetime_hunts"] == 1 and a["stats"].get("lifetime_hunts", 0) == 0
+        out = c.press(A, f"hunt:join:{A}", **SERVER)                                  # the owner: a short private line, no hunt
+        assert [k for k, _ in out] == ["private"] and "for your friends" in out[0][1] and a["stats"].get("lifetime_hunts", 0) == 0
+        app.data.pop(B)                                                               # someone brand new: the tutorial
+        out = c.press(B, f"hunt:join:{A}", **SERVER)
+        assert [k for k, _ in out] == ["private"] and f"onb:hunt:{B}" in out[0][1]
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 

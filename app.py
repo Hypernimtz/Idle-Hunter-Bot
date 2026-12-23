@@ -11296,6 +11296,12 @@ def quest_claim_line(user_id: str) -> str:
     return f"{emoji('check_mark')} **Quest complete** — claim your reward" + (f" ({n} ready)" if n > 1 else "") if n else ""
 
 
+def _play_too_btns(user_id: str) -> list:
+    """[the "Play too" button] on a hunt card a whole server channel can see: a stranger's own hunt, for the friends who
+    read "Hunt Again" as the owner's turn. [] in DMs and on private messages. See hunt:join."""
+    return [_mbtn("Play too", f"hunt:join:{user_id}", "bow")] if FEATURE_JOIN_IN and _ix_public.get() else []
+
+
 def _hunt_claim_btns(user_id: str) -> list:
     """[the "Claim quest" button of a hunt result] while a finished quest waits, else []. See hunt:claim."""
     n = quests_ready(user_id) if FEATURE_HUNT_CLAIM else 0
@@ -11544,7 +11550,7 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
         _b("Really start new?" if confirm else "New Expedition", "new", 4 if confirm else (3 if over else 2)),
         _b("⚡ Quick Hunt", "quick"),
         {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"},
-        *_hunt_claim_btns(user_id)]}
+        *_hunt_claim_btns(user_id), *_play_too_btns(user_id)]}
     ammo_row = []
     if ammo_why:                         # right under the Fire button they unlock
         ammo_row = [{"type": 1, "components": ([_b("Equip Ammo", "ammo_equip", 1)] if _ex_owned_ammo(user_id) else [])
@@ -14205,8 +14211,6 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         footer_block += f"\n-# {_sn}"
     if result.get("region_decor"):
         extra_block += f"\n-# 🏆 **Region complete!** You earned the {result['region_decor']} decoration for your profile."
-    if FEATURE_JOIN_IN and _ix_public.get() and d["stats"].get("lifetime_hunts", 0) % 8 == 4:     # about 1 hunt in 8, only where others see it
-        footer_block += "\n-# Anyone can press Hunt Again to play"
 
     content = (
         f"{header}\n\n"
@@ -14238,6 +14242,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
          "custom_id": f"nav:menu:{user_id}"},
         *([{"type": 2, "style": 2, "label": "🧭 Explore Mode", "custom_id": f"explore:on:{user_id}"}]
           if FEATURE_EXPLORE else []),
+        *_play_too_btns(user_id),
     ]}
 
     comps = [{"type": 10, "content": content}]
@@ -21657,6 +21662,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             async with user_transaction(owner_id):
                 data[owner_id]["explore_mode"] = True
                 _ex_state(owner_id)
+            if _hunt_moves_public(interaction, owner_id):
+                _ix_public.set(True)
             if not await _first_public_hunt(interaction, owner_id, lambda: explore_show(interaction, owner_id, new=True)):
                 await explore_show(interaction, owner_id)
             return
@@ -21740,6 +21747,13 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         owner_id   = parts[-1]
         clicker_id = str(interaction.user.id)
 
+        if parts[1] == "join":             # "Play too" on a public hunt card
+            if clicker_id == owner_id:
+                await send_ephemeral_v2(interaction, f"{emoji('bow')} This button is for your friends: they press it to play too. "
+                                                     f"You press **{'Fire' if explore_enabled(owner_id) else 'Hunt Again'}**.", 0x3498DB)
+                return
+            parts[1] = "again"
+
         if parts[1] == "again":
             # A stranger clicking someone else's "Hunt" button just hunts for
             # themselves — their result is posted as a new message in the channel
@@ -21753,6 +21767,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 return
             if await _maybe_onboard(interaction, actor, private=True):       # a stranger who is new here
                 return
+            if is_owner and _hunt_moves_public(interaction, actor):
+                _ix_public.set(True)                         # this one will be seen by the channel: build it that way
             if await explore_hunt_entry(interaction, actor, owner=is_owner):
                 return
             can_hunt, remaining = await RateLimiter.can_hunt(actor, hunt_cooldown_s(actor))
@@ -30911,7 +30927,7 @@ def _source_label(src: str) -> str:
     return _SOURCE_NAMES.get(src, f"button `{src[4:]}`" if src.startswith("btn:") else src)
 
 _SOURCE_NAMES = {
-    "btn:hunt:again": "Hunt on someone's panel", "btn:announce:hunt": "Hunt on an announcement",
+    "btn:hunt:again": "Hunt on someone's panel", "btn:hunt:join": "Play too on someone's hunt", "btn:announce:hunt": "Hunt on an announcement",
     "btn:welcome:hunt": "the welcome card", "btn:share:hunt": "a share card", "": "not recorded (older)",
 }
 

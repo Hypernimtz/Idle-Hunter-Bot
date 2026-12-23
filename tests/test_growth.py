@@ -373,20 +373,6 @@ def test_newcomers_get_the_tutorial_from_any_of_these_buttons():
         assert not any(f"onb:hunt:{B}" in t for _, t in out)
 
 
-def test_the_join_line_shows_about_one_hunt_in_eight_and_only_in_servers():
-    line = "Anyone can press Hunt Again to play"
-    with _InServer(), _Clicks() as c:
-        tr._reset()
-        tr._mk_user(A)
-        seen = {}
-        for name, kw in (("server", {"guild": 777}), ("dm", {}), ("private", {"guild": 777, "private": True})):
-            seen[name] = 0
-            for i in range(16):
-                app.data[A]["stats"]["lifetime_hunts"] = i
-                seen[name] += any(line in t for _, t in c.press(A, f"hunt:again:{A}", **kw))
-        assert seen == {"server": 2, "dm": 0, "private": 0}, seen
-
-
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 
