@@ -29615,11 +29615,11 @@ def _gw_prize_text(p: dict) -> str:
     if t == "money":
         return f"◈ {n:,}"
     if t == "gems":
-        return f"{emoji('gem')} {n:,}"
+        return f"{emoji('gem')} {n:,} gem{'' if n == 1 else 's'}"
     if t == "crate":
-        return f"{CRATE_TIERS.get(name, {}).get('emoji', '')} {n}× {name}"
+        return f"{CRATE_TIERS.get(name, {}).get('emoji', '')} {n:,}× {name}".strip()
     if t == "item":
-        return f"{ITEMS.get(name, {}).get('emoji', '')} {n}× {name}"
+        return f"{ITEMS.get(name, {}).get('emoji', '')} {n:,}× {name}".strip()
     return name
 
 async def _gw_grant(uid: str, prize: dict, gid: str = "", notify: bool = True) -> None:
@@ -29666,19 +29666,20 @@ def _gw_card(g: dict) -> list:
     icon, label = GW_KINDS[g["kind"]]
     active = g["status"] == "active"
     n, kind = g["winners_n"], g["kind"]
-    req = f" · Level {g['min_level']}+" if g.get("min_level", 1) > 1 else ""
+    req = f" · from level {g['min_level']:,}" if g.get("min_level", 1) > 1 else ""
     host = f"-# Hosted by <@{g['host']}>{req}"
-    prize = f"**Prize:** {_gw_prize_text(g['prize'])}" + (f" — for each of **{n}** winners" if n > 1 else "")
+    prize = f"**Prize:** {_gw_prize_text(g['prize'])}" + (f" for each of **{n}** winners" if n > 1 else "")
     lines = [f"## {icon} {label}", prize, host, ""]
     entrants = g.get("entrants", {})
     winners = g.get("winners", [])
-    noun = "joined" if kind == "race" else "in"
+    noun = "joined" if kind == "race" else "guessed" if kind == "guess" else "entered"
 
     if g["status"] == "cancelled":
         lines.append("`🚫` **Cancelled** by the host.")
     elif kind == "drop":
         if active:
-            lines.append(f"First **{n}** to grab it win — expires <t:{int(g['ends_ts'])}:R>.")
+            lines.append(("The first to press the button gets it." if n == 1 else f"The first **{n}** to press the button get it.")
+                         + f"\nGone <t:{int(g['ends_ts'])}:R>.")
         if winners:
             lines.append("**Grabbed by:**\n" + "\n".join(f"{i}. <@{u}>" for i, u in enumerate(winners, 1)))
         if not active and not winners:
@@ -29688,26 +29689,29 @@ def _gw_card(g: dict) -> list:
             lo, hi = g["range"]
             lines.append(f"I'm thinking of a number from **{lo:,}** to **{hi:,}**. Closest guess wins.")
         elif kind == "race":
-            lines.append("Join, then **catch the most animals** before the clock runs out. "
-                         "Only catches made after you join count.")
+            lines.append("Join, then **catch the most animals** before the time is up. "
+                         "Only what you catch after joining counts.")
+        elif active:
+            lines.append("Press **Enter**. " + ("One hunter is" if n == 1 else f"**{n}** hunters are") + " picked at random at the end.")
         if active:
-            lines.append(f"Ends <t:{int(g['ends_ts'])}:R> — **{len(entrants):,}** {noun}")
+            lines.append(f"Ends <t:{int(g['ends_ts'])}:R> · **{len(entrants):,}** {noun}")
         else:
-            lines.append(f"Ended <t:{int(g.get('ended_ts', g['ends_ts']))}:R> — **{len(entrants):,}** {noun}")
+            lines.append(f"Ended <t:{int(g.get('ended_ts', g['ends_ts']))}:R> · **{len(entrants):,}** {noun}")
             if kind == "guess" and g.get("secret") is not None:
                 lines.append(f"The number was **{g['secret']:,}**.")
             if winners:
                 def _row(i, u):
                     extra = ""
-                    if kind == "guess" and u in entrants:
-                        extra = f" — guessed {entrants[u].get('guess', '?'):,}"
+                    if kind == "guess" and "guess" in entrants.get(u, {}):
+                        extra = f" guessed {entrants[u]['guess']:,}"
                     elif kind == "race":
-                        extra = f" — {g.get('scores', {}).get(u, 0):,} catches"
+                        got = g.get("scores", {}).get(u, 0)
+                        extra = f" with {got:,} catch{'' if got == 1 else 'es'}"
                     return f"{i}. <@{u}>{extra}"
                 lines.append("**🏆 Winners**\n" + "\n".join(_row(i, u) for i, u in enumerate(winners, 1)))
             else:
-                lines.append("Nobody caught anything — no winner." if kind == "race"
-                             else "No valid entries — nobody won.")
+                lines.append("Nobody caught anything, so nobody won." if kind == "race"
+                             else "Nobody took part, so nobody won.")
     lines.append(f"-# ID `{g['id']}`")
     color = 0x2ECC71 if active else (0xE74C3C if g["status"] == "cancelled" else 0x95A5A6)
 
@@ -29726,9 +29730,10 @@ def _gw_card(g: dict) -> list:
                  "custom_id": f"gw:join:{gid}", "disabled": not active},
                 {"type": 2, "style": 2, "label": "Standings", "emoji": {"name": "📊"},
                  "custom_id": f"gw:board:{gid}"}]
+    if not active:                             # over: no button that does nothing (the race keeps its standings)
+        btns = [b for b in btns if b["custom_id"].startswith("gw:board")]
     return [{"type": 17, "accent_color": color, "spoiler": False,
-             "components": [{"type": 10, "content": "\n".join(lines)}]},
-            {"type": 1, "components": btns}]
+             "components": [{"type": 10, "content": "\n".join(lines)}]}] + ([{"type": 1, "components": btns}] if btns else [])
 
 # ── Discord I/O (bot token, so it works long after the command's 15 min) ─────
 
@@ -29771,21 +29776,23 @@ def _gw_blocked(g: dict | None, uid: str) -> str:
         return "That one has already ended."
     need = g.get("min_level", 1)
     if data.get(uid, {}).get("level", 1) < need:
-        return f"You need to be **Level {need}+** to take part."
+        return f"You need to be **level {need:,}** to take part."
     return ""
 
-async def gw_enter(gid: str, uid: str) -> tuple[bool, str]:
+async def gw_enter(gid: str, uid: str, leave: bool = False) -> tuple[bool, str]:
+    """Enter, or with leave=True step out again. Pressing Enter twice keeps you in."""
     async with _gw_lock(gid):
         g = _giveaways.get(gid)
         why = _gw_blocked(g, uid)
         if why:
             return False, why
-        if uid in g["entrants"]:
-            del g["entrants"][uid]
-            msg = "You left the giveaway."
+        if leave:
+            msg = "You left the giveaway." if g["entrants"].pop(uid, None) else "You're not in this giveaway."
+        elif uid in g["entrants"]:
+            return True, "You're already in. Good luck! 🍀"
         else:
             g["entrants"][uid] = {"ts": time.time()}
-            msg = "You're in! Good luck. 🍀 (Press Enter again to leave.)"
+            msg = "You're in! Good luck. 🍀"
         _gw_dirty.add(gid)
         await backend.giveaway_save(g)
         return True, msg
@@ -29797,7 +29804,7 @@ async def gw_join(gid: str, uid: str) -> tuple[bool, str]:
         if why:
             return False, why
         if uid in g["entrants"]:
-            return True, f"You're already racing — **{_gw_score(g, uid):,}** catches so far."
+            return True, f"You're already in the race. Catches so far: **{_gw_score(g, uid):,}**."
         g["entrants"][uid] = {"ts": time.time(), "base": int(data[uid].get("total_caught", 0)),
                               "base_hunt": int(data[uid].get("stats", {}).get("race_catches", 0))}
         _gw_dirty.add(gid)
@@ -29825,14 +29832,14 @@ async def gw_grab(gid: str, uid: str) -> tuple[bool, str, bool]:
         g = _giveaways.get(gid)
         if g and g["status"] in ("active", "ending", "ended") and len(g["winners"]) >= g["winners_n"]:
             return False, ("You already grabbed this one." if uid in g["winners"]
-                           else "Too slow — it's all gone!"), False
+                           else "Too slow, it's all gone!"), False
         why = _gw_blocked(g, uid)
         if why:
             return False, why, False
         if uid in g["winners"]:
             return False, "You already grabbed this one.", False
         if len(g["winners"]) >= g["winners_n"]:
-            return False, "Too slow — it's all gone!", False
+            return False, "Too slow, it's all gone!", False
         g["winners"].append(uid)
         g["entrants"][uid] = {"ts": time.time()}
         try:
@@ -30059,7 +30066,16 @@ async def _gw_component(interaction: discord.Interaction, parts: list[str]) -> N
                                 0x2ECC71 if ok else 0xE74C3C)
 
     if sub == "enter":
-        await reply(*await gw_enter(gid, uid))
+        ok, msg = await gw_enter(gid, uid)
+        if not ok:
+            await reply(ok, msg)
+            return
+        await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [
+            {"type": 10, "content": f"{emoji('check_mark')} {msg}"},
+            {"type": 1, "components": [{"type": 2, "style": 2, "label": "Leave giveaway", "custom_id": f"gw:leave:{gid}"}]}]}],
+            ephemeral=True)
+    elif sub == "leave":
+        await reply(*await gw_enter(gid, uid, leave=True))
     elif sub == "join":
         await reply(*await gw_join(gid, uid))
     elif sub == "grab":
@@ -30081,9 +30097,9 @@ async def _gw_component(interaction: discord.Interaction, parts: list[str]) -> N
         rows = sorted(((u, _gw_score(g, u) if live else g.get("scores", {}).get(u, 0))
                        for u in g["entrants"]), key=lambda x: -x[1])
         mine = next((i for i, (u, _) in enumerate(rows, 1) if u == uid), None)
-        body = ("\n".join(f"{i}. `{get_username(u)}` — **{s:,}**" for i, (u, s) in enumerate(rows[:10], 1))
+        body = ("\n".join(f"{i}. `{get_username(u)}` · **{s:,}**" for i, (u, s) in enumerate(rows[:10], 1))
                 or "-# Nobody has joined yet.")
-        foot = f"\n\n-# You're **#{mine}** of {len(rows)}." if mine else "\n\n-# You haven't joined yet."
+        foot = f"\n\n-# You're **#{mine:,}** of {len(rows):,}." if mine else ("\n\n-# You haven't joined yet." if live else "")
         await send_ephemeral_v2(interaction, f"### 📊 Hunt Race standings\n{body}{foot}", 0x3498DB)
 
 # ── /giveaway ─────────────────────────────────
@@ -30240,11 +30256,12 @@ async def giveaway_list_cmd(interaction: discord.Interaction):
                       if g["guild_id"] == interaction.guild_id and g["status"] == "active"),
                      key=lambda g: g["ends_ts"])
     if not running:
-        await send_ephemeral_v2(interaction, "### 🎁 Giveaways\nNothing is running here right now.", 0x3498DB)
+        await send_ephemeral_v2(interaction, "### 🎁 Giveaways\nNothing is running in this server right now. New ones show up in the channels here.", 0x3498DB)
         return
-    lines = [f"{GW_KINDS[g['kind']][0]} **{GW_KINDS[g['kind']][1].title()}** — {_gw_prize_text(g['prize'])} · "
-             f"ends <t:{int(g['ends_ts'])}:R> · [jump]({_gw_link(g)})" for g in running]
-    await send_ephemeral_v2(interaction, "### 🎁 Running here\n" + "\n".join(lines), 0x2ECC71)
+    lines = [f"{GW_KINDS[g['kind']][0]} **{GW_KINDS[g['kind']][1].capitalize()}:** {_clip(_gw_prize_text(g['prize']), 150)}\n"
+             f"-# ends <t:{int(g['ends_ts'])}:R> · " + ("you're in · " if user_id in g.get("entrants", {}) else "")
+             + f"[open it]({_gw_link(g)})" for g in running]
+    await send_ephemeral_v2(interaction, "### 🎁 Running in this server\n" + "\n".join(lines), 0x2ECC71)
 
 bot.tree.add_command(giveaway_group)
 
