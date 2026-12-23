@@ -473,9 +473,136 @@ def test_buttons_go_through_the_dispatcher():
 
 def test_command_group_shape_and_admin_gate():
     cmds = {c.name for c in app.giveaway_group.commands}
-    assert cmds == {"start", "drop", "guess", "race", "end", "cancel", "reroll", "list"}
+    assert cmds == {"start", "list"}
     for c in app.giveaway_group.commands:
         assert (c.name == "list") != bool(c.checks), c.name       # every management command is admin-gated
+
+
+class _Staff:
+    """An admin (or somebody else) pressing through the /giveaway panels."""
+    ADMIN = app.BOT_ADMIN_ID[0]
+
+    def __enter__(self):
+        self.h = tr.Harness()
+        self.h.__enter__()
+        self.out, self.modals = [], []
+
+        async def show(interaction, comps, **k):
+            interaction.response.done = True
+            self.out.append(json.dumps(comps, ensure_ascii=False))
+        app.smart_update_v2 = app.send_v2_followup = show
+        return self
+
+    def __exit__(self, *a):
+        self.h.__exit__(*a)
+
+    def it(self, uid, cid="x", values=None):
+        it = tr.FakeInteraction(uid, cid, values)
+        it.guild_id, it.channel_id = 1, 2
+
+        async def send_modal(m):
+            it.response.done = True
+            self.modals.append(m)
+        it.response.send_modal = send_modal
+        return it
+
+    async def click(self, act, values=None, uid=ADMIN):
+        await app._dispatch_component(self.it(uid, f"gwa:{act}:{self.ADMIN}", values))
+
+    def press(self, act, values=None, uid=ADMIN):
+        run(self.click(act, values, uid))
+        return self.out[-1] if self.out else ""
+
+    def fill(self, **texts):
+        m = self.modals[-1]
+        for k, v in texts.items():
+            m.fields[k]._value = v
+        for k, f in m.fields.items():
+            if k not in texts:
+                f._value = f.default or ""
+        run(m.on_submit(self.it(self.ADMIN)))
+        return self.out[-1]
+
+
+def test_every_kind_starts_from_the_form():
+    want = {"giveaway": ("Epic Crate", dict(amount="3", duration="1h30m", winners="10", min_level="25"), {"type": "crate", "amount": 3, "name": "Epic Crate"}),
+            "drop":     ("money", dict(amount="50k", duration="10m", winners="2"), {"type": "money", "amount": 50_000, "name": ""}),
+            "guess":    ("custom", dict(name="Discord Nitro", duration="2h", winners="3", range="5 - 500"), {"type": "custom", "amount": 1, "name": "Discord Nitro"}),
+            "race":     ("item", dict(name="smoke bomb", amount="2", duration="1d", winners="1", min_level="5"), {"type": "item", "amount": 2, "name": "Smoke Bomb"})}
+    for kind, (prize, fields, got) in want.items():
+        _reset()
+        app._gw_draft.clear()
+        with _Staff() as s:
+            run(next(c for c in app.giveaway_group.commands if c.name == "start").callback(s.it(s.ADMIN)))
+            assert '"label": "Start"' in s.out[-1]
+            s.press("start")                                       # nothing filled in yet
+            assert not app._giveaways
+            s.press("kind", [kind])
+            s.press("prize", [prize])
+            s.press("form")
+            assert set(s.modals[-1].fields) == set(fields), (kind, set(s.modals[-1].fields))
+            s.fill(**fields)
+
+            async def twice():
+                await asyncio.gather(s.click("start"), s.click("start"))
+            run(twice())
+        assert len(app._giveaways) == 1 and len(POSTS) == 1, kind      # a double press starts one
+        g = next(iter(app._giveaways.values()))
+        assert g["kind"] == kind and g["prize"] == got and g["winners_n"] == int(fields["winners"])
+        assert abs(g["ends_ts"] - time.time() - app._gw_parse_duration(fields["duration"])) < 30
+        assert g["min_level"] == int(fields.get("min_level", 1)) and g.get("range") == ([5, 500] if kind == "guess" else None)
+
+
+def test_the_form_keeps_the_old_limits():
+    _reset()
+    app._gw_draft.clear()
+    with _Staff() as s:
+        s.press("kind", ["race"])
+        s.press("form")
+        for fields, why in ((dict(amount="1k", winners="4"), "1 to 3 winners"), (dict(amount="1k", duration="20s"), "between 1 minute and 14 days"),
+                            (dict(amount="9999999999999999"), "capped"), (dict(amount="abc"), "isn't valid"), (dict(amount="1k", winners="many"), "winners")):
+            assert why in s.fill(**fields), fields
+            if "many" not in str(fields):
+                n = len(app._giveaways)
+                s.press("start")
+                assert len(app._giveaways) == n, fields
+            app._gw_draft.clear()
+            app._gw_draft_of(s.ADMIN)["kind"] = "race"
+        s.press("kind", ["guess"])
+        s.press("form")
+        assert "span at least 10" in s.fill(amount="1k", range="1 - 5")
+        assert "numbers" in s.fill(amount="1k", range="banana")
+    assert app._gw_range("-5 to 20") == (-5, 20) and app._gw_range("1-100") == (1, 100) and app._gw_range("7") is None
+
+
+def test_manage_from_the_list_and_only_admins_can():
+    _reset()
+    _users("71", "72")
+    g = _mk(winners=1)
+    run(app.gw_enter(g["id"], "71"))
+    run(app.gw_enter(g["id"], "72"))
+    other = _mk(guild_id=99)
+    lst = next(c for c in app.giveaway_group.commands if c.name == "list").callback
+    with _Staff() as s:
+        run(lst(s.it("71")))
+        assert "gwa:" not in "".join(s.out) and "Giveaway" in s.h.ephemerals[-1]        # a player only sees the list
+        run(lst(s.it(s.ADMIN)))
+        assert g["id"] in s.out[-1] and other["id"] not in s.out[-1]
+        n = len(s.out)
+        run(s.click(f"do_cancel:{g['id']}", uid="71"))
+        assert "Admins only" in s.h.ephemerals[-1] and g["status"] == "active" and len(s.out) == n
+        assert "End now" in s.press("pick", [g["id"]])
+        assert "Yes, cancel it" in s.press(f"cancel:{g['id']}") and g["status"] == "active"   # asks first
+        s.press(f"do_end:{g['id']}")
+        assert g["status"] == "ended" and len(g["winners"]) == 1
+        assert "extra winner" in s.out[-1]
+        s.press(f"reroll:{g['id']}")
+        assert len(g["winners"]) == 2
+        s.press(f"do_cancel:{other['id']}")                                          # another server's
+        assert other["status"] == "active"
+        g2 = _mk()
+        s.press(f"do_cancel:{g2['id']}")
+        assert g2["status"] == "cancelled" and "Nobody was paid" in s.out[-1]
 
 
 def _all_tests():

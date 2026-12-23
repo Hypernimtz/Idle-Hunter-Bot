@@ -3001,8 +3001,7 @@ def test_season_commands_menu_entry_leaderboard_and_banner_setting():
     with season_live():
         menu = json.dumps(app.build_menu_components(U, "Tester"), ensure_ascii=False)
         assert '"value": "season"' in menu and "Season of the Newborn" in menu and "level 2/50" in menu
-    bot_cmds = {c.name for c in app.bot_group.commands}
-    assert "seasonbanner" in bot_cmds
+    assert "admin:modal:season_picture" in json.dumps(app.build_admin_panel("1"))
     saved = []
     real = app._write_json_bg
     app._write_json_bg = lambda path, payload: saved.append(payload)

@@ -255,6 +255,56 @@ def test_tutorial_topics_have_a_button_that_leads_there():
             assert "Something went wrong" not in f.shown[-1]
 
 
+# ── /bot: what used to be subcommands ─────────────────────────
+def test_admin_panel_holds_the_old_bot_and_update_commands():
+    _new()
+    admin = app.BOT_ADMIN_ID[0]
+    tr._mk_user(admin)
+    keep = app.DEV_MAIL, list(app.UPDATE), app.SEASON_BANNER_URL
+    casts = []
+    real = app._broadcast_update, app.season_fetch_banner, app._write_json_bg
+
+    async def cast(entry):
+        casts.append(entry["title"])
+
+    async def fetch():
+        return None
+    app._broadcast_update, app.season_fetch_banner, app._write_json_bg = cast, fetch, lambda *a: None
+    try:
+        with Fake(admin=True) as f:
+            f.slash(app.admin_cmd, admin)
+            for cid in ("insp:home", "updadm:refresh", "admin:modal:dev_mail", "admin:modal:season_picture"):
+                assert f"{cid}:{admin}" in f.shown[-1], cid
+            assert {o[0] for o in app._ADMIN_SECTION_ACTIONS["player"]} >= {"ban", "unban", "warn"}
+            f.click(admin, f"admin:nav:info:{admin}")
+            assert f"insp:eco:money:{admin}" in f.shown[-1] and f"admin:modal:funnel:{admin}" in f.shown[-1]
+
+            def fill(cid, **vals):
+                f.click(admin, cid)
+                m = _fill(f.modals[-1], **vals)
+                run(m.on_submit(f.it(admin)))
+                run(asyncio.sleep(0))
+            fill(f"admin:modal:dev_mail:{admin}", msg_in="Hello hunters")
+            assert app.DEV_MAIL == "Hello hunters" and app.data[U]["mail_dev_content_read"] == ""
+            fill(f"admin:modal:season_picture:{admin}", url_in="")
+            assert "cleared" in f.shown[-1]
+            fill(f"admin:modal:funnel:{admin}", days_in="7")
+            assert "last 7 days" in f.shown[-1]
+            app.UPDATE[:] = [{"id": 1, "title": "Old", "message": "m", "moderator": admin, "date": 1}]
+            fill(f"updadm:add:{admin}", title_in="New", body_in="text", where_in="")
+            fill(f"updadm:add:{admin}", title_in="Very first", body_in="text", where_in="first")
+            assert [u["title"] for u in app.UPDATE] == ["Very first", "Old", "New"] and casts == ["New", "Very first"]
+            assert [u["id"] for u in app.UPDATE] == [1, 2, 3] and app.LATEST_UPDATE["title"] == "New"
+        with Fake() as f:                                    # not an admin
+            for cid in (f"admin:modal:dev_mail:{U}", f"updadm:add:{U}", f"insp:form:find:0:{U}", f"gwa:start:{U}"):
+                f.click(U, cid)
+                assert not f.modals and "Admins only" in f.shown[-1], cid
+        assert app.admin_cmd.checks and app.inspect_cmd.checks
+    finally:
+        app.DEV_MAIL, app.UPDATE[:], app.SEASON_BANNER_URL = keep
+        app._broadcast_update, app.season_fetch_banner, app._write_json_bg = real
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 

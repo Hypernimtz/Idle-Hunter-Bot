@@ -267,37 +267,72 @@ def test_commands_run_end_to_end_and_are_admin_gated():
     app.data["16"]["username"] = "Findme"
     _baseline("16")
     _change("16", "giveaway", lambda: app.data["16"].setdefault("ammo_inv", {}).__setitem__("Lead Ball", 77))
-    cmds = {c.name: c for c in app.inspect_group.commands}
-    assert set(cmds) == {"user", "log", "item", "who", "search", "export", "actions", "economy", "status", "bio"}
-    assert all(c.checks for c in cmds.values())                  # every one is admin-gated
-    out = []
+    assert app.inspect_cmd.checks                                # admin-gated
+    out, modals = [], []
 
     async def follow(interaction, comps, *, ephemeral=False):
         out.append(json.dumps(comps, ensure_ascii=False))
 
     async def eph(interaction, msg, color=0):
         out.append(msg)
+
+    def look(who):
+        run(app.inspect_cmd.callback(tr.FakeInteraction(ADMIN, "x"), who))
+        return out[-1]
+
+    def press(cid, values=None, uid=ADMIN):
+        it = tr.FakeInteraction(uid, cid, values)
+
+        async def send_modal(m):
+            it.response.done = True
+            modals.append(m)
+        it.response.send_modal = send_modal
+        run(app._dispatch_component(it))
+        return out[-1] if out else ""
+
+    def fill(*texts):
+        m = modals[-1]
+        for field, text in zip(m.inputs, texts):
+            field._value = text
+        run(m.on_submit(tr.FakeInteraction(ADMIN, "x")))
+        return out[-1]
     with tr.Harness():
-        app.send_v2_followup, app.send_ephemeral_v2 = follow, eph
-        it = lambda: tr.FakeInteraction(ADMIN, "x")
-        run(cmds["user"].callback(it(), "Findme"))
-        assert "Findme" in out[-1]
-        run(cmds["log"].callback(it(), "16", "ammo", "give", 7))
-        assert "Lead Ball" in out[-1]
-        run(cmds["item"].callback(it(), "16", "lead ball"))
-        assert "How they got it" in out[-1] and "giveaway" in out[-1]
-        run(cmds["who"].callback(it(), "Lead Ball", 7))
-        assert "Findme" in out[-1] and "giveaway" in out[-1]
-        run(cmds["who"].callback(it(), "Nothing Ever", 7))
-        assert "No recorded changes" in out[-1]
-        run(cmds["search"].callback(it(), "find", "level"))
-        assert "Findme" in out[-1]
-        run(cmds["search"].callback(it(), "zzzz", "level"))
-        assert "No players match" in out[-1]
-        run(cmds["user"].callback(it(), "no such person"))
-        assert "No player found" in out[-1]
-        run(cmds["actions"].callback(it(), "", 5))
-        assert out[-1]
+        app.send_v2_followup = app.smart_update_v2 = follow
+        app.send_ephemeral_v2 = eph
+        home = look(None)
+        assert all(f"insp:{x}:{ADMIN}" in home for x in ("form:find:0", "form:who:0", "form:actions:0", "eco:money", "status"))
+        card = look("Findme")
+        assert "Findme" in card and all(x in card for x in ("insp:log:open:16", "insp:item:16", "insp:bio:16", "insp:form:export:16"))
+        press(f"insp:log:open:16:{ADMIN}")
+        assert "Lead Ball" in press(f"insp:kind:16:{ADMIN}", ["ammo"])
+        press(f"insp:form:log:16:{ADMIN}")
+        found = fill("give", "7")
+        assert "Lead Ball" in found and "search `give`" in found and "last 7d" in found and "kinds: ammo" in found
+        assert "Lead Ball" in press(f"insp:item:16:{ADMIN}")     # what they hold, as a list
+        got = press(f"insp:itempick:16:{ADMIN}", ["Lead Ball"])
+        assert "How they got it" in got and "giveaway" in got
+        press(f"insp:form:item:16:{ADMIN}")
+        assert "How they got it" in fill("lead ball", "")
+        press(f"insp:form:who:0:{ADMIN}")
+        who = fill("Lead Ball", "7")
+        assert "Findme" in who and "giveaway" in who
+        assert "No recorded changes" in fill("Nothing Ever", "7")
+        app.data["16"]["bio"] = "rude words"
+        assert "rude words" in press(f"insp:bio:16:{ADMIN}")
+        assert "rude words" in press(f"insp:biodel:16:{ADMIN}") and app.data["16"]["bio"] == ""
+        press(f"insp:form:find:0:{ADMIN}")
+        assert "Findme" in fill("find")
+        assert "No players match" in fill("zzzz") and "No players match" in look("no such person")
+        press(f"insp:form:actions:0:{ADMIN}")
+        assert "clear_bio" in fill("clear_bio", "5")
+        assert "economy" in press(f"insp:eco:gems:{ADMIN}") and "Connection" in press(f"insp:status:{ADMIN}")
+        for i in range(3):                                       # several matches: a list to open one from
+            tr._mk_user(f"16{i}")
+            app.data[f"16{i}"]["username"] = f"twin{i}"
+        assert f"insp:pick:{ADMIN}" in look("twin") and "twin1" in press(f"insp:pick:{ADMIN}", ["161"])
+        n = len(modals)
+        assert "Admins only" in press(f"insp:form:find:0:{ADMIN}", uid="16") and len(modals) == n
+        assert "Admins only" in press(f"insp:bio:16:16", uid="16")
     line = app._insp_export_line(_log("16")[0][0])
     assert "ammo:Lead Ball" in line and "+77" in line and "giveaway" in line
 
@@ -315,9 +350,8 @@ def test_export_sends_the_whole_log_as_a_text_file():
         sent.update(kw)
     it = tr.FakeInteraction(ADMIN, "x")
     it.followup = SimpleNamespace(send=send)
-    cmd = next(c for c in app.inspect_group.commands if c.name == "export")
     with tr.Harness():
-        run(cmd.callback(it, "17", 7))
+        run(app._insp_export(it, "17", 7))
     text = sent["file"].fp.read().decode("utf-8")
     assert sent["ephemeral"] is True and sent["file"].filename == "ledger_17.txt"
     assert text.count("ammo:Iron Arrow") == 3 and "src0" in text and "src2" in text
@@ -380,7 +414,7 @@ def test_economy_dashboard_skips_testers_and_admin_sources():
     # exclusions are opt-out, so raw figures stay reachable
     raw = run(backend.economy_summary("money", exclude_admin=False))
     assert raw["minted_all"] > 5_000_000
-    text = run(app._economy_dashboard_text())
+    text = json.dumps(run(app.build_inspect_economy(ADMIN, "money")), ensure_ascii=False)
     assert "admin grant" not in text and "coinflip" not in text and "Excludes tester" in text
 
 

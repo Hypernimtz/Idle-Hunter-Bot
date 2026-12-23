@@ -229,24 +229,18 @@ def test_bio_is_a_blockquote_so_it_cannot_fake_panel_headings():
 def test_inspect_bio_reads_and_clears():
     d = _fresh("14")
     d["bio"] = "rude words"
-    cmd = next(c for c in app.inspect_group.commands if c.name == "bio")
-    assert cmd.checks
-    out = []
+    admin, out = app.BOT_ADMIN_ID[0], []
 
-    async def eph(interaction, text, color=0):
-        out.append(text)
-
-    async def opened(interaction, user):
-        return "14"
-    saved = (app.send_ephemeral_v2, app._insp_open)
-    app.send_ephemeral_v2, app._insp_open = eph, opened
-    try:
-        run(cmd.callback(tr.FakeInteraction("99", "x"), "14", False))
+    async def show(interaction, comps):
+        out.append(json.dumps(comps, ensure_ascii=False))
+    with tr.Harness() as h:
+        app.smart_update_v2 = show
+        run(tr._click("99", "insp:biodel:14:99"))                       # not staff
+        assert not out and "Admins only" in h.ephemerals[-1] and d["bio"]
+        run(tr._click(admin, f"insp:bio:14:{admin}"))
         assert "rude words" in out[-1] and d["bio"] == "rude words"
-        run(cmd.callback(tr.FakeInteraction("99", "x"), "14", True))
+        run(tr._click(admin, f"insp:biodel:14:{admin}"))
         assert d["bio"] == "" and "Removed" in out[-1] and "rude words" in out[-1]
-    finally:
-        app.send_ephemeral_v2, app._insp_open = saved
 
 
 def test_play_time_counts_active_gaps_and_skips_breaks():
