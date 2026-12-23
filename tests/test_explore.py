@@ -2248,6 +2248,13 @@ def test_there_is_no_generic_tree_any_more():
 
 def test_explore_pays_about_twice_classic_per_minute_through_a_per_tool_multiplier():
     assert app.EXPLORE_REWARD_MULT == 14 and app.EXPLORE_MULTI_GAIN == 0.5
+    d = _fresh()                                      # a vehicle only speeds up Quick Hunt, so Explore pays that much more with one
+    d["vehicle"] = "None"
+    assert app.explore_vehicle_mult(U) == 1.0
+    d["vehicle"] = "Hovercraft"
+    assert app.explore_vehicle_mult(U) == 1.8
+    d["vehicle"] = "Pickup Truck"
+    assert 1.2 < app.explore_vehicle_mult(U) < 1.4
     # one animal, a 2-catch tool (Longbow): 14 x 2
     d = _armed("Longbow", 20)
     with terrain(), still_world():

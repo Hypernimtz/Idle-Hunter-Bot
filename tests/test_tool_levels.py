@@ -56,6 +56,31 @@ def test_a_low_level_player_can_buy_any_tool_they_can_afford():
     assert "Cosmic RPG" in d["owned_tools"]
 
 
+def _buy_money(name):
+    with tr.Harness() as h:
+        run(app._dispatch_component_inner(tr.FakeInteraction(U, f"shop:tool_buy_money:{name}:{U}")))
+    return h
+
+
+def test_the_region_tools_can_be_earned_with_money_after_the_first_prestige():
+    tt._reset()
+    price = gd.TOOL_MONEY_PRICE["Dragon Cannon"]
+    d = tt._mk_user(U, level=1000, prestige=0, money=price + 5, gems=0)
+    _buy_money("Dragon Cannon")
+    assert "Dragon Cannon" not in d["owned_tools"] and d["money"] == price + 5      # not before the first prestige
+    d["prestige"] = 1
+    app._tool_shop_page[U] = 3
+    comps = app.build_shop_components(U, "tools")
+    assert f"shop:tool_buy_money:Dragon Cannon:{U}" in str(comps) and str(comps).count("'type':") <= 40
+    _buy_money("Cosmic RPG")                                                       # only the two that open the last regions
+    assert "Cosmic RPG" not in d["owned_tools"]
+    _buy_money("Dragon Cannon")
+    _buy_money("Dragon Cannon")
+    assert d["owned_tools"].count("Dragon Cannon") == 1 and d["money"] == 5 and d["gems"] == 0
+    assert app.can_hunt_biome("Dragon Cannon", "abyssal_depths") and app.can_hunt_biome("Celestial Lance", "abyssal_depths")
+    assert app.can_hunt_biome("Dragon Cannon", "celestial_peaks")
+
+
 def test_the_shop_list_shows_buy_buttons_not_level_locks():
     tt._reset()
     tt._mk_user(U, level=10, money=10 ** 9)

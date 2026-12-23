@@ -7,6 +7,7 @@ Runs without pytest:  python tests/test_quest_balance.py
 """
 import asyncio
 import os
+import random
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -195,6 +196,60 @@ def test_sell_quest_targets_are_sized_in_catches_of_the_players_biome():
         assert q1["target"] < 100_000
         q1000 = gd.generate_quest(t, 1000)
         assert q1000["target"] > 50 * q1["target"]
+
+
+def _quest_day_money(**kw):
+    """Average ◈ of a full day of daily quests for a player, and their own hunting income per minute."""
+    total = 0
+    for i in range(60):
+        tt._reset()
+        d = tt._mk_user(U, **kw)
+        random.seed(i)
+        app.quest_daily_roll_if_needed(U)
+        total += sum(q["money_reward"] for q in d["quests"])
+    return total / 60, app.hunt_income_per_min(U)
+
+
+def test_a_day_of_daily_quests_is_worth_about_five_minutes_of_your_own_hunting():
+    for kw in ({"level": 1}, {"level": 300, "tool": "Hunting Rifle", "owned_tools": ["Hunting Rifle"]},
+               {"level": 1000, "prestige": 20, "tool": "Cosmic RPG", "owned_tools": ["Cosmic RPG"], "vehicle": "Hovercraft"}):
+        money, income = _quest_day_money(**kw)
+        assert 4.5 <= money / income <= 7, (kw, money / income)
+
+
+def test_daily_quest_money_is_fixed_when_the_quest_is_made():
+    tt._reset()
+    d = tt._mk_user(U, level=50)
+    app.quest_daily_roll_if_needed(U)
+    before = [q["money_reward"] for q in d["quests"]]
+    d["level"], d["prestige"], d["owned_tools"] = 1000, 20, ["Cosmic RPG"]
+    app.quest_daily_roll_if_needed(U)
+    assert [q["money_reward"] for q in d["quests"]] == before
+
+
+def test_potions_and_ammo_do_not_raise_the_income_rewards_are_sized_with():
+    tt._reset()
+    d = tt._mk_user(U, level=300, tool="Hunting Rifle", owned_tools=["Hunting Rifle"])
+    base, sell = app.hunt_income_per_min(U), app.get_total_boosts(U)["sell"]
+    app._append_temp_boost(d, "sell", 50, 60)
+    d["ammo_inv"], d["equipped_ammo"] = {"Silver Bullet": 100}, "Silver Bullet"
+    assert app.get_total_boosts(U)["sell"] > sell
+    assert app.hunt_income_per_min(U) == base
+
+
+def test_good_ammo_keeps_its_edge_at_high_prestige():
+    for p in (20, 50, 100):
+        tt._reset()
+        d = tt._mk_user(U, level=1000, prestige=p, tool="Cosmic RPG", owned_tools=["Cosmic RPG"])
+        sell = {}
+        for ammo in ("Star Slug", "Celestial Core"):
+            d["equipped_ammo"] = ammo
+            sell[ammo] = 100 + app.get_total_boosts(U)["sell"]
+        assert 1.17 <= sell["Celestial Core"] / sell["Star Slug"] <= 1.23, (p, sell)
+    d["prestige"] = 0
+    assert app.ammo_sell_boost(U, "Celestial Core") == gd.AMMO["Celestial Core"]["boost_sell"]
+    d["prestige"] = 50
+    assert app.ammo_sell_boost(U, "Nuke") == gd.AMMO["Nuke"]["boost_sell"]
 
 
 def _all_tests():

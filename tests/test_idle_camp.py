@@ -109,7 +109,7 @@ def test_camp_rations_cover_only_the_next_fifteen_catches():
         random.random = real
     one = base / 40
     expect = one * 25 + one * 15 * (1 + gd.CAMP_RATIONS_BONUS)
-    assert abs(res["total_val"] - expect) <= 40, (res["total_val"], expect)      # not the whole haul
+    assert abs(res["total_val"] - expect) <= 40 * app.IDLE_HAUL_VALUE_X, (res["total_val"], expect)      # not the whole haul
     assert res["ration_bonus"] == 15 and d["_camp_rations"] == 0
 
 
@@ -174,14 +174,14 @@ def test_passive_hunting_ignores_equipped_ammo_bonuses():
                                          "ammo_xp": 40, "crate_luck": 0}
     try:
         d["idle"]["haul"] = ["Red Fox"]
-        assert app.idle_haul_sell_value(U) == int(gd.ANIMAL_DATA["Red Fox"]["value"] * (1 + 40 / 100))
+        assert app.idle_haul_sell_value(U) == int(gd.ANIMAL_DATA["Red Fox"]["value"] * (1 + 40 / 100)) * app.IDLE_HAUL_VALUE_X
         r = random.random
         random.random = lambda: 0.99
         try:
             res = app.collect_idle_haul(U)
         finally:
             random.random = r
-        assert res["total_val"] == int(gd.ANIMAL_DATA["Red Fox"]["value"] * 1.40)
+        assert res["total_val"] == int(gd.ANIMAL_DATA["Red Fox"]["value"] * 1.40) * app.IDLE_HAUL_VALUE_X
     finally:
         app.get_total_boosts = real
 
@@ -204,6 +204,28 @@ def test_the_camp_only_speeds_regen_when_you_have_stopped_hunting():
     assert app.player_is_resting(U)
     d["idle"]["active"] = False
     assert not app.player_is_resting(U)
+
+
+def test_a_full_haul_is_worth_about_ten_minutes_of_hunting_and_storage_pays_back():
+    for level, tool, vehicle, biome, ups in ((300, "Hunting Rifle", "Rowboat", "swamp", 6),
+                                             (1000, "Cosmic RPG", "Hovercraft", "celestial_peaks", 15)):
+        total = 0
+        for i in range(20):
+            random.seed(i)
+            d = _camp(hunters=12, prestige=5, tool=tool, vehicle=vehicle)
+            d["level"], d["owned_tools"] = level, [tool]
+            d["idle"].update(camp_biome=biome, capacity_upgrades=ups, started_at=1.0)
+            total += app.collect_idle_haul(U)["total_val"] / 20
+        assert 7 <= total / app.hunt_income_per_min(U) <= 13, (tool, total / app.hunt_income_per_min(U))
+        gain_per_haul = total * app.IDLE_CAPACITY_PER_UPGRADE / app.idle_capacity(U)
+        assert app.idle_capacity_upgrade_cost(ups - 1) <= 14 * gain_per_haul
+
+
+def test_camp_records_and_xp_keep_their_ordinary_size():
+    res = _value_of_collect(["Red Fox"])
+    fox = gd.ANIMAL_DATA["Red Fox"]
+    assert app.data[U]["record"]["Red Fox"]["best"] * app.IDLE_HAUL_VALUE_X == res["total_val"]
+    assert res["total_xp"] <= fox["xp"] * 2
 
 
 def _all_tests():

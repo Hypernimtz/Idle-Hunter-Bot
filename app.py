@@ -128,9 +128,9 @@ from game_data import (
     QUEST_TEMPLATES, QUEST_TIERS, QUESTS_PER_DAY, QUESTS_MAX,
     WEEKLY_QUEST_TEMPLATES, QUESTS_PER_WEEK, WEEKLY_QUESTS_MAX, DAILY_QUEST_MILESTONES,
     DAILY_QUEST_WEEKLY_TARGET, DAILY_QUEST_WEEKLY_GEMS,
-    generate_quest, roll_daily_quests, roll_weekly_quests, get_quest_tier,
+    LODGE_MIN_LEVEL, LODGE_STAGES, lodge_price, lodge_name, TOOL_MONEY_PRICE, TOOL_MONEY_PRESTIGE, generate_quest, daily_quest_money, biome_catch_value, roll_daily_quests, roll_weekly_quests, get_quest_tier,
     # Tribe progression
-    TRIBE_XP_HUNT, TRIBE_XP_HUNT_CAP_DAY, TRIBE_XP_DAILY, TRIBE_XP_TASK,
+    TRIBE_XP_HUNT, TRIBE_XP_HUNT_CAP_DAY, TRIBE_XP_HUNT_SLOW_EVERY, TRIBE_XP_HUNT_SLOW_CAP_DAY, TRIBE_XP_DAILY, TRIBE_XP_TASK,
     TRIBE_XP_TASK_CAP_DAY, TRIBE_XP_CONTRACT, TRIBE_LEVEL_CAP, tribe_xp_to_next,
     SHOP_ITEM_RENAMES, tribe_member_cap, TRIBE_UNLOCK_CONTRACTS, TRIBE_RECRUIT_PROBATION_H,
     TRIBE_REJOIN_COOLDOWN_H, TRIBE_CONTRACT_MIN_GROUP, TRIBE_LOG_MAX, TRIBE_CONTRACTS,
@@ -342,7 +342,8 @@ def myth_repeat_bounty_range(creature: str) -> tuple[int, int]:
 MYTH_XP_MULT             = 3.0   # mythic kills should out-XP a lucky danger-encounter roll
 MYTH_WIN_HEAL_PCT        = 0.35  # a kill patches you up: +35% of max HP, so a win doesn't mean a medkit bill
 PRESTIGE_MIN_LEVEL    = 1000
-PRESTIGE_MIN_MONEY    = 1_000_000_000
+PRESTIGE_MIN_MONEY    = 1_000_000_000      # the first prestige; see prestige_cost for the later ones
+PRESTIGE_COST_STEP    = PRESTIGE_MIN_MONEY // 10   # each prestige you have adds this much to the next one
 VERIFY_MAX_FAILS      = 5       # wrong /verify codes in a row before a temporary lockout
 VERIFY_LOCK_SECONDS   = 300
 PRESTIGE_BOOST_PER    = 20      # permanent +% Luck / Sell / XP per prestige
@@ -1048,6 +1049,29 @@ def hunt_cooldown_s(user_id: str) -> float:
     any event, never under 1s. The outer rate limiter and run_hunt both use this one number."""
     cd = get_total_boosts(user_id).get("cd", 0)
     return max(1.0, (HUNT_COOLDOWN - cd) * ev_hunt_cd_mult())
+
+HUNT_CLICK_SEC = 1.5     # time a Quick Hunt takes on top of its cooldown: the click itself plus the odd fight
+
+def hunt_income_per_min(user_id: str) -> float:
+    """What this player's own Quick Hunt earns per minute (◈), from what lasts: the best region their level and best owned
+    tool open, that tool's catches, vehicle, and personal + tribe + prestige boosts. Ammo, potions and trophies are left
+    out, so nobody can switch one on for a moment to raise a reward sized with this."""
+    d     = data[user_id]
+    tier  = best_tool_tier(user_id)
+    biome = next((b for b, lvl in reversed(BIOME_LEVELS) if d.get("level", 1) >= lvl and BIOME_TOOL_TIER.get(b, 1) <= tier),
+                 BIOME_LEVELS[0][0])
+    tool  = max([t for t in d.get("owned_tools", []) if t in TOOLS] + [d.get("tool", "Bare Hands")], key=get_tool_tier)
+    b     = get_total_boosts(user_id)
+    sell  = b.get("p_sell", 0) + b.get("t_sell", 0) + b.get("prestige_b", 0)
+    luck  = b.get("p_luck", 0) + b.get("t_luck", 0) + b.get("prestige_b", 0) + TOOLS.get(tool, {}).get("boost_luck", 0)
+    cd    = max(1.0, HUNT_COOLDOWN - VEHICLES.get(d.get("vehicle"), {}).get("boost_cd", 0))
+    return (biome_catch_value(biome) * TOOLS.get(tool, {}).get("multi_catch", 1) * ACTIVE_HUNT_SELL_MULT
+            * (1 + sell / 100) * (1 + 2 * rare_catch_chance(luck)) * 60 / (cd + HUNT_CLICK_SEC))
+
+def explore_vehicle_mult(user_id: str) -> float:
+    """A vehicle shortens only the Quick Hunt wait, so Explore's pay grows by what that is worth: about 2x Quick Hunt per
+    minute with every vehicle (x1 without one, x1.8 with a Hovercraft)."""
+    return (HUNT_COOLDOWN + HUNT_CLICK_SEC) / (min(HUNT_COOLDOWN, hunt_cooldown_s(user_id)) + HUNT_CLICK_SEC)
 
 # ── CRATE LEVELS ──  Crate money scales with level, and a crate is worth what it was worth when you GOT it, so saving
 # crates up pays nothing extra. d["crate_lv"] = {crate: {level: count}}. Only level-ups raise a level, so it is enough
@@ -3761,6 +3785,15 @@ def consume_ammo(user_id: str, ammo_name: str, count: int) -> bool:
         del inv[ammo_name]
     return True
 
+AMMO_SELL_PER_PRESTIGE = 0.15    # an ammo's Sell bonus grows this much (of itself) per prestige, so good ammo keeps
+                                 # its ~20% edge over the cheapest instead of drowning in the prestige bonus
+
+def ammo_sell_boost(user_id: str, ammo_name: str | None) -> int:
+    """The Sell % this ammo gives this player. The Nuke's stays as it is."""
+    a = AMMO.get(ammo_name or "", {})
+    grow = 1 if a.get("ammo_type") == "nuke_only" else 1 + AMMO_SELL_PER_PRESTIGE * data[user_id].get("prestige", 0)
+    return round(a.get("boost_sell", 0) * grow)
+
 def get_ammo_boosts(user_id: str) -> dict:
     ammo_name = get_equipped_ammo(user_id)
     if not ammo_name:
@@ -3768,7 +3801,7 @@ def get_ammo_boosts(user_id: str) -> dict:
     a = AMMO.get(ammo_name, {})
     return {
         "luck": a.get("boost_luck", 0),
-        "sell": a.get("boost_sell", 0),
+        "sell": ammo_sell_boost(user_id, ammo_name),
         "xp":   a.get("boost_xp",   0),
     }
 
@@ -4609,12 +4642,15 @@ async def award_tribe_xp(uid: str, source: str, *, catches: int = 0, biome: str 
         _ensure_tribe_fields(td)
         cnt = _tribe_day_counters(uid)
 
-        amount = 0
+        amount = slow = 0
         if source == "hunt":
             room = max(0, TRIBE_XP_HUNT_CAP_DAY - cnt["hunts"])
             amount = min(TRIBE_XP_HUNT, room)
             if amount:
                 cnt["hunts"] += amount
+            elif cnt.get("slow", 0) < TRIBE_XP_HUNT_SLOW_CAP_DAY * TRIBE_XP_HUNT_SLOW_EVERY:
+                cnt["slow"] = cnt.get("slow", 0) + 1                       # past the cap: a slower trickle of XP (no chest points)
+                slow = int(cnt["slow"] % TRIBE_XP_HUNT_SLOW_EVERY == 0)
         elif source == "daily":
             if not cnt.get("daily"):
                 amount = TRIBE_XP_DAILY
@@ -4678,6 +4714,7 @@ async def award_tribe_xp(uid: str, source: str, *, catches: int = 0, biome: str 
                 _tribe_log(td, f"{emoji('check_mark')} Contract complete: **{ct['label']}** (+{TRIBE_XP_CONTRACT[i]} tribe XP"
                                + (f", +{_thu} Tribe Thursday" if _thu else "") + ")")
 
+        amount += slow
         if amount > 0:
             td["xp"] += amount
             td["contrib_lifetime"][uid] = td["contrib_lifetime"].get(uid, 0) + amount
@@ -6017,6 +6054,10 @@ def add_personal_boost(user_id: str, stat: str, amount: int) -> None:
     cur = b.get(stat, 0)
     b[stat] = cur if cur >= MAX_PERSONAL_BOOST else min(MAX_PERSONAL_BOOST, cur + amount)
 
+def prestige_cost(prestige: int) -> int:
+    """◈ needed to go from `prestige` to the next one: 1B, 1.1B, 1.2B ... The only place this is worked out."""
+    return PRESTIGE_MIN_MONEY + PRESTIGE_COST_STEP * max(0, int(prestige))
+
 def get_prestige_boost(user_id: str) -> int:
     return data[user_id].get("prestige", 0) * PRESTIGE_BOOST_PER
 
@@ -6515,6 +6556,10 @@ IDLE_CAPACITY_PER_UPGRADE  = 12
 IDLE_MAX_CAPACITY_UPGRADES = 15     # -> up to 195 slots
 IDLE_MAX_HUNTERS           = 12
 IDLE_BASE_CATCH_RATE       = 4.0    # catches / hour / hunter in a tier-1 biome
+IDLE_HAUL_VALUE_X          = 11     # ◈ (not XP) per camp animal, in ordinary catches: a full haul is worth about 10 minutes of the
+                                    # player's own hunting at every stage, because storage grows along with catches per hunt
+IDLE_STORAGE_COST          = 25_000 # first storage upgrade; each next one costs IDLE_STORAGE_COST_GROWTH times more
+IDLE_STORAGE_COST_GROWTH   = 1.65
 
 def biome_level(biome: str) -> int:
     return next((lvl for k, lvl in BIOME_LEVELS if k == biome), 1)
@@ -6528,7 +6573,7 @@ def idle_capacity(user_id: str) -> int:
     return int((IDLE_BASE_CAPACITY + up * IDLE_CAPACITY_PER_UPGRADE) * ev_idle_cap_mult() * troph_mult)
 
 def idle_capacity_upgrade_cost(current_upgrades: int) -> int:
-    return 25_000 * (2 ** current_upgrades)
+    return int(round(IDLE_STORAGE_COST * IDLE_STORAGE_COST_GROWTH ** current_upgrades, -3))
 
 def best_tool_tier(user_id: str) -> int:
     """The highest tool tier you own (or hold): the camp uses this, so swapping weapons never changes camp output."""
@@ -6565,6 +6610,8 @@ def idle_camp_extras(user_id: str) -> str:
     if wb:
         bits.append("👋 Welcome back: " + " · ".join(wb) + ".")
     met = idle.get("visitors_met", 0)
+    if lodge_line(user_id):
+        bits.append(lodge_line(user_id))
     deco = [n for need, n in IDLE_DECORATIONS if met >= need]
     if deco:
         bits.append("Camp: " + ", ".join(deco))
@@ -6595,6 +6642,37 @@ def idle_visitor_collect(user_id: str) -> str:
     new = [n for need, n in IDLE_DECORATIONS if idle["visitors_met"] == need]
     mark_user_dirty(user_id)
     return f"🧳 **{v['name']}** {v['gift']} — you receive {gift}." + (f"\n-# New camp decoration: {new[0]}" if new else "")
+
+
+def lodge_line(user_id: str) -> str:
+    """"🏡 Log Cabin · Lodge Lv 6", or "" before the first level."""
+    lv = int(data.get(user_id, {}).get("lodge", 0) or 0)
+    return f"{lodge_name(lv)} · Lodge Lv **{lv:,}**" if lv > 0 else ""
+
+
+def _lodge_button(user_id: str) -> list:
+    d = data[user_id]
+    if not (d.get("lodge") or d.get("prestige", 0) or d.get("level", 1) >= LODGE_MIN_LEVEL):
+        return []
+    return [{"type": 2, "style": 2, "label": "Lodge", "emoji": {"name": "🏡"}, "custom_id": f"idle:lodge:{user_id}"}]
+
+
+def build_lodge_components(user_id: str) -> list:
+    d, lv = data[user_id], int(data[user_id].get("lodge", 0) or 0)
+    price = lodge_price(lv)
+    nxt   = next(((need, n) for need, n in LODGE_STAGES if need > lv), None)
+    body  = (f"### 🏡 Camp Lodge\n{lodge_line(user_id) or 'Nothing built yet.'}\n"
+             f"-# Shown on your camp and your profile, and kept when you prestige. It is only for show: it gives no bonuses.\n"
+             + (f"-# Next look: **{nxt[1]}** at Lv {nxt[0]}\n" if nxt else "")
+             + f"-# Balance: **◈ {d['money']:,}**")
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": body},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [
+            {"type": 2, "style": 1, "label": f"Build Lv {lv + 1:,} (◈ {_short_num(price)})", "disabled": d["money"] < price,
+             "custom_id": f"idle:lodge_buy:{lv}:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Back to Camp", "custom_id": f"idle:camp:{user_id}"}]},
+    ]}]
 
 
 def idle_camp_biome(user_id: str) -> str:
@@ -6678,7 +6756,7 @@ def idle_haul_sell_value(user_id: str) -> int:
     """Approximate ◈ value of the current haul (before rare rolls)."""
     b = get_total_boosts(user_id)
     sell_boost = b["sell"] - b["ammo_sell"]
-    return sum(int(ANIMAL_DATA.get(a, {}).get("value", 0) * (1 + sell_boost / 100))
+    return sum(int(ANIMAL_DATA.get(a, {}).get("value", 0) * (1 + sell_boost / 100)) * IDLE_HAUL_VALUE_X
               for a in data[user_id]["idle"].get("haul", []))
 
 def idle_seconds_until_full(user_id: str) -> float:
@@ -6742,9 +6820,10 @@ def collect_idle_haul(user_id: str) -> dict:
             trophy_heal(user_id, "perfect_catch_hp_restore")   # Chupacabra: Hollow Fang (rate-limited)
         sell_value = int(sell_value * _sell_ev)
         xp_earned  = int(xp_earned * _xp_ev)
-        total_val += sell_value; total_xp += xp_earned
         data[user_id]["inv"].append(animal)
-        record_catch(user_id, animal, "Idle Camp", sell_value)
+        record_catch(user_id, animal, "Idle Camp", sell_value)     # records keep the ordinary catch value
+        sell_value *= IDLE_HAUL_VALUE_X
+        total_val += sell_value; total_xp += xp_earned
         e = per_animal.setdefault(animal, {"count": 0, "rare": 0, "value": 0, "xp": 0})
         e["count"] += 1; e["value"] += sell_value; e["xp"] += xp_earned
         if is_rare:
@@ -8263,7 +8342,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
 
         if forced_animal:                                       # Explore: paid per tool point, shared out over what one shot hit
             _n = max(1, len(_forced))
-            _pm = (EXPLORE_REWARD_MULT * TOOLS.get(tool_name, {}).get("multi_catch", 1)
+            _pm = (EXPLORE_REWARD_MULT * explore_vehicle_mult(user_id) * TOOLS.get(tool_name, {}).get("multi_catch", 1)
                    * (1 + EXPLORE_MULTI_GAIN * (_n - 1)) / _n)
         else:
             _pm = 1
@@ -11901,7 +11980,7 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     explore_x = 0
     if from_explore:                                  # a hard-won Explore catch never pays less than an ordinary Explore catch
         _tool = data[user_id].get("tool", "Bare Hands")
-        explore_x = (EXPLORE_REWARD_MULT * TOOLS.get(_tool, {}).get("multi_catch", 1)
+        explore_x = (EXPLORE_REWARD_MULT * explore_vehicle_mult(user_id) * TOOLS.get(_tool, {}).get("multi_catch", 1)
                      / max(1, int(fight_.get("explore_hits", 1))))
         mult    = max(mult, explore_x * (1 + healthy_bonus) * bonus_mult)
         xp_mult = max(xp_mult, explore_x * (1 + healthy_bonus) * bonus_mult)
@@ -13114,7 +13193,7 @@ def get_badge_display(user_id: str) -> str:
         parts.append(ico if ico else f"`{bdef['abbr']}{'🏆' if tier == 2 else '🥇'}`")
     for badge_key in _special_badge_keys(user_id):
         ico = badge_emoji(badge_key, 1)
-        parts.append(ico if ico else f"`{SPECIAL_BADGES[badge_key]['abbr']}★`")
+        parts.append((ico if ico else f"`{SPECIAL_BADGES[badge_key]['abbr']}★`") + season_badge_stars(user_id, badge_key))
     return " ".join(parts) if parts else ""
 
 def _badge_tier(user_id: str, badge_key: str) -> int:
@@ -13801,6 +13880,8 @@ def build_profile_components(user_id: str, display_name: str,
     _ks_line       = keepsake_line(user_id)
     if _ks_line:
         gem_disp  += f"{_ks_line}\n"            # event keepsakes (profile decorations)
+    if lodge_line(user_id):
+        gem_disp  += f"{lodge_line(user_id)}\n"
     _ex_line       = explore_keepsake_line(user_id)
     if _ex_line:
         gem_disp  += f"{_ex_line}\n"            # region decorations, map souvenirs, stamps and candy (each line labelled)
@@ -15237,7 +15318,7 @@ def build_equip_components(user_id: str) -> list:
                 "",
                 f"{ammo_emoji(equipped_ammo)} **{equipped_ammo}** ×{ammo_count}",
                 f"{USER_EMOJIS['luck_boost']} +{a_info_eq.get('boost_luck',0)}% · "
-                f"{USER_EMOJIS['sell_boost']} +{a_info_eq.get('boost_sell',0)}% · "
+                f"{USER_EMOJIS['sell_boost']} +{ammo_sell_boost(user_id, equipped_ammo)}% · "
                 f"{USER_EMOJIS['xp_boost']} +{a_info_eq.get('boost_xp',0)}%",
             ]
         else:
@@ -15424,6 +15505,9 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                 cur_icon   = emoji('gem') if is_gems else "◈"
                 status_line = f"{cur_icon} {_shop_price_str(_pr)}"
                 _need_lv = tool_min_level(name)
+                if name in TOOL_MONEY_PRICE:
+                    status_line += (f" or ◈ {_short_num(TOOL_MONEY_PRICE[name])}"
+                                    + ("" if d.get("prestige", 0) >= TOOL_MONEY_PRESTIGE else f" from Prestige {TOOL_MONEY_PRESTIGE}"))
                 if d.get("level", 1) < _need_lv:
                     detail_line = f"Unlocks at **level {_need_lv:,}** (you're level {d.get('level', 1):,})."
                     acc_label, acc_style, acc_dis = f"Lv {_need_lv:,}", 2, True
@@ -15451,6 +15535,12 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                 "components": [{"type": 10, "content": content}],
                 "accessory": accessory,
             })
+            if (not already and name in TOOL_MONEY_PRICE and d.get("prestige", 0) >= TOOL_MONEY_PRESTIGE
+                    and d.get("level", 1) >= tool_min_level(name)):
+                item_sections.append({"type": 1, "components": [
+                    {"type": 2, "style": 1, "label": f"Buy for ◈ {_short_num(TOOL_MONEY_PRICE[name])}",
+                     "custom_id": f"shop:tool_buy_money:{name}:{user_id}",
+                     "disabled": d["money"] < TOOL_MONEY_PRICE[name]}]})
         page_nav_row = {"type": 1, "components": [
             {"type": 2, "style": 2, "label": "◀ Prev",
              "custom_id": f"shop:tool_prev:{user_id}", "disabled": page == 0},
@@ -15491,7 +15581,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
             _pr       = ev_price(a['price'], currency=a["currency"])
             ps        = (f"◈ {_shop_price_str(_pr)}/shot" if a["currency"] == "money"
                          else f"{emoji('gem')} {_shop_price_str(_pr)}/shot")
-            boosts_s  = f"+{a['boost_luck']}% Luck · +{a['boost_sell']}% Sell · +{a['boost_xp']}% XP"
+            boosts_s  = f"+{a['boost_luck']}% Luck · +{ammo_sell_boost(user_id, name)}% Sell · +{a['boost_xp']}% XP"
             content   = (
                 f"### {a['emoji']} {name}\n"
                 f"Owned: **{owned_qty}** · {ps}\n"
@@ -15717,7 +15807,7 @@ TUTORIAL_GUIDE: list[tuple[str, str]] = [
     ("Prestige", (
         f"### {emoji('prestige')} Prestige is the endgame!\n"
         "Hit Level 1,000 and ◈ 1B? You can `/prestige` for a "
-        "**permanent +20% to all boosts**.\n"
+        "**permanent +20% to all boosts**. Each prestige costs ◈ 100M more than the last.\n"
         "-# Tribe, badges, titles and all your gems are kept on prestige — level, gear, "
         "boosts and materials reset."
     )),
@@ -16412,7 +16502,7 @@ def build_idle_components(user_id: str) -> list:
                  "custom_id": f"idle:collect:{user_id}"}]})
         rows.append({"type": 1, "components": [
             {"type": 2, "style": 1, "label": f"👤 Hire Hunter (◈ {_short_num(first_cost)})",
-             "custom_id": f"idle:hire:{user_id}"}]})
+             "custom_id": f"idle:hire:{user_id}"}, *_lodge_button(user_id)]})
         rows.append(_idle_biome_select(user_id))
         rows.append(_back_row(user_id))
         return [{"type": 17, "accent_color": accent, "spoiler": False, "components": [
@@ -16460,6 +16550,7 @@ def build_idle_components(user_id: str) -> list:
     if idle.get("visitor"):
         btns.append({"type": 2, "style": 3, "label": "Welcome Visitor", "emoji": {"name": "🧳"},
                      "custom_id": f"idle:visitor:{user_id}"})
+    btns += _lodge_button(user_id)
     return [{"type": 17, "accent_color": accent, "spoiler": False, "components": [
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
@@ -16784,13 +16875,15 @@ def build_prestige_components(user_id: str) -> list:
     parked   = " and ".join(([f"**{tickets:,}** lottery ticket{'s' if tickets != 1 else ''}"] if tickets else [])
                             + ([f"**{listed}** market listing{'s' if listed != 1 else ''}"] if listed else []))
     lvl_ok   = level >= PRESTIGE_MIN_LEVEL
-    money_ok = money >= PRESTIGE_MIN_MONEY
+    cost     = prestige_cost(current)
+    money_ok = money >= cost
     body = (
         f"### {emoji('prestige')} Prestige {next_p}\n"
         f"Current: **Prestige {current}** (+{current * PRESTIGE_BOOST_PER}% all boosts)\n\n"
         f"**Requirements:**\n"
         f"-# {emoji('check_mark') if lvl_ok else emoji('cross_mark')} Level **{PRESTIGE_MIN_LEVEL:,}** (you: {level:,})\n"
-        f"-# {emoji('check_mark') if money_ok else emoji('cross_mark')} **◈ {PRESTIGE_MIN_MONEY:,}** (you: ◈ {money:,})\n\n"
+        f"-# {emoji('check_mark') if money_ok else emoji('cross_mark')} **◈ {cost:,}** (you: ◈ {money:,})\n"
+        f"-# Every prestige costs a little more: the one after this needs ◈ {prestige_cost(next_p):,}.\n\n"
         f"**Reward:** gain **+{PRESTIGE_BOOST_PER}%** permanent Luck, Sell & XP — new total **+{boost}%**\n"
         + (f"{emoji('warning')} You have **{unclaimed}** finished quest{'s' if unclaimed != 1 else ''} you haven't claimed — "
            f"claim {'them' if unclaimed != 1 else 'it'} first, quests are cleared when you prestige.\n" if unclaimed else "")
@@ -17239,6 +17332,11 @@ def quest_daily_roll_if_needed(user_id: str):
     level  = d.get("level", 1)
     new_qs = roll_daily_quests(level, existing_templates, _quest_tool_tier(user_id), explore=explore_enabled(user_id))
  
+    # Money is sized to what the player earns by hunting and fixed here, so claiming later pays nothing extra
+    income = hunt_income_per_min(user_id)
+    for q in new_qs:
+        q["money_reward"] = max(q["money_reward"], daily_quest_money(q["template"], income))
+
     # Never exceed cap
     new_qs = new_qs[:slots_free]
     d["quests"].extend(new_qs)
@@ -18685,7 +18783,8 @@ def build_tribe_components(user_id: str, tribe_name: str,
                 for uid, v in rows)
         content = (
             f"### {TRIBE_EMOJIS['tribe']} {tribe_name} — Contributions\n"
-            f"-# Tribe XP each member has banked. Your own row is marked ▸.\n\n"
+            f"-# Tribe XP each member has banked. Your own row is marked ▸.\n"
+            f"-# Your first {TRIBE_XP_HUNT_CAP_DAY} hunts a day give 1 XP each, then 1 XP per {TRIBE_XP_HUNT_SLOW_EVERY} hunts (up to {TRIBE_XP_HUNT_SLOW_CAP_DAY} more).\n\n"
             f"**This week** ({td['week']['tag']})\n{_rows(wk)}\n\n"
             f"**Lifetime**\n{_rows(life)}"
         )
@@ -22585,7 +22684,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if parts[1] == "tool_noop":
             return
 
-        if parts[1] == "tool_buy_acc":
+        if parts[1] in ("tool_buy_acc", "tool_buy_money"):
             tool_name = parts[2]
             if tool_name not in TOOLS:
                 await send_ephemeral_v2(interaction, "Unknown tool.", 0xE74C3C)
@@ -22594,6 +22693,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 await send_ephemeral_v2(interaction, "Already owned.", 0xE74C3C)
                 return
             t = TOOLS[tool_name]
+            by_money = parts[1] == "tool_buy_money"
+            if by_money and tool_name not in TOOL_MONEY_PRICE:
+                return
+            cur, price = ("money", TOOL_MONEY_PRICE[tool_name]) if by_money else (t["currency"], t["price"])
             async with user_transaction(owner_id):
                 # Re-check ownership under the lock (double-click guard).
                 if tool_name in data[owner_id].get("owned_tools", []):
@@ -22601,15 +22704,17 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 elif data[owner_id].get("level", 1) < tool_min_level(tool_name):
                     ok, err = False, (f"{emoji('lock')} **{tool_name}** needs **level {tool_min_level(tool_name):,}** "
                                       f"— you're level {data[owner_id].get('level', 1):,}.")
+                elif by_money and data[owner_id].get("prestige", 0) < TOOL_MONEY_PRESTIGE:
+                    ok, err = False, f"{emoji('lock')} Buying **{tool_name}** with ◈ opens at **Prestige {TOOL_MONEY_PRESTIGE}**."
                 else:
-                    ok, err = _shop_purchase(owner_id, t["currency"], t["price"], "shop tool", tool_name)
+                    ok, err = _shop_purchase(owner_id, cur, price, "shop tool", tool_name)
                 if ok:
                     data[owner_id]["owned_tools"].append(tool_name)
                     data[owner_id]["tool"] = tool_name
             if not ok:
                 await send_ephemeral_v2(interaction, err, 0xE74C3C)
                 return
-            analytics(owner_id, "upgrade", tool=tool_name, price=t["price"])
+            analytics(owner_id, "upgrade", tool=tool_name, price=price)
             _hp_done = hunters_path_maybe_complete(owner_id)
             _onb_comps = _onb_after_tool_buy(owner_id)       # first upgrade bought during the tutorial → on to the specialty pick
             if _onb_comps:
@@ -22762,6 +22867,21 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             async with user_transaction(owner_id):
                 idle_tick(owner_id)
             await smart_update_v2(interaction, build_idle_components(owner_id))
+            return
+
+        if sub in ("lodge", "lodge_buy"):
+            ok = True
+            if sub == "lodge_buy":
+                async with user_transaction(owner_id):
+                    lv = int(data[owner_id].get("lodge", 0) or 0)
+                    if str(lv) == parts[2]:                       # a second click on the same button buys nothing
+                        ok = spend_money(owner_id, lodge_price(lv), "camp lodge")
+                        if ok:
+                            data[owner_id]["lodge"] = lv + 1
+            if not ok:
+                await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You need **◈ {lodge_price(lv):,}** for that.", 0xE74C3C)
+                return
+            await smart_update_v2(interaction, build_lodge_components(owner_id))
             return
 
         if sub == "visitor":
@@ -22991,7 +23111,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             # (the first reset drops level/money below the requirements).
             if player_in_combat(owner_id) or _fd_staked(owner_id):
                 _busy = True
-            elif data[owner_id]["level"] >= PRESTIGE_MIN_LEVEL and data[owner_id]["money"] >= PRESTIGE_MIN_MONEY:
+            elif data[owner_id]["level"] >= PRESTIGE_MIN_LEVEL and data[owner_id]["money"] >= prestige_cost(data[owner_id].get("prestige", 0)):
                 await market_purge_for_reset(owner_id)
                 new_p = apply_account_reset(owner_id, prestige=True)
                 _ok = True
@@ -25724,6 +25844,39 @@ def _season_newcomer(user_id: str) -> bool:
     return d.get("level", 1) < 10 and not d.get("prestige", 0)
 
 
+def season_laps(xp: int) -> tuple:
+    """(laps finished, XP into the current lap) after the last season level."""
+    over = max(0, int(xp) - SEASON_PASS["levels"] * SEASON_PASS["xp_per_level"])
+    return divmod(over, SEASON_PASS["lap_xp"])
+
+
+def season_level_text(xp: int) -> str:
+    laps = season_laps(xp)[0]
+    return f"level {season_level(xp)}" + (f" · ⭐{laps}" if laps else "")
+
+
+def season_badge_stars(user_id: str, badge_key: str) -> str:
+    """The stars a player's laps have put on that season's badge (kept after the season ends)."""
+    n = (data.get(user_id, {}).get("season_stars") or {}).get(badge_key, 0)
+    return f"⭐{n}" if n else ""
+
+
+def _season_lap_sync(user_id: str) -> None:
+    """Hand out the stars and titles for laps finished so far. Safe to call any number of times."""
+    d, st = data[user_id], season_state(user_id)
+    laps, had = season_laps(st["xp"])[0], (d.get("season_stars") or {}).get(SEASON_PASS["badge"], 0)
+    if laps <= had:
+        return
+    d.setdefault("season_stars", {})[SEASON_PASS["badge"]] = laps
+    got = []
+    for need, title in SEASON_PASS["lap_titles"].items():
+        if laps >= need:
+            got += _grant_event_reward(user_id, title=title)
+    st["notes"] = (st.get("notes", []) + [f"⭐ Season lap **{laps}** finished: your season badge has {laps} star{'s' if laps != 1 else ''}"
+                                          + (f", and you earned the {' and '.join(got)}" if got else "")])[-SEASON_NOTES_MAX:]
+    mark_user_dirty(user_id)
+
+
 def _season_eligible(user_id: str, t: dict) -> bool:
     need = t.get("need")
     if t.get("days", 0) > 8 - datetime.now(timezone.utc).isoweekday():      # days left this week, today included
@@ -25773,6 +25926,7 @@ def season_roll(user_id: str) -> dict:
         st["w_week"] = wk
         st["weekly"] = _season_pick(user_id, SEASON_WEEKLY_TASKS, 3, "w" + wk)
         mark_user_dirty(user_id)
+    _season_lap_sync(user_id)                  # XP earned past the last level before laps existed counts too
     return st
 
 
@@ -25803,6 +25957,7 @@ def _season_award(user_id: str, st: dict, t: dict) -> tuple:
     _season_stamp(user_id)
     st["xp"] += t["xp"]
     _season_stamp(user_id)
+    _season_lap_sync(user_id)
     st["tasks_done"] = st.get("tasks_done", 0) + 1
     t["claimed"] = True
     after = season_level(st["xp"])
@@ -25954,6 +26109,7 @@ def season_menu_line(user_id: str) -> str:
     st = season_state(user_id)
     n = len(season_claimable(user_id))
     return (f"{SEASON_PASS['emoji']} **{SEASON_PASS['name']}** · level {season_level(st['xp'])}/{SEASON_PASS['levels']}"
+            + (f" · ⭐{season_laps(st['xp'])[0]}" if season_laps(st["xp"])[0] else "")
             + (f" · **{n}** reward{'s' if n != 1 else ''} to claim" if n else ""))
 
 
@@ -26214,7 +26370,12 @@ def _season_head(user_id: str) -> str:
     per = SEASON_PASS["xp_per_level"]
     ph_ = season_phase()
     if lvl >= SEASON_PASS["levels"]:
-        bar_line = f"**Level {lvl}/{SEASON_PASS['levels']}** — maxed out! 🎉"
+        laps, into = season_laps(st["xp"])
+        bar, pct = ui_progress(into, SEASON_PASS["lap_xp"])
+        nxt = next(((n, t) for n, t in SEASON_PASS["lap_titles"].items() if n > laps), None)
+        bar_line = (f"**All {lvl} levels done** 🎉 · ⭐ **{laps}** lap{'s' if laps != 1 else ''}\n"
+                    f"{into:,}/{SEASON_PASS['lap_xp']:,} XP to lap {laps + 1}: a star on your season badge"
+                    + (f" (lap {nxt[0]}: title \"{nxt[1]}\")" if nxt else "") + f"\n{bar} {pct}")
     else:
         bar, pct = ui_progress(st["xp"] - lvl * per, per)
         bar_line = f"**Level {lvl}/{SEASON_PASS['levels']}** · {st['xp'] - lvl * per}/{per} XP to level {lvl + 1}\n{bar} {pct}"
@@ -26290,7 +26451,7 @@ def build_season_tasks(user_id: str) -> list:
     notes = "\n".join(f"-# {n}" for n in st.get("notes", [])[-3:])
     body = (f"### {SEASON_PASS['emoji']} Season Tasks\n"
             f"-# Finish tasks to earn **Season XP** — every {SEASON_PASS['xp_per_level']} XP is a level with a free reward. "
-            f"You are level **{season_level(st['xp'])}** ({st['xp']:,} XP).")
+            f"You are **{season_level_text(st['xp'])}** ({st['xp']:,} XP).")
     live = season_phase() == "live"
     waiting_xp = sum(t["xp"] for t in _season_unclaimed(st))
     return [{"type": 17, "accent_color": 0xB59BFF, "spoiler": False, "components": [
@@ -26313,9 +26474,11 @@ def build_season_tasks(user_id: str) -> list:
 def build_season_info(user_id: str) -> list:
     S = SEASON_PASS
     body = (f"### {S['emoji']} {S['name']} — Season {S['id']}\n*{S['tagline']}*\n\n"
-            f"A season is a few weeks long. Do your normal hunting, finish **season tasks** for **Season XP**, and climb the track — "
+            f"This season ends <t:{season_end_ts()}:D>. Do your normal hunting, finish **season tasks** for **Season XP**, and climb the track — "
             f"**{S['levels']} levels**, a free reward on every one. Rewards are crates, items, healing, a few gems, titles and "
-            f"keepsakes for your profile; nothing here changes what the game pays.\n\n"
+            f"keepsakes for your profile; nothing here changes what the game pays.\n"
+            f"After level {S['levels']}, every {S['lap_xp']:,} Season XP is a **lap**: a star on your season badge, and a title at laps "
+            f"{', '.join(str(n) for n in S['lap_titles'])}.\n\n"
             f"**How to play it**\n"
             f"- `/season tasks` — 3 daily and 3 weekly tasks (they count what quests count). Finish one, then press **Claim tasks** to get its Season XP.\n"
             f"- `/season view` — the pass, five levels a page. **Claim** collects everything you've unlocked.\n"
@@ -26341,7 +26504,7 @@ def build_season_top(user_id: str) -> list:
         rows.append((st["xp"], uid))
     rows.sort(reverse=True)
     medals = ["🥇", "🥈", "🥉"]
-    lines = [f"{medals[i] if i < 3 else f'`{i + 1}.`'} **{get_username(uid)}** — level {season_level(xp)} · {xp:,} XP"
+    lines = [f"{medals[i] if i < 3 else f'`{i + 1}.`'} **{get_username(uid)}** — {season_level_text(xp)} · {xp:,} XP"
              for i, (xp, uid) in enumerate(rows[:10])]
     mine = next((i + 1 for i, (_, uid) in enumerate(rows) if uid == user_id), None)
     body = (f"### {SEASON_PASS['emoji']} Season Top\n" + ("\n".join(lines) if lines else "-# Nobody has earned any Season XP yet — be the first!")
@@ -27991,7 +28154,8 @@ def _info_render_ammo(key: str):
         f"-# **Type:** {AMMO_TYPE_LABELS.get(at, at)}",
         f"-# **Price:** {_info_price(a['price'], a['currency'])} per round",
         f"-# **Luck boost:** +{a.get('boost_luck', 0)}%",
-        f"-# **Sell boost:** +{a.get('boost_sell', 0)}%",
+        f"-# **Sell boost:** +{a.get('boost_sell', 0)}%"
+        + ("" if at == "nuke_only" or not a.get("boost_sell") else f" (grows {AMMO_SELL_PER_PRESTIGE * 100:.0f}% of itself per prestige)"),
         f"-# **XP boost:** +{a.get('boost_xp', 0)}%",
         f"-# **Used by:** " + (", ".join(tools) if tools else "—"),
         f"-# **Max stack:** {AMMO_MAX_STACK:,}",
