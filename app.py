@@ -18300,35 +18300,34 @@ def _help_category_row(user_id: str, chosen: int | None = None) -> dict:
                     for i, (name, e, _) in enumerate(HELP_CATEGORIES)]}]}
 
 
+# The six things a new player needs, and nothing else: (button, icon, where it goes, what it is for)
+_HELP_FIRST = (("Hunt", "bow", "hunt:again", "catch animals."), ("My bag", "inventory", "nav:inv", "sell them for money."),
+               ("Shop", "shop", "nav:shop", "buy a better tool."), ("Quests", "quests", "nav:quests", "small jobs that pay extra."),
+               ("Daily reward", "daily", "nav:daily", "a gift every day."),
+               ("World", "earth", "nav:world", "travel to new places with new animals."))
+
+
 def build_help_start_components(user_id: str, cat: int | None = None) -> list:
-    """/help: where to start, plus one category at a time. The full list is one button away."""
+    """/help: the six things you need first. Every command, by topic, is one button away."""
+    menu = {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}
     if cat is not None and 0 <= cat < len(HELP_CATEGORIES):
         name, icon, names = HELP_CATEGORIES[cat]
         desc = dict(_help_commands())
         body = f"### {icon} {name}\n" + "\n".join(f"`/{n}` — {desc[n]}" for n in names if n in desc)
-        first = {"type": 2, "style": 2, "label": "◀ Start here", "custom_id": f"help:start:{user_id}"}
+        rows = [_help_category_row(user_id, cat), {"type": 1, "components": [
+            _mbtn("◀ Start here", f"help:start:{user_id}"), _mbtn("All commands", f"help:all:{user_id}"), menu]}]
     else:
-        cat = None
-        body = (f"### {emoji('book')} Start here\n"
-                "Hunt animals, sell them, buy a better tool, repeat. Everything else opens up as you level.")
-        first = None
-    go = [{"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
-          {"type": 2, "style": 1, "label": "Daily Reward", "emoji": emoji_partial("gift"), "custom_id": f"nav:daily:{user_id}"},
-          {"type": 2, "style": 1, "label": "Quests", "emoji": emoji_partial("quests"), "custom_id": f"nav:quests:{user_id}"}]
-    if hunters_path_active(user_id):
-        go.append({"type": 2, "style": 1, "label": "Beginner Track", "emoji": emoji_partial("world_map"),
-                   "custom_id": f"nav:hpath:{user_id}"})
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": body},
-        *([] if first else [{"type": 1, "components": go}]),
-        {"type": 14, "divider": True, "spacing": 1},
-        _help_category_row(user_id, cat),
-        {"type": 1, "components": [
-            *([first] if first else []),
-            {"type": 2, "style": 2, "label": "All commands", "custom_id": f"help:all:{user_id}"},
-            *([_mbtn("For server owners", f"owner:info:{user_id}")] if FEATURE_OWNER_SCREEN else []),
-            {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]},
-    ]}]
+        body = f"### {emoji('book')} Start here\n" + "\n".join(
+            f"{i}. **{label}:** {what}" for i, (label, _ic, _go, what) in enumerate(_HELP_FIRST, 1))
+        rows = _btn_rows([_mbtn(label, f"{go}:{user_id}", icon, 3 if i == 0 else 2)
+                          for i, (label, icon, go, _what) in enumerate(_HELP_FIRST)])
+        if hunters_path_active(user_id):
+            rows.append({"type": 1, "components": [_mbtn("Beginner Track", f"nav:hpath:{user_id}", "world_map", 1)]})
+        rows += [{"type": 14, "divider": True, "spacing": 1}, {"type": 1, "components": [
+            _mbtn("All commands", f"help:all:{user_id}"),
+            *([_mbtn("For server owners", f"owner:info:{user_id}")] if FEATURE_OWNER_SCREEN else []), menu]}]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False,
+             "components": [{"type": 10, "content": body}, *rows]}]
 
 
 OWNER_PITCH = "There is a hunting game in this server. Type /hunt, catch animals, sell them, buy better gear. Sometimes Bigfoot fights back."
@@ -18434,6 +18433,7 @@ def build_help_components(user_id: str, page: int = 0) -> list:
         {"type": 10, "content": content},
         {"type": 14, "divider": True, "spacing": 1},
         nav_row,
+        _help_category_row(user_id),
         {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Start here", "custom_id": f"help:start:{user_id}"}]},
     ]}]
 
