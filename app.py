@@ -14536,17 +14536,30 @@ def _onb_focus_tool_page(user_id: str) -> None:
     if ONBOARDING_TOOL in names:
         _tool_shop_page[user_id] = names.index(ONBOARDING_TOOL) // SHOP_PER_PAGE
 
-def _onb_shop_banner(user_id: str) -> str:
-    """The tutorial line shown on top of the Shop while the player is on the
-    'upgrade' step ('' at any other time)."""
-    if not onboarding_active(user_id) or _onb_step(user_id) != "upgrade":
-        return ""
+def _onb_shop_components(user_id: str) -> list | None:
+    """The shop while the player is on the 'upgrade' step: only the first tool and its Buy button, Skip last.
+    None at any other time."""
+    if (not onboarding_active(user_id) or _onb_step(user_id) != "upgrade"
+            or ONBOARDING_TOOL in data[user_id].get("owned_tools", [])):
+        return None
     t = TOOLS[ONBOARDING_TOOL]
     ob = _onb(user_id)
     sold = f"Sold for **◈ {ob['last_sold']:,}**. " if ob.get("last_sold") else ""
-    return (f"### {emoji('gift')} Buy your first upgrade\n"
-            f"{sold}Pick up the {t['emoji']} **{ONBOARDING_TOOL}** (◈ {_onb_tool_price(user_id):,}) — press **Buy** below. "
-            "Tools are yours for good, equip themselves, and better ones reach wilder regions.")
+    price = _onb_tool_price(user_id)
+    body = (f"### {emoji('gift')} Buy your first upgrade\n"
+            f"{sold}You have **◈ {data[user_id]['money']:,}**.\n\n"
+            f"{t['emoji']} **{ONBOARDING_TOOL}** · ◈ {price:,}\n"
+            "It helps you catch better animals. You keep it, and you use it right away.")
+    if data[user_id]["money"] < price:
+        body += f"\n\n{emoji('warning')} You need ◈ {price - data[user_id]['money']:,} more. Press **Skip Tutorial** and hunt to earn it."
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": body},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [
+            {"type": 2, "style": 3, "label": f"Buy {ONBOARDING_TOOL}", "emoji": emoji_partial("shop"),
+             "custom_id": f"shop:tool_buy_acc:{ONBOARDING_TOOL}:{user_id}", "disabled": data[user_id]["money"] < price},
+            _onb_btn(user_id, "skip", "Skip Tutorial", 2)]},
+    ]}]
 
 def _onb_after_tool_buy(user_id: str):
     """Call after ANY successful tool purchase. If the player is on the
@@ -15393,6 +15406,9 @@ def shop_first_tab(user_id: str) -> str:
 
 
 def build_shop_components(user_id: str, tab: str = "boosts") -> list:
+    first = _onb_shop_components(user_id)        # the tutorial: one tool, one Buy button
+    if first:
+        return first
     d = data[user_id]
     _ev_note = ("\n-# `🐞` ERROR 404: discount not found. (Prices are exactly what they say.)"
                 if active_event_key() == ADMIN_404_KEY else
@@ -15714,11 +15730,6 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                  page_nav_row,
                  _back_row(user_id)]
 
-    _banner = _onb_shop_banner(user_id)          # tutorial hint while the player is buying their first tool
-    if _banner:
-        comps.insert(0, {"type": 10, "content": _banner})
-        comps.insert(1, {"type": 1, "components": [_onb_btn(user_id, "skip", "Skip Tutorial", 2)]})
-        comps.insert(2, {"type": 14, "divider": True, "spacing": 1})
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
 # ─────────────────────────────────────────────

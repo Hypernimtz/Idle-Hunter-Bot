@@ -154,5 +154,28 @@ def test_nobody_else_can_answer_and_the_lock_checks_again():
     assert "max bet" in app._take_bet(U, "cf", 10 ** 8, "x") and d["money"] == 10 ** 9
 
 
+# ── B2: the tutorial shop ──
+def _labels(p):
+    return [c["label"] for c in walk(p) if c["type"] == 2]
+
+
+def test_the_tutorial_shop_is_one_tool_and_skip_is_always_last():
+    for step in ("intro", "sell", "upgrade"):
+        d = _setup(money=600, inv=["Rabbit"], onboarding={"version": 2, "completed": False, "step": step, "starter_pack": None})
+        p = app.build_onboarding_components(U)
+        check_caps(p)
+        assert _labels(p)[-1] == "Skip Tutorial" and len(_labels(p)) == 2, step
+    for tab in ("boosts", "tools", "ammo", "healing", "items", "vehicles"):       # an old shop screen can't lead away from it
+        p = app.build_shop_components(U, tab)
+        assert _labels(p) == ["Buy Slingshot", "Skip Tutorial"] and not any(c["type"] == 3 for c in walk(p))
+    p, _ = press(U, f"shop:tool_buy_acc:Slingshot:{U}")
+    assert d["tool"] == "Slingshot" and d["money"] == 600 - app._onb_tool_price(U) and "onb:pack" in str(ids(p))
+    d.update(onboarding={"version": 2, "completed": False, "step": "upgrade", "starter_pack": None})
+    assert "Buy Slingshot" not in _labels(app.build_shop_components(U, "tools"))   # owned already: the normal shop
+    d.update(owned_tools=["Bare Hands"], money=100, _onb_topup=10 ** 6)
+    p = app.build_shop_components(U, "tools")
+    assert next(c for c in walk(p) if c.get("label") == "Buy Slingshot")["disabled"] and "more" in text(p)
+
+
 if __name__ == "__main__":
     tc.main(globals())
