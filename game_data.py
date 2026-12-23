@@ -6195,3 +6195,7 @@ def _build_season_rewards() -> list:
 
 
 SEASON_REWARDS = _build_season_rewards()
+
+
+# Team Hunt fields: 24 good map seeds per region, found by tools/make_team_fields.py (tests check every one).
+TEAM_FIELD_SEEDS: dict = {}

@@ -33660,6 +33660,439 @@ async def fight_cmd(interaction: discord.Interaction, user: discord.Member | Non
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
 
 
+# ═══════════════════════════════════════════════════════════════
+# TEAM HUNT  ·  2 to 4 hunters on one small field, one shared picture (/team)
+# ═══════════════════════════════════════════════════════════════
+# Every animal has 1 to 3 rings over its head. A ring fills when a hunter can hit the animal. All rings full: everybody
+# presses Fire. Rounds are played at the same time. Alone you hunt with a dog and no clock; a friend who joins takes its
+# place. Three fields, about 3 minutes, a big animal on the last one. Pay is in minutes of each player's OWN Explore.
+# A hunt is plain data (_teams, saved in runtime_state.json); tokens, timers and pictures live in _tm_live and are never
+# saved. Lock order: team lock -> user locks (sorted) -> tribe lock. Never take a team lock inside a user transaction.
+
+from game_data import TEAM_FIELD_SEEDS
+FEATURE_TEAM_HUNT = _flag("FEATURE_TEAM_HUNT")
+TEAM_MAX          = 4
+TEAM_MAX_PEOPLE   = 8               # different people in one trip, counting those who left again
+TEAM_ROUNDS       = (6, 6, 7)       # rounds per field
+TEAM_REACH        = 3               # every tool hits this far
+TEAM_NOTICE       = 2               # an animal runs when a hunter is this close
+TEAM_ROUND_S      = float(os.getenv("TEAM_ROUND_S", "12"))
+TEAM_FIRST_S      = TEAM_ROUND_S + 8         # the first round of a trip
+TEAM_SLOW_S       = TEAM_ROUND_S + 4         # after a round somebody missed
+TEAM_IDLE_END_S   = 300             # nobody pressed for this long: the trip ends and is paid
+TEAM_CHANNEL_MAX, TEAM_BOT_MAX, TEAM_START_GAP_S = 2, 8, 20
+# rings per animal by number of people; the last one of field 3 is the big animal. 1 = alone with the dog
+TEAM_ANIMALS = {1: ((1, 1), (1, 1, 2), (1, 2)), 2: ((1, 1, 1), (1, 1, 2), (1, 1, 2)),
+                3: ((1, 1, 1, 2), (1, 1, 2, 2), (1, 1, 3)), 4: ((1, 1, 1, 1, 2), (1, 1, 1, 2, 2), (1, 1, 2, 3))}
+TEAM_RARITIES = {"one": ("common", "uncommon"), "two": ("uncommon", "rare"), "big": ("rare", "epic", "legendary")}
+TEAM_ROLES = {
+    "quiet":   ("🤫", "Quiet", "Animals notice you one step later. Your shots scare nobody."),
+    "runner":  ("🏃", "Runner", "You walk two steps at once and stop before an animal sees you."),
+    "trapper": ("🕸️", "Trapper", "An animal you hit with too few hunters stays where it is for one round."),
+    "strong":  ("💥", "Strong", "You count as two hunters on the big animal."),
+}
+_TM_ROLE_OF = {"quiet": "quiet", "balanced": "runner", "capture": "trapper", "hauler": "trapper", "power": "strong", "slayer": "strong"}
+
+_teams: dict[str, dict] = {}        # hunt id -> hunt (see _tm_new)
+_team_of: dict[str, str] = {}       # user id -> the hunt they sit in (one per person)
+_tm_live: dict[str, dict] = {}      # hunt id -> token, timer, last picture: never saved
+_tm_locks: dict[str, asyncio.Lock] = {}
+
+
+def _tm_lock(pid: str) -> asyncio.Lock:
+    return _tm_locks.setdefault(pid, asyncio.Lock())
+
+
+def _tm_role(user_id: str) -> str:
+    """The team role of the tool in your hand."""
+    return _TM_ROLE_OF.get(tool_role(data.get(user_id, {}).get("tool", "Bare Hands")), "runner")
+
+
+@functools.lru_cache(maxsize=64)
+def _tm_free(seed: int, biome: str) -> frozenset:
+    """The tiles of a field you can stand on. Everything else stops a shot."""
+    st = {"seed": seed, "biome": biome, "steps": 0, "opened": _tm_opened(), "extra": {}}
+    return frozenset((x, y) for x in range(EXPLORE_BASE) for y in range(EXPLORE_BASE) if _ex_walkable(st, x, y))
+
+
+def _tm_opened() -> list:
+    """No chests, berries or camps on a team field: every tile counts as already collected."""
+    return [f"{x},{y}" for x in range(-1, EXPLORE_BASE + 1) for y in range(-1, EXPLORE_BASE + 1)]
+
+
+def _tm_clear(free, a: tuple, b: tuple) -> bool:
+    """Is the line between two tiles open? A point between two tiles is clear when either of them is."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    n = max(abs(dx), abs(dy))
+    for i in range(1, n):
+        x, y = a[0] + dx * i / n, a[1] + dy * i / n
+        xs, ys = {_math.floor(x + .5), _math.ceil(x - .5)}, {_math.floor(y + .5), _math.ceil(y - .5)}
+        if not any((u, v) in free for u in xs for v in ys):
+            return False
+    return True
+
+
+def _tm_field_ok(seed: int, biome: str) -> bool:
+    """Good enough to hunt on: roomy, connected, no dead ends, and nothing but trees, rocks and bushes."""
+    st = {"seed": seed, "biome": biome, "steps": 0, "opened": _tm_opened(), "extra": {}}
+    cells = [(x, y) for x in range(EXPLORE_BASE) for y in range(EXPLORE_BASE)]
+    if any(_ex_kind(st, x, y) not in ("grass", "bush", "tree", "stone") for x, y in cells):
+        return False
+    free = _tm_free(seed, biome)
+    near = lambda c: [(c[0] + dx, c[1] + dy) for dx, dy in _EX_NEIGHBOURS if (c[0] + dx, c[1] + dy) in free]
+    if not 38 <= len(free) <= 44 or any(len(near(c)) < 2 for c in free) or sum(y == 6 for _x, y in free) < 4:
+        return False
+    seen, todo = {min(free)}, [min(free)]
+    while todo:
+        for n in near(todo.pop()):
+            if n not in seen:
+                seen.add(n)
+                todo.append(n)
+    return len(seen) == len(free) and sum(y <= 3 and 1 <= x <= 5 for x, y in free) >= 12
+
+
+# ── who is on the field ──
+
+def _tm_active(p: dict) -> list:
+    """The hunters standing on the field, by number."""
+    return sorted((u for u, h in p["hunters"].items() if not h["away"]), key=lambda u: p["hunters"][u]["n"])
+
+
+def _tm_sees(p: dict, h: dict, a: dict) -> bool:
+    """Can this hunter (or the dog) hit the animal from where they stand?"""
+    return (_ex_dist(h["x"], h["y"], a["x"], a["y"]) <= TEAM_REACH
+            and _tm_clear(_tm_free(p["st"]["seed"], p["st"]["biome"]), (h["x"], h["y"]), (a["x"], a["y"])))
+
+
+def _tm_weight(h: dict, a: dict) -> int:
+    return 2 if a.get("big") and h.get("role") == "strong" else 1
+
+
+def _tm_animal(p: dict, aid) -> dict | None:
+    return next((a for a in p["st"]["animals"] if a["id"] == aid), None)
+
+
+def _tm_ringers(p: dict, a: dict) -> list:
+    """Who fills this animal's rings right now, one entry per ring: hunters who already aim at it first. "dog" = the dog."""
+    can = [u for u in _tm_active(p) if not p["hunters"][u]["down"] and _tm_sees(p, p["hunters"][u], a)]
+    can.sort(key=lambda u: (p["hunters"][u]["act"] or [""])[:2] != ["fire", a["id"]])
+    out = [u for u in can for _ in range(_tm_weight(p["hunters"][u], a))]
+    if p["dog"] and a["need"] > 1 and _tm_sees(p, p["dog"], a):
+        out.append("dog")
+    return out[:a["need"]]
+
+
+def _tm_targets(p: dict, uid: str) -> list:
+    """Animals this hunter can hit, best first: one your friends aim at, then one whose rings are all full, then the nearest."""
+    h = p["hunters"][uid]
+    aim = Counter(o["act"][1] for u, o in p["hunters"].items() if u != uid and o["act"] and o["act"][0] == "fire" and not o["away"])
+    return sorted((a for a in p["st"]["animals"] if _tm_sees(p, h, a)),
+                  key=lambda a: (-aim[a["id"]], len(_tm_ringers(p, a)) < a["need"], -a["need"], _ex_dist(h["x"], h["y"], a["x"], a["y"]), a["id"]))
+
+
+def _tm_aim(p: dict, uid: str) -> dict | None:
+    """What Fire aims at. Pressing it again takes the next animal in reach."""
+    ts, act = _tm_targets(p, uid), p["hunters"][uid]["act"]
+    if not ts:
+        return None
+    cur = next((i for i, a in enumerate(ts) if act and act[0] == "fire" and act[1] == a["id"]), -1)
+    return ts[(cur + 1) % len(ts)]
+
+
+def _tm_taken(p: dict) -> set:
+    return ({(h["x"], h["y"]) for h in p["hunters"].values() if not h["away"]} | {(a["x"], a["y"]) for a in p["st"]["animals"]}
+            | ({(p["dog"]["x"], p["dog"]["y"])} if p["dog"] else set()))
+
+
+def _tm_edge_tile(p: dict) -> tuple:
+    """A free tile at the bottom edge, away from the animals, for someone who walks in."""
+    free, taken = _tm_free(p["st"]["seed"], p["st"]["biome"]), _tm_taken(p)
+    near = lambda c: min((_ex_dist(c[0], c[1], a["x"], a["y"]) for a in p["st"]["animals"]), default=9)
+    return min((c for c in free if c not in taken), key=lambda c: (-c[1], near(c) <= TEAM_NOTICE, abs(c[0] - 3), c[0]))
+
+
+def _tm_enter(p: dict, uid: str, name: str = "") -> None:
+    """Put someone on the field: a new hunter, or one who sat down and comes back (same counters)."""
+    old = p["hunters"].get(uid)
+    h = old or {"name": name, "played": [0, 0, 0], "moved": [0, 0, 0], "shots": 0, "miss_all": 0, "drove": None, "big": False,
+                "joined": p["field"]}
+    used = {o["n"] for u, o in p["hunters"].items() if u != uid and not o["away"]}
+    n = h.get("n") if h.get("n") and h["n"] not in used else next(i for i in range(1, TEAM_MAX + 1) if i not in used)
+    h.update(n=n, name=name or h["name"], role=_tm_role(uid), act=None, miss=0, away=True, down=0)
+    p["hunters"][uid] = h
+    h["x"], h["y"] = _tm_edge_tile(p)
+    h["away"] = False
+    if p["dog"] and len(_tm_active(p)) > 1:
+        p["dog"] = None
+
+
+def _tm_sit(p: dict, uid: str) -> None:
+    """Take someone off the field. Alone again? The dog comes back, and no animal needs more hunters than are left."""
+    p["hunters"][uid].update(away=True, act=None)
+    act = _tm_active(p)
+    if len(act) == 1 and not p["dog"]:
+        x, y = _tm_edge_tile(p)
+        p["dog"] = {"x": x, "y": y}
+    for a in p["st"]["animals"]:
+        a["need"] = min(a["need"], max(2, len(act)))
+
+
+# ── fields ──
+
+def _tm_pick_animal(biome: str, group: str, rng=random) -> str:
+    roster = [a for a in BIOME_ANIMALS[biome] if ANIMAL_DATA[a].get("rarity", "common") in TEAM_RARITIES[group]]
+    if not roster:                    # the last regions have no common animals: take the plainest ones they have
+        order = {r: i for i, r in enumerate(RARITY_PICK_WEIGHT)}
+        ranked = sorted(BIOME_ANIMALS[biome], key=lambda a: order.get(ANIMAL_DATA[a].get("rarity", "common"), 0))
+        roster = ranked[-4:] if group == "big" else ranked[:4]
+    return rng.choices(roster, weights=[RARITY_PICK_WEIGHT.get(ANIMAL_DATA[a].get("rarity", "common"), 1) or .01 for a in roster])[0]
+
+
+def _tm_new_field(p: dict, rng=random) -> None:
+    """Lay out field number p["field"] for the people who are here."""
+    f, people = p["field"], _tm_active(p)
+    seeds = TEAM_FIELD_SEEDS[p["region"]]
+    seed = rng.choice([s for s in seeds if s not in p["seeds"][-6:]] or seeds)
+    p["seeds"] = (p["seeds"] + [seed])[-6:]
+    p["st"] = {"seed": seed, "biome": p["region"], "home": p["region"], "steps": 0, "x": 3, "y": 3, "opened": _tm_opened(),
+               "extra": {}, "animals": []}
+    free = _tm_free(seed, p["region"])
+    starts = sorted((c for c in free if c[1] >= 5), key=lambda c: (-c[1], abs(c[0] - 3), c[0]))
+    for i, u in enumerate(people):
+        p["hunters"][u].update(x=starts[i][0], y=starts[i][1], act=None, down=0, role=_tm_role(u))
+    p["dog"] = {"x": starts[1][0], "y": starts[1][1]} if len(people) <= 1 else None
+    here = [(p["hunters"][u]["x"], p["hunters"][u]["y"]) for u in people] + ([(p["dog"]["x"], p["dog"]["y"])] if p["dog"] else [])
+    far = [c for c in free if c[1] <= 3 and all(_ex_dist(*c, *h) > TEAM_NOTICE for h in here)]
+    spots = [c for c in far if 1 <= c[0] <= 5]
+    rng.shuffle(spots)
+    spots += [c for c in far if c not in spots]
+    needs = TEAM_ANIMALS[max(1, min(TEAM_MAX, len(people)))][f]
+    for i, need in enumerate(needs):
+        big = f == 2 and i == len(needs) - 1
+        name = (p.get("rival") if big and p.get("rival") else None) or _tm_pick_animal(p["region"], "big" if big else "one" if need == 1 else "two", rng)
+        p["st"]["animals"].append({"id": i + 1, "name": name, "x": spots[i][0], "y": spots[i][1], "need": need, "pts": need, "big": big,
+                                   "held": 0, "mood": "calm", "by": None})
+    p.update(round=1, got=0, max=sum(needs), rounds=0, caught=[])
+
+
+# ── one round ──
+
+def _tm_dog_act(p: dict) -> list:
+    """The dog helps its hunter: it shares their shot, otherwise it walks to where it can see an animal that needs two."""
+    me = p["hunters"][_tm_active(p)[0]]
+    if me["act"] and me["act"][0] == "fire":
+        a = _tm_animal(p, me["act"][1])
+        if a and a["need"] > 1 and _tm_sees(p, p["dog"], a):
+            return ["fire", a["id"]]
+    goals = [a for a in p["st"]["animals"] if a["need"] > 1] or p["st"]["animals"]
+    if not goals:
+        return ["stay"]
+    a = min(goals, key=lambda a: (_ex_dist(a["x"], a["y"], me["x"], me["y"]), a["id"]))
+    return _tm_walk_to(p, p["dog"], a)
+
+
+def _tm_paths(free, start: tuple, block=()) -> dict:
+    dist, q = {start: 0}, deque([start])
+    while q:
+        c = q.popleft()
+        for dx, dy in _EX_NEIGHBOURS:
+            n = (c[0] + dx, c[1] + dy)
+            if n in free and n not in dist and n not in block:
+                dist[n] = dist[c] + 1
+                q.append(n)
+    return dist
+
+
+def _tm_walk_to(p: dict, h: dict, a: dict) -> list:
+    """The step toward the nearest tile from where `a` can be hit without waking anything (the dog, and the test players)."""
+    free, me = _tm_free(p["st"]["seed"], p["st"]["biome"]), (h["x"], h["y"])
+    block = _tm_taken(p) - {me}
+    near = lambda c: min(_ex_dist(*c, b["x"], b["y"]) for b in p["st"]["animals"])
+    cand = [(d + .5 * abs(_ex_dist(*c, a["x"], a["y"]) - TEAM_REACH) + (.6 if near(c) <= TEAM_NOTICE else 0), c)
+            for c, d in _tm_paths(free, me, block).items() if _tm_sees(p, {"x": c[0], "y": c[1]}, a)]
+    goal = min(cand)[1] if cand else (a["x"], a["y"])
+    if goal == me:
+        return ["stay"]
+    back = _tm_paths(free, goal, block)
+    steps = [(back[n], k) for k, (dx, dy) in _EX_DIRS.items() if (n := (me[0] + dx, me[1] + dy)) in back]
+    return ["move", min(steps)[1]] if steps else ["stay"]
+
+
+def _tm_close_round(p: dict, rng=random) -> list:
+    """Play one round: shots at what the picture showed, then steps, then the animals. Returns the news lines."""
+    st, free, news = p["st"], _tm_free(p["st"]["seed"], p["st"]["biome"]), []
+    f, crew = p["field"], _tm_active(p)
+    H = p["hunters"]
+    for u in crew:                                  # who took part (someone who was knocked over did)
+        h = H[u]
+        if h["act"] or h["down"]:
+            h["played"][f] += 1
+            h["miss"] = 0
+            if h["act"] and h["act"][0] != "stay":
+                h["moved"][f] = 1
+        else:
+            h["miss"] += 1
+            h["miss_all"] += 1
+    p["rounds"] += 1
+    down_now = {u for u in crew if H[u]["down"]}
+    acts = {u: (None if u in down_now else H[u]["act"]) for u in crew}
+    dog_act = _tm_dog_act(p) if p["dog"] and crew else ["stay"]
+    for u in down_now:
+        H[u]["down"] = 0
+
+    # 1. shots
+    shots: dict = {}
+    for u in crew:
+        a = _tm_animal(p, acts[u][1]) if acts[u] and acts[u][0] == "fire" else None
+        if a and _tm_sees(p, H[u], a):
+            shots.setdefault(a["id"], []).append(u)
+    loud: dict = {}
+    for aid, us in shots.items():
+        a = _tm_animal(p, aid)
+        force = sum(_tm_weight(H[u], a) for u in us) + (dog_act == ["fire", aid])
+        who = _tm_names(p, us) + (" and the dog" if dog_act == ["fire", aid] else "")
+        for u in us:
+            H[u]["shots"] += force >= a["need"]
+        if force >= a["need"]:
+            st["animals"].remove(a)
+            p["got"] += a["pts"]
+            p["caught"].append([a["name"], us, [u for u in crew if H[u]["moved"][f]]])
+            news.insert(0, f"🎯 **You got the {'big ' if a['big'] else ''}{a['name']}!** ({who})")
+            if a["big"]:
+                for u in us:
+                    H[u]["big"] = True
+            if a["by"] and a["by"][1] >= p["rounds"] - 3 and a["by"][0] not in us and a["by"][0] in H:
+                H[a["by"][0]]["drove"] = [a["name"], H[us[0]]["name"]]
+        else:
+            if any(H[u]["role"] == "trapper" for u in us):
+                a["held"] = 1
+            more = a["need"] - force
+            line = f"❗ The {'big ' if a['big'] else ''}**{a['name']}** needs {more} more hunter{'s' if more > 1 else ''}."
+            if a["big"]:
+                H[us[0]]["down"] = 1
+                line += f" It knocked {H[us[0]]['name']} over!"
+            elif a["held"]:
+                line += " The trap holds it for one round."
+            news.append(line)
+        for u in us:
+            if H[u]["role"] != "quiet":
+                for b in st["animals"]:
+                    if _ex_dist(b["x"], b["y"], H[u]["x"], H[u]["y"]) <= TEAM_REACH:
+                        loud.setdefault(b["id"], u)
+
+    # 2. steps: all at once. Two hunters may swap places, and nobody is ever stuck behind the dog
+    going = {u: _EX_DIRS[acts[u][1]] for u in crew if acts[u] and acts[u][0] == "move" and not H[u]["down"]}
+    wild = {(a["x"], a["y"]) for a in st["animals"]}
+    at = {(H[u]["x"], H[u]["y"]): u for u in crew}
+
+    def go(u, d) -> bool:
+        me = (H[u]["x"], H[u]["y"])
+        n = (me[0] + d[0], me[1] + d[1])
+        other = at.get(n)
+        if n not in free or n in wild or (other and (going.get(other) != (-d[0], -d[1]) or other not in waiting)):
+            return False
+        del at[me]
+        if other:
+            H[other]["x"], H[other]["y"] = me
+            at[me] = other
+            waiting.discard(other)
+        H[u]["x"], H[u]["y"] = n
+        at[n] = u
+        if p["dog"] and (p["dog"]["x"], p["dog"]["y"]) == n:
+            p["dog"]["x"], p["dog"]["y"] = me
+        return True
+
+    waiting, first = set(going), True
+    while first or moved:
+        first, moved = False, False
+        for u in [u for u in crew if u in waiting]:
+            if u in waiting and go(u, going[u]):
+                waiting.discard(u)
+                moved = True
+    for u in crew:                                  # a Runner's second step: never one that wakes an animal
+        if u in going and u not in waiting and H[u]["role"] == "runner":
+            n = (H[u]["x"] + going[u][0], H[u]["y"] + going[u][1])
+            if n not in at and (not p["dog"] or (p["dog"]["x"], p["dog"]["y"]) != n) \
+                    and all(_ex_dist(*n, *w) > TEAM_NOTICE for w in wild):
+                waiting.add(u)
+                go(u, going[u])
+                waiting.discard(u)
+    if dog_act[0] == "move":
+        n = (p["dog"]["x"] + _EX_DIRS[dog_act[1]][0], p["dog"]["y"] + _EX_DIRS[dog_act[1]][1])
+        if n in free and n not in at and n not in wild:
+            p["dog"]["x"], p["dog"]["y"] = n
+
+    # 3. the animals: held, scared, or grazing
+    people = [(H[u]["x"], H[u]["y"], 1 if H[u]["role"] == "quiet" else TEAM_NOTICE, u) for u in crew]
+    if p["dog"]:
+        people.append((p["dog"]["x"], p["dog"]["y"], TEAM_NOTICE, None))
+    near = lambda a: min((_ex_dist(a["x"], a["y"], h[0], h[1]) for h in people), default=9)
+    ran = []
+    for a in sorted(st["animals"], key=near):
+        a["mood"] = "calm"
+        if a["held"]:
+            a["held"], a["mood"] = 0, "held"
+            continue
+        close = [h for h in people if _ex_dist(a["x"], a["y"], h[0], h[1]) <= h[2]]
+        if close or a["id"] in loud:
+            a["mood"] = "flee"
+            who = loud.get(a["id"]) or next((h[3] for h in close if h[3]), None)
+            if who:
+                a["by"] = [who, p["rounds"]]
+            for _ in range(2 if a["id"] in loud else 1):
+                _tm_flee(p, a, people)
+            if a["id"] not in loud and close and who:
+                ran.append((a["name"], H[who]["name"]))
+        elif rng.random() < .3:
+            taken = _tm_taken(p)
+            opts = [n for dx, dy in _EX_NEIGHBOURS if (n := (a["x"] + dx, a["y"] + dy)) in free and n not in taken]
+            if opts:
+                a["x"], a["y"] = rng.choice(opts)
+    for animal, who in ran[:2]:
+        news.append(f"💨 {who} came too close. The {animal} ran away.")
+    p["round"] += 1
+    for u in crew:
+        H[u]["act"] = None
+        if H[u]["miss"] >= 2:
+            _tm_sit(p, u)
+            news.append(f"💤 {H[u]['name']} sits down. Any button brings you back.")
+    p["news"] = news[:4]
+    return news
+
+
+def _tm_flee(p: dict, a: dict, people: list) -> None:
+    """One step to the free tile farthest from everybody."""
+    free, taken = _tm_free(p["st"]["seed"], p["st"]["biome"]), _tm_taken(p) - {(a["x"], a["y"])}
+    best = None
+    for dx, dy in [(0, 0)] + _EX_NEIGHBOURS:
+        n = (a["x"] + dx, a["y"] + dy)
+        if n not in free or n in taken:
+            continue
+        room = min((_ex_dist(*n, h[0], h[1]) + .25 * (abs(n[0] - h[0]) + abs(n[1] - h[1])) for h in people), default=9)
+        score = -2 * min(room, 5) + (.4 if (dx, dy) == (0, 0) else 0)
+        if best is None or score < best[0]:
+            best = (score, n)
+    if best:
+        a["x"], a["y"] = best[1]
+
+
+def _tm_field_over(p: dict) -> bool:
+    return not p["st"]["animals"] or p["round"] > TEAM_ROUNDS[p["field"]]
+
+
+def _tm_names(p: dict, uids) -> str:
+    names = [p["hunters"][u]["name"] for u in uids if u in p["hunters"]]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1] if names else ""
+
+
+def _tm_new(region: str, chan=0, guild=0) -> dict:
+    """An empty hunt. `trip` counts up with every Again: each trip is paid once."""
+    pid = "t" + secrets.token_hex(3)
+    p = {"id": pid, "trip": 1, "chan": chan, "guild": guild, "msg": 0, "region": region if region in TEAM_FIELD_SEEDS else "village",
+         "phase": "plan", "seq": 0, "deadline": 0, "touched": time.time(), "hunters": {}, "joining": [], "next": [], "dog": None,
+         "field": 0, "field_t0": time.time(), "fields": [], "seeds": [], "news": [], "rival": None, "pay": {}, "note": ""}
+    return p
+
 
 if FEATURE_WORLD_SIGHTINGS:
     _V2_BACKGROUND_TASKS.append(world_sighting_task)
