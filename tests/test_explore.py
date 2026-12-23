@@ -556,7 +556,7 @@ def test_the_arrows_and_fire_sit_right_under_the_map_and_the_text_stays_short():
         d["equipped_ammo"], d["ammo_inv"] = None, {"Wooden Arrow": 3}
         comps = app.build_explore_components(U)[0]["components"]
         assert [b["label"] for b in comps[4]["components"]] == ["Equip Ammo", "Buy Ammo"]
-        assert [b["label"] for b in comps[-1]["components"]] == ["New Expedition", "⚡ Quick Hunt", "◀ Menu"]
+        assert [b["label"] for b in comps[-1]["components"]] == ["New Expedition", "⚡ Quick Hunt", "◀ Menu", "Hunt together"]
         # a finished trip: New Expedition comes before the summary, the arrows stay where they were
         d["equipped_ammo"], st["steps"] = "Wooden Arrow", app.EXPLORE_MAX_STEPS
         comps = app.build_explore_components(U)[0]["components"]
