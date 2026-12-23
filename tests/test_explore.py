@@ -3191,17 +3191,6 @@ def test_only_explore_catches_complete_a_region_and_old_completions_are_kept():
     assert "Quick Hunt" in json.dumps(app.build_collection_regions_components(U), ensure_ascii=False)
 
 
-def test_the_world_screen_answers_to_biomes_and_travel_and_says_what_it_is():
-    names = {c.name for c in app.bot.tree.get_commands()}
-    assert {"world", "biomes", "travel"} <= names
-    assert len(app.bot.tree.get_command("world").description) <= 100
-    d = _fresh(level=300)
-    blob = json.dumps(app.build_world_components(U), ensure_ascii=False)
-    assert "Biomes" in blob and "Travel" in blob and "Regions" in blob
-    for n in ("world", "biomes", "travel"):
-        assert len(app.bot.tree.get_command(n).description) <= 100
-
-
 def test_a_fight_won_from_explore_is_an_explore_catch_with_drops_and_a_way_back():
     d = _fresh(level=1000, tool="Longbow", owned_tools=["Bare Hands", "Longbow"])
     animal = gd.BIOME_ANIMALS["village"][0]

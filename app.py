@@ -6287,7 +6287,7 @@ _info_state:           dict[str, dict] = {}  # /info encyclopedia: {category, gr
 _lb_publisher = None    # website leaderboard push (leaderboard_push.LeaderboardPublisher)
 _cl_publisher = None    # website changelog push (leaderboard_push.ChangelogPublisher)
 
-# /biomes world-map image. Discord CDN attachment URLs carry a short-lived
+# /world map picture. Discord CDN attachment URLs carry a short-lived
 # signature (?ex=…&hm=…), so the imported constant is only a seed: a 12h task
 # re-signs it through POST /attachments/refresh-urls and the fresh value is
 # persisted in runtime_state.json. Always read it via world_map_url().
@@ -6308,7 +6308,7 @@ def _cdn_url_expiring(url: str, skew_seconds: int = 3600) -> bool:
         return False
 
 async def refresh_world_map_url(*, force: bool = False) -> None:
-    """Re-sign the world-map CDN URL so the /biomes image keeps loading."""
+    """Re-sign the world-map CDN URL so the /world map keeps loading."""
     global _world_map_url
     current = _world_map_url or WORLD_MAP_URL
     if not current or (not force and not _cdn_url_expiring(current)):
@@ -14882,39 +14882,84 @@ def build_color_panel_components(user_id: str) -> list:
 # ─────────────────────────────────────────────
 
 def _travel_confirm_components(user_id: str, biome_key: str) -> list:
-    """The ONE confirmation step every travel path funnels through — the biome
-    select on /world, and the 'Travel Now' button on world-condition / global
-    sighting announcements alike — so a stray click never commits a hunter to
-    a multi-minute trip by accident."""
-    mins = trip_minutes(user_id, biome_key)
-    r = biome_region(biome_key)
-    trip_line = "You're already here — hunt away." if mins <= 0 else f"~{mins} min · no hunting or camp collection until you land."
-    if mins > 0 and first_trip(user_id):
-        trip_line += "\n-# Your first trip is a quick one. Later trips take longer the farther you go."
-    body = (
-        f"### {emoji('plane')} Travel to {BIOME_EMOJIS.get(biome_key,'')} {BIOME_NAMES.get(biome_key, biome_key)}?\n"
-        f"-# {r['region']}, {r['continent']}\n\n"
-        f"{trip_line}"
-    )
+    """One place at a glance (trip, level, tool, what lives there) with "Go now" on it. The ONE confirmation step every
+    travel path goes through: the picker and green button on /world, and the Travel button on announcements, so a stray
+    click never starts a multi-minute trip."""
+    d     = data[user_id]
+    name  = BIOME_NAMES.get(biome_key, biome_key)
+    r     = biome_region(biome_key)
+    lvl   = biome_level(biome_key)
+    tier  = BIOME_TOOL_TIER.get(biome_key, 1)
+    mins  = trip_minutes(user_id, biome_key)
+    tool  = d.get("tool", "Bare Hands")
+    moving = is_traveling(user_id)
+    here   = biome_key == d["biome"] and not moving
+    on_way = moving and d["travel"]["dest"] == biome_key
+    lines = [f"### {BIOME_EMOJIS.get(biome_key, '')} {name}", f"-# {r['region']}, {r['continent']}", ""]
+    btns = []
+    if d["level"] < lvl:
+        lines.append(f"{emoji('lock')} Opens at **level {lvl:,}** (you are level {d['level']:,}). Keep hunting to get there.")
+        btns.append({"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"})
+    elif here:
+        lines.append(f"{emoji('location_pin')} You are here.")
+        btns.append({"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"})
+    elif on_way:
+        lines.append(f"{emoji('plane')} You're on your way. You land <t:{int(d['travel']['arrive_ts'])}:R>.")
+    else:
+        lines.append(f"{emoji('plane')} **{mins} min** away. You can't hunt or collect your camp until you land." if mins > 0
+                     else f"{emoji('plane')} You get there right away.")
+        if moving:
+            lines.append(f"-# You're on the way to {BIOME_NAMES.get(d['travel']['dest'], '')}. This starts a new trip instead.")
+        elif mins > 0 and first_trip(user_id):
+            lines.append("-# Your first trip is a quick one. Later trips take longer the farther you go.")
+        btns.append({"type": 2, "style": 3, "label": f"Go now ({mins} min)" if mins > 0 else "Go now",
+                     "emoji": emoji_partial("plane"), "custom_id": f"travel:confirm:{biome_key}:{user_id}"})
+    if get_tool_tier(tool) < tier:
+        if best_tool_tier(user_id) >= tier:
+            lines.append(f"{emoji('warning')} Needs a **tier {tier}** tool. You own one: equip it before you hunt here.")
+            btns.append({"type": 2, "style": 2, "label": "Equipment", "emoji": emoji_partial("wrench"), "custom_id": f"nav:equip:{user_id}"})
+        else:
+            lines.append(f"{emoji('warning')} You can't hunt here yet: it needs a **tier {tier}** tool and your best is tier {best_tool_tier(user_id)}.")
+            btns.append({"type": 2, "style": 2, "label": "Buy a tool", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop_tools:{user_id}"})
+    seen, total = _guide_species_seen(user_id, biome_key)
+    lines.append(f"{emoji('animal_fallback')} **{seen}/{total}** animals found here")
+    cond = world_condition_line(biome_key)
+    if cond:
+        lines.append(cond)
+    sight = _sighting_here(biome_key)
+    if sight:
+        lines.append(f"{emoji('siren')} {sight}")
+    if FEATURE_BIOME_RULES and biome_key in BIOME_RULES and d["level"] >= lvl:
+        lines.append(f"-# Region rule: {biome_rule_line(biome_key)}")
+    btns.append({"type": 2, "style": 2, "label": "◀ World", "custom_id": f"travel:cancel:{user_id}"})
     return [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
-        {"type": 10, "content": body},
-        {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Travel Now", "emoji": emoji_partial("plane"),
-             "custom_id": f"travel:confirm:{biome_key}:{user_id}"},
-            {"type": 2, "style": 2, "label": "Cancel",
-             "custom_id": f"travel:cancel:{user_id}"},
-        ]},
+        {"type": 10, "content": "\n".join(lines)},
+        {"type": 1, "components": btns},
     ]}]
 
+def build_trip_components(user_id: str) -> list:
+    """What you see after pressing Go now: when you land, and what you can do until then."""
+    t = data[user_id].get("travel")
+    if is_traveling(user_id):
+        body = (f"### {emoji('plane')} On your way to {BIOME_EMOJIS.get(t['dest'], '')} {BIOME_NAMES.get(t['dest'], t['dest'])}\n"
+                f"You land <t:{int(t['arrive_ts'])}:R>.\n"
+                f"-# No hunting and no camp collecting until then. You can still sell, shop and craft.")
+        btns = [{"type": 2, "style": 1, "label": "Inventory", "emoji": emoji_partial("inventory"), "custom_id": f"nav:inv:{user_id}"},
+                {"type": 2, "style": 2, "label": "Shop", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop:{user_id}"}]
+    else:
+        b = data[user_id]["biome"]
+        body = f"### {emoji('location_pin')} You're in {BIOME_EMOJIS.get(b, '')} {BIOME_NAMES.get(b, b)}\n-# {biome_location_line(b)}"
+        btns = [{"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"}]
+    btns.append({"type": 2, "style": 2, "label": "◀ World", "custom_id": f"nav:world:{user_id}"})
+    return [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
+        {"type": 10, "content": body}, {"type": 1, "components": btns}]}]
+
 def _biome_select_row(user_id: str) -> dict:
-    """The 'Travel to…' destination dropdown, shared by the World screen —
-    travel used to live behind its own separate Biomes screen one click away;
-    it's folded directly into World now so picking a destination doesn't
-    redirect anywhere."""
+    """The World screen's place picker: every region with what it needs (level, tool, minutes). Picking one opens its
+    card with "Go now"."""
     user_level    = data[user_id]["level"]
     current_biome = data[user_id]["biome"]
-    tool_name     = data[user_id].get("tool", "Bare Hands")
-    tool_tier     = get_tool_tier(tool_name)
+    tool_tier     = best_tool_tier(user_id)
     traveling     = is_traveling(user_id)
 
     options = []
@@ -14925,13 +14970,13 @@ def _biome_select_row(user_id: str) -> dict:
         mins       = trip_minutes(user_id, biome_key)
         # Option descriptions are plain text — no custom-emoji markup here.
         if locked:
-            desc = f"Unlocks at Level {lvl_req}"
-        elif biome_key == current_biome:
+            desc = f"Opens at level {lvl_req:,}"
+        elif biome_key == current_biome and not traveling:
             desc = f"You are here · {r['region']}"
+        elif needs_tool:
+            desc = f"{mins} min away · needs a tier {BIOME_TOOL_TIER.get(biome_key, 1)} tool"
         else:
-            trip = "already here" if mins <= 0 else f"~{mins} min away"
-            warn = " · needs a better tool" if needs_tool else ""
-            desc = f"{r['region']} · {trip}{warn}"
+            desc = f"{mins} min away · {r['region']}"
         opt = {
             "label": f"{BIOME_NAMES[biome_key]}", "value": biome_key,
             "description": desc[:100],
@@ -14953,7 +14998,7 @@ def _biome_select_row(user_id: str) -> dict:
 
     return {"type": 1, "components": [{"type": 3,
         "custom_id": f"biome:select:{user_id}",
-        "placeholder": "Travel to…", "min_values": 1, "max_values": 1, "flows": {},
+        "placeholder": "Choose a place to go", "min_values": 1, "max_values": 1, "flows": {},
         "options": options}]}
 
 def build_biome_panel_components(user_id: str) -> list:
@@ -14966,92 +15011,101 @@ def build_biome_panel_components(user_id: str) -> list:
 # WORLD SCREEN  ·  "what's happening out there right now" (V2, Phase 9)
 # ═══════════════════════════════════════════════════════════════
 
-def _world_region_rows(user_id: str) -> list[str]:
-    cur = data[user_id].get("biome", "village")
-    lvl = data[user_id].get("level", 1)
-    rows = []
-    for biome_key, lvl_req in BIOME_LEVELS:
-        r = biome_region(biome_key)
-        em = BIOME_EMOJIS.get(biome_key, "")
-        here = f" {emoji('location_pin')}" if biome_key == cur else ""
-        if lvl < lvl_req:
-            rows.append(f"{em} **{BIOME_NAMES[biome_key]}** — {emoji('lock')} Level {lvl_req}")
-            continue
-        cond = active_world_condition(biome_key)
-        sight = _sighting_here(biome_key)
-        if sight:
-            rows.append(f"{em} **{BIOME_NAMES[biome_key]}** — {emoji('siren')} {sight}{here}")
-        elif cond:
-            spec = cond["spec"]
-            hot = f" {emoji('fire')}" if spec.get("myth_mult", 1) > 1 or spec.get("rare_mult", 1) >= 1.3 else ""
-            rows.append(f"{em} **{BIOME_NAMES[biome_key]}** — {spec['emoji']} {spec['name']}{hot}{here}")
-        else:
-            rows.append(f"{em} **{BIOME_NAMES[biome_key]}** — {r['region']} · Normal{here}")
-    return rows
+def _world_best_trip(user_id: str) -> str | None:
+    """The best region this hunter can go hunting in right now (level reached, tool owned), or None when they're in it."""
+    d, tier = data[user_id], best_tool_tier(user_id)
+    ready = [b for b, lvl in BIOME_LEVELS if d["level"] >= lvl and BIOME_TOOL_TIER.get(b, 1) <= tier]
+    best = ready[-1] if ready else None
+    return best if best and biome_level(best) > biome_level(d.get("biome", "village")) else None
 
 def build_world_components(user_id: str, goal_line: str = "") -> list:
-    """The map is the star — redesigned 2026-09-15 to drop the full per-region
-    list (10-13 lines of near-identical text) from the main screen. That list
-    now lives behind 'All Regions'; this screen only shows where you are and
-    what's actually happening right now."""
+    """/world: where am I, where can I go (level, tool, minutes), and one green button. The map picture and the news of
+    every region are a button away. (`goal_line` is shown on the news screen; accepted here for the callers.)"""
     d = data[user_id]
     cur = d.get("biome", "village")
-
-    where = f"{BIOME_EMOJIS.get(cur,'')} **{BIOME_NAMES.get(cur, cur)}** — {biome_region(cur)['region']}"
-    header = ui_header(emoji('earth'), "WORLD", "Biomes · Regions · Travel · Map") + "\n" + where
-
-    now_bits = []
-    if is_traveling(user_id):
-        now_bits.append(travel_status_line(user_id))
-    elif active_world_condition(cur):
-        now_bits.append(world_condition_line(cur))
-    if get_active_event():
-        now_bits.append(event_banner_line())
-    sg = active_sighting_banner()
+    tier = best_tool_tier(user_id)
+    moving = is_traveling(user_id)
+    lines = [f"## {ph(emoji('earth'))} World"]
+    if moving:
+        t = d["travel"]
+        lines += [f"{emoji('plane')} On your way to {BIOME_EMOJIS.get(t['dest'], '')} **{BIOME_NAMES.get(t['dest'], t['dest'])}**",
+                  f"You land <t:{int(t['arrive_ts'])}:R>. No hunting until then."]
+    else:
+        lines.append(f"{emoji('location_pin')} You are in {BIOME_EMOJIS.get(cur, '')} **{BIOME_NAMES.get(cur, cur)}**")
+        cond = world_condition_line(cur)
+        lines.append(cond or f"-# {biome_location_line(cur)}")
+    sg = get_active_sighting()
     if sg:
-        now_bits.append(sg)
-    now_block = ("\n\n" + "\n\n".join(now_bits)) if now_bits else ""
+        what = f"**{sg['creature']}** was seen" if sg.get("revealed") else "Something big was reported"
+        lines.append(f"{emoji('siren')} {what} in **{BIOME_NAMES.get(sg.get('biome', ''), '')}**. More under News.")
 
-    body = header + now_block
-    if goal_line:
-        body += f"\n\n{goal_line}"
-    if not is_traveling(user_id):
-        body += f"\n\n{emoji('compass')} Pick a destination below to travel — you leave at once and can't hunt until you arrive."
+    here = (d["travel"]["dest"] if moving else cur)
+    places = [(b, lvl) for b, lvl in BIOME_LEVELS if d["level"] >= lvl and b != here]
+    nxt = next(((b, lvl) for b, lvl in BIOME_LEVELS if d["level"] < lvl), None)
+    lines += ["", "**Where you can go**"]
+    for b, _lvl in places[::-1][:3]:
+        need = BIOME_TOOL_TIER.get(b, 1)
+        mins = trip_minutes(user_id, b)
+        lines.append(f"{BIOME_EMOJIS.get(b, '')} **{BIOME_NAMES[b]}** · " + (f"{mins} min" if mins > 0 else "right away")
+                     + (f" · needs a tier {need} tool" if need > tier else ""))
+    if len(places) > 3:
+        lines.append(f"-# and {len(places) - 3} more in the list below")
+    if nxt:
+        lines.append(f"{emoji('lock')} **{BIOME_NAMES[nxt[0]]}** opens at level {nxt[1]:,} (you are {d['level']:,})")
 
-    comps = []
-    _map = world_map_url()
-    if _map:
-        comps.append({"type": 12, "items": [{"media": {"url": _map}}]})
-    comps += [
-        {"type": 10, "content": body},
-        {"type": 14, "divider": True, "spacing": 1},
+    best = None if moving else _world_best_trip(user_id)
+    main = []
+    if best:
+        main.append({"type": 2, "style": 3, "label": f"Travel to {BIOME_NAMES[best]}", "emoji": emoji_partial("plane"),
+                     "custom_id": f"world:go:{best}:{user_id}"})
+    if not moving:
+        main.append({"type": 2, "style": 2 if best else 3, "label": "Hunt", "emoji": emoji_partial("bow"),
+                     "custom_id": f"hunt:again:{user_id}"})
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": "\n".join(lines)},
+        *([{"type": 1, "components": main}] if main else []),
         _biome_select_row(user_id),
         {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"),
-             "custom_id": f"hunt:again:{user_id}"},
-            {"type": 2, "style": 2, "label": "Collection", "emoji": emoji_partial('book'),
-             "custom_id": f"guide:open:{user_id}"},
-            {"type": 2, "style": 2, "label": "All Regions", "emoji": {"name": "🌐"},
-             "custom_id": f"nav:allregions:{user_id}"},
+            {"type": 2, "style": 2, "label": "Map", "emoji": emoji_partial("world_map"), "custom_id": f"world:map:{user_id}"},
+            {"type": 2, "style": 2, "label": "News", "custom_id": f"nav:allregions:{user_id}"},
+            {"type": 2, "style": 2, "label": "Collection", "custom_id": f"guide:open:{user_id}"},
+            {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"},
         ]},
-        ui_footer(user_id),
-    ]
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
+    ]}]
 
-def build_world_regions_components(user_id: str) -> list:
-    """The full biome-by-biome status list — every region's condition and
-    lock state, one line each. Moved off the main World screen so that
-    screen can stay a map, not a spreadsheet."""
-    gc = guide_completion(user_id)
-    header = ui_header("🌐", "ALL REGIONS")
-    body = header + "\n\n" + "\n".join(_world_region_rows(user_id))
-    body += (f"\n\n-# {emoji('book')} Field Guide: **{gc['world_pct']:.0f}%** of the world "
-             f"({gc['species_have']}/{gc['species_total']} species · "
-             f"{gc['myths_have']}/{gc['myths_total']} mythic)")
+def build_world_map_components(user_id: str) -> list:
+    """The world map picture on its own."""
+    url = world_map_url()
+    head = [{"type": 10, "content": f"## {ph(emoji('world_map'))} World map"}]
+    body = ([{"type": 12, "items": [{"media": {"url": url}}]}] if url
+            else [{"type": 10, "content": "The map picture isn't available right now. The list on the World screen has every region."}])
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": body},
-        {"type": 14, "divider": True, "spacing": 1},
-        ui_footer(user_id, back=f"nav:world:{user_id}"),
+        *head, *body, ui_footer(user_id, back=f"nav:world:{user_id}", back_label="◀ World")]}]
+
+def build_world_regions_components(user_id: str, goal_line: str = "") -> list:
+    """News: what is going on in the regions right now (sighting, event, conditions, the server's weekly goal)."""
+    lvl, cur = data[user_id]["level"], data[user_id].get("biome", "village")
+    lines = [f"## {ph(emoji('announcement'))} News from the regions"]
+    if active_sighting_banner():
+        lines += [active_sighting_banner(), ""]
+    if get_active_event():
+        lines += [event_banner_line(), ""]
+    busy, calm = [], []
+    for b, need in BIOME_LEVELS:
+        cond = active_world_condition(b)
+        if not cond:
+            calm.append(BIOME_NAMES[b])
+            continue
+        mark = f" {emoji('location_pin')}" if b == cur else f" {emoji('lock')} level {need:,}" if lvl < need else ""
+        busy.append(f"{BIOME_EMOJIS.get(b, '')} **{BIOME_NAMES[b]}**{mark}\n-# {world_condition_line(b)}")
+    lines += busy or ["All regions are calm right now."]
+    if busy and calm:
+        lines.append(f"-# Calm: {', '.join(calm)}")
+    if goal_line:
+        lines += ["", goal_line]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": "\n".join(lines)},
+        ui_footer(user_id, back=f"nav:world:{user_id}", back_label="◀ World"),
     ]}]
 
 # ═══════════════════════════════════════════════════════════════
@@ -15768,7 +15822,7 @@ TUTORIAL_GUIDE: list[tuple[str, str]] = [
     ("Biome", (
         f"### {emoji('world_map')} Try a new biome!\n"
         "Better biomes have rarer animals and higher payouts.\n"
-        "Use `/world` → **Travel** to switch once you level up.\n"
+        "Open `/world` and pick a place to travel to once you level up.\n"
         "-# Each biome has a minimum level and tool tier requirement."
     )),
     ("Tools", (
@@ -19844,9 +19898,9 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
     elif panel == "biome":
         await smart_update_v2(interaction, build_biome_panel_components(user_id))
     elif panel == "world":
-        await smart_update_v2(interaction, build_world_components(user_id, await _world_goal_line(interaction)))
+        await smart_update_v2(interaction, build_world_components(user_id))
     elif panel == "allregions":
-        await smart_update_v2(interaction, build_world_regions_components(user_id))
+        await smart_update_v2(interaction, build_world_regions_components(user_id, await _world_goal_line(interaction)))
     elif panel in ("guide", "fieldguide"):
         await smart_update_v2(interaction, build_collection_components(user_id))
     elif panel in ("refer", "referral"):
@@ -22351,8 +22405,12 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         init_user(owner_id)
         if parts[0] == "guide":
             await smart_update_v2(interaction, build_collection_components(owner_id))
+        elif parts[1] == "map":
+            await smart_update_v2(interaction, build_world_map_components(owner_id))
+        elif parts[1] == "go" and parts[2] in BIOME_NAMES:
+            await smart_update_v2(interaction, _travel_confirm_components(owner_id, parts[2]))
         else:
-            await smart_update_v2(interaction, build_world_components(owner_id, await _world_goal_line(interaction)))
+            await smart_update_v2(interaction, build_world_components(owner_id))
         return
 
     # ── MARKET ────────────────────────────────
@@ -22444,21 +22502,11 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
         biome_key = values[0] if values else None
-        if not biome_key:
-            return
-        lvl_req = next((lvl for k, lvl in BIOME_LEVELS if k == biome_key), 1)
-        if data[owner_id]["level"] < lvl_req:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} {BIOME_NAMES[biome_key]} unlocks at Level {lvl_req}.", 0xE74C3C)
+        if biome_key not in BIOME_NAMES:
             return
         travel_tick(owner_id)
-        if biome_key == data[owner_id]["biome"] and not is_traveling(owner_id):
-            await send_ephemeral_v2(interaction, f"{emoji('location_pin')} You're already here.", 0xE67E22)
-            return
-        # Every travel path — this select and the "Travel Now" announcement
-        # button alike — funnels through the same confirmation card in a
-        # fresh ephemeral, so nothing commits a trip on a single stray click.
-        await send_v2_followup(interaction, _travel_confirm_components(owner_id, biome_key), ephemeral=True)
+        # The place's card, in the same message: "Go now" when you can go, or what is still missing.
+        await smart_update_v2(interaction, _travel_confirm_components(owner_id, biome_key))
         return
 
     if parts[0] == "travel" and parts[1] == "cancel":
@@ -22466,8 +22514,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
-        await smart_update_v2(interaction, [{"type": 17, "accent_color": 0x95A5A6, "spoiler": False,
-            "components": [{"type": 10, "content": f"{emoji('cross_mark')} Travel cancelled."}]}])
+        await smart_update_v2(interaction, build_world_components(owner_id))
         return
 
     if parts[0] == "travel" and parts[1] == "confirm":
@@ -22490,24 +22537,12 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 f"{emoji('cross_mark')} {BIOME_NAMES[biome_key]} unlocks at Level {lvl_req}.", 0xE74C3C)
             return
         travel_tick(owner_id)
-        if biome_key == data[owner_id]["biome"] and not is_traveling(owner_id):
-            await smart_update_v2(interaction, [{"type": 17, "accent_color": 0xE67E22, "spoiler": False,
-                "components": [{"type": 10, "content": f"{emoji('location_pin')} You're already here."}]}])
-            return
         async with user_transaction(owner_id):
-            tr = start_travel(owner_id, biome_key)
-        if tr["mins"] <= 0:
-            body = (f"{emoji('plane')} You arrive at "
-                    f"**{BIOME_NAMES.get(biome_key, biome_key)}** ({biome_location_line(biome_key)}). "
-                    f"Hunt away.")
-            color = 0x2ECC71
-        else:
-            body = (f"{emoji('plane')} Departing for **{BIOME_NAMES.get(biome_key, biome_key)}** "
-                    f"({biome_location_line(biome_key)}). Arrives <t:{int(tr['arrive_ts'])}:R> "
-                    f"(~{tr['mins']} min). No hunting or camp until you land.")
-            color = 0x3498DB
-        await smart_update_v2(interaction, [{"type": 17, "accent_color": color, "spoiler": False,
-            "components": [{"type": 10, "content": body}]}])
+            # A second click on "Go now" must not restart the trip it just started (or say "already here" after an instant one).
+            tr = data[owner_id].get("travel") if is_traveling(owner_id) else None
+            if not (tr and tr["dest"] == biome_key) and (tr or data[owner_id]["biome"] != biome_key):
+                start_travel(owner_id, biome_key)
+        await smart_update_v2(interaction, build_trip_components(owner_id))
         return
 
     # ── TOOLS ─────────────────────────────────
@@ -26656,27 +26691,13 @@ async def _world_screen(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id: return
     if await _maybe_onboard(interaction, user_id): return
-    goal_line = await _world_goal_line(interaction)
-    await send_v2_followup(interaction, build_world_components(user_id, goal_line))
+    await send_v2_followup(interaction, build_world_components(user_id))
     await check_everything(interaction, user_id)
 
-@bot.tree.command(name="world", description="Biomes, regions & travel — the world map and what's happening in each region now")
+@bot.tree.command(name="world", description="See where you are and travel to another region")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def world_cmd(interaction: discord.Interaction):
-    await _world_screen(interaction)
-
-# Players guess the old / obvious names, so the same screen answers to them too (typing "/biome" lists /biomes).
-@bot.tree.command(name="biomes", description="Same as /world — every biome and region, the map and travel")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-async def biomes_cmd(interaction: discord.Interaction):
-    await _world_screen(interaction)
-
-@bot.tree.command(name="travel", description="Same as /world — pick a biome to travel to, see the map")
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-async def travel_cmd(interaction: discord.Interaction):
     await _world_screen(interaction)
 
 @bot.tree.command(name="guide", description="Your Collection — species, Mythicals, trophies & world completion")
@@ -32564,7 +32585,7 @@ async def _lrwte(error): print("Leaderboard rank watch task error:", error)
 
 @tasks.loop(hours=6)
 async def world_map_url_refresh_task():
-    """Keep the /biomes world-map image URL signed and loading. Discord CDN
+    """Keep the /world map picture's URL signed and loading. Discord CDN
     signatures last ~24h, so re-sign well inside that window."""
     await refresh_world_map_url(force=True)
 
@@ -32664,7 +32685,7 @@ async def world_condition_task():
         changed = rotate_world_conditions()
         global _last_condition_announce_ts
         if changed and time.time() - _last_condition_announce_ts < WORLD_CONDITION_ANNOUNCE_GAP_H * 3600:
-            # Conditions still rotate (they're live in /biomes), but each one
+            # Conditions still rotate (they're live in /world → News), but each one
             # used to ping the events role — too often to stay special.
             changed = []
         if changed:
