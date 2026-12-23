@@ -34099,6 +34099,191 @@ def _tm_new(region: str, chan=0, guild=0) -> dict:
          "field": 0, "field_t0": time.time(), "fields": [], "seeds": [], "news": [], "rival": None, "pay": {}, "note": ""}
     return p
 
+# ── the picture ──
+# The ground with its trees is drawn once per field and kept; a round only draws animals, rings and hunters on a copy.
+# Every hunter is a colour AND a number: a full ring is a coloured disc with that hunter's number, an empty one is a hole.
+
+TEAM_COLOURS = {1: ((230, 126, 34), "🟠"), 2: ((41, 121, 230), "🔵"), 3: ((26, 158, 90), "🟢"), 4: ((150, 80, 200), "🟣")}
+_TM_DOG_COLOUR = (128, 84, 46)
+_tm_ground: _OrderedDict = _OrderedDict()       # (seed, biome, art pieces loaded) -> finished ground (RGB), the last few fields
+
+
+def _tm_snapshot(p: dict) -> dict:
+    """Everything the renderer needs, as plain data (it runs in a worker thread)."""
+    st, H = p["st"], p["hunters"]
+    n = EXPLORE_BASE
+    cells = [[_ex_kind(st, x, y) for x in range(n)] for y in range(n)]
+    props = {}
+    for ty in range(-1, n + 1):
+        for tx in range(-1, n + 1):
+            pr = _ex_prop(st, tx, ty)
+            if pr:
+                props[(pr["ax"], pr["ay"])] = {"id": pr["id"], "size": pr["size"], "kind": _ex_kind(st, tx, ty)}
+    animals = []
+    for a in st["animals"]:
+        who = _tm_ringers(p, a)
+        rings = [H[u]["n"] if u in H else 0 for u in who]          # 0 = the dog
+        animals.append({"tx": a["x"], "ty": a["y"], "name": a["name"], "need": a["need"], "rings": rings, "big": a["big"], "mood": a["mood"],
+                        "hp": animal_combat_stats(a["name"], st["home"])["hp"]})
+    return {"seed": st["seed"], "biome": st["biome"], "cells": cells, "props": props, "animals": animals,
+            "hunters": [{"tx": H[u]["x"], "ty": H[u]["y"], "n": H[u]["n"], "down": H[u]["down"]} for u in _tm_active(p)],
+            "dog": (p["dog"]["x"], p["dog"]["y"]) if p["dog"] else None}
+
+
+def _tm_ground_image(seed: int, biome: str, cells: list, props: dict):
+    """The empty field, drawn by the Explore renderer once and then kept."""
+    key = (seed, biome, sum(k in _ex_art for k in _ex_art_wanted(biome)))      # art that arrives later is a new picture
+    hit = _tm_ground.get(key)
+    if hit is None:
+        png = _ex_render({"seed": seed, "biome": biome, "cx": 0, "cy": 0, "hx": -9, "hy": -9, "animals": [], "clues": [], "cells": cells,
+                          "chests": {}, "edges": dict.fromkeys("ltrb", False), "moves": [], "hits": [], "fox": None, "props": props,
+                          "weather": "clear", "wstep": 0, "sight": 99})
+        hit = _tm_ground[key] = _PILImage.open(_io.BytesIO(png)).convert("RGB")
+        while len(_tm_ground) > 10:
+            _tm_ground.popitem(last=False)
+    return hit
+
+
+@functools.lru_cache(maxsize=64)
+def _tm_disc(n: int | None, size: int):
+    """A ring: None = empty (a hole), 1 to 4 = that hunter's number, 0 = the dog's paw. Drawn big and shrunk, so it is smooth."""
+    S = size * 4
+    im = _PILImage.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = _PILDraw.Draw(im)
+    if n is None:
+        d.ellipse([S * .06, S * .06, S * .94, S * .94], fill=(255, 255, 255, 255))
+        d.ellipse([S * .2, S * .2, S * .8, S * .8], fill=(28, 28, 36, 255))
+    else:
+        d.ellipse([0, 0, S - 1, S - 1], fill=(255, 255, 255, 255))
+        d.ellipse([S * .09, S * .09, S * .91, S * .91], fill=(TEAM_COLOURS[n][0] if n else _TM_DOG_COLOUR) + (255,))
+        if n:
+            d.text((S / 2, S * .51), str(n), font=_ex_font(int(S * .7)), fill=(255, 255, 255, 255), anchor="mm", stroke_width=max(1, S // 40),
+                   stroke_fill=(255, 255, 255, 255))
+        else:
+            for x, y, r in ((.5, .62, .17), (.28, .42, .09), (.43, .3, .09), (.57, .3, .09), (.72, .42, .09)):
+                d.ellipse([S * (x - r), S * (y - r), S * (x + r), S * (y + r)], fill=(255, 255, 255, 255))
+    return im.resize((size, size), _PILImage.LANCZOS)
+
+
+@functools.lru_cache(maxsize=4)
+def _tm_dog_art(S: int = 144):
+    """A brown dog with one hanging ear (until a "hunting_dog" picture is uploaded)."""
+    im = _PILImage.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = _PILDraw.Draw(im)
+    coat, dark, line = (176, 118, 64, 255), (112, 70, 36, 255), (70, 42, 20, 255)
+    for x in (.30, .42, .60, .70):
+        d.rounded_rectangle([S * x, S * .66, S * (x + .08), S * .92], radius=S * .03, fill=coat, outline=line, width=2)
+    d.line([(S * .74, S * .54), (S * .90, S * .34)], fill=line, width=int(S * .09))
+    d.line([(S * .74, S * .54), (S * .89, S * .35)], fill=coat, width=int(S * .06))
+    d.ellipse([S * .24, S * .46, S * .80, S * .76], fill=coat, outline=line, width=2)
+    d.ellipse([S * .46, S * .48, S * .74, S * .66], fill=dark)
+    d.ellipse([S * .10, S * .24, S * .46, S * .58], fill=coat, outline=line, width=2)
+    d.ellipse([S * .02, S * .38, S * .24, S * .54], fill=(214, 170, 120, 255), outline=line, width=2)
+    d.ellipse([S * .01, S * .39, S * .08, S * .46], fill=(24, 16, 12, 255))
+    d.ellipse([S * .32, S * .24, S * .48, S * .58], fill=dark, outline=line, width=2)
+    d.ellipse([S * .20, S * .33, S * .27, S * .40], fill=(24, 16, 12, 255))
+    d.rectangle([S * .36, S * .56, S * .48, S * .61], fill=(208, 52, 44, 255))
+    return im
+
+
+@functools.lru_cache(maxsize=8)
+def _tm_hero(size: int, down: bool):
+    """The hunter, standing or lying down."""
+    hero = _ex_art.get("hunter")
+    if hero is None:
+        hero = _PILImage.new("RGBA", (size * 2, size * 2), (0, 0, 0, 0))
+        _ex_player(hero)
+    hero = _ex_fit(hero.rotate(90) if down else hero, size)
+    return hero
+
+
+def _tm_put_hunter(canvas, d, T: int, tx: float, ty: float, n: int, down=False) -> None:
+    """One hunter with a coloured ring on the ground and the number beside the boots."""
+    x, y, col = int(tx * T), int(ty * T), TEAM_COLOURS[n][0]
+    d.ellipse([x + T * .10, y + T * .72, x + T * .90, y + T * 1.0], fill=col + (110,), outline=(255, 255, 255, 255), width=5)
+    d.ellipse([x + T * .12, y + T * .74, x + T * .88, y + T * .98], outline=col + (255,), width=3)
+    sz = int(T * .92)
+    _ex_put(canvas, _tm_hero(sz, bool(down)), x + (T - sz) // 2, y + int(T * .94) - sz)
+    disc = _tm_disc(n, int(T * .40))
+    _ex_put(canvas, disc, x + T - disc.width - 1, y + T - disc.height - 1)
+
+
+def _tm_put_rings(canvas, d, T: int, tx: int, ty: int, need: int, rings: list) -> None:
+    """The rings over an animal. All full: the box turns yellow and gets a thick frame round the whole tile."""
+    size, gap = (26, 3) if need < 3 else (22, 2)
+    w, h = need * size + (need + 1) * gap + 4, size + 8
+    cx = max(w // 2 + 1, min(canvas.width - w // 2 - 1, tx * T + T // 2))
+    y, full = max(0, ty * T - 9), len(rings) >= need
+    if full:
+        d.rectangle([tx * T + 1, ty * T + 1, tx * T + T - 2, ty * T + T - 2], outline=(20, 20, 20, 255), width=7)
+        d.rectangle([tx * T + 2, ty * T + 2, tx * T + T - 3, ty * T + T - 3], outline=(255, 221, 40, 255), width=4)
+    d.rounded_rectangle([cx - w // 2, y, cx + w // 2, y + h], radius=h // 2, fill=(255, 221, 40, 255) if full else (28, 28, 36, 235),
+                        outline=(20, 20, 20, 255) if full else (255, 255, 255, 235), width=2)
+    for i in range(need):
+        disc = _tm_disc(rings[i] if i < len(rings) else None, size)
+        _ex_put(canvas, disc, cx - w // 2 + 3 + gap + i * (size + gap), y + 4)
+
+
+def _tm_render(snap: dict) -> bytes:
+    """One round as a 7x7 PNG. Pure function of `snap` and the art caches (runs in a worker thread)."""
+    T = EXPLORE_TILE_PX
+    canvas = _tm_ground_image(snap["seed"], snap["biome"], snap["cells"], snap["props"]).copy()
+    d = _PILDraw.Draw(canvas, "RGBA")
+    if snap["dog"]:
+        x, y = snap["dog"]
+        d.ellipse([x * T + T * .15, y * T + T * .78, x * T + T * .85, y * T + T * .97], fill=(0, 0, 0, 60))
+        _ex_pasted(canvas, _ex_art.get("hunting_dog") or _tm_dog_art(), x, y, T, .8)
+    for h in sorted(snap["hunters"], key=lambda h: h["ty"]):
+        _tm_put_hunter(canvas, d, T, h["tx"], h["ty"], h["n"], h["down"])
+    for a in snap["animals"]:
+        cx, cy = a["tx"] * T, a["ty"] * T
+        size = 1.0 if a["big"] else .5 + .2 * min(1.0, a["hp"] / 100)
+        d.ellipse([cx + T * .16, cy + T * .76, cx + T * .84, cy + T * .97], fill=(0, 0, 0, 70),
+                  outline=(214, 48, 49, 255) if a["big"] else None, width=4)
+        _ex_pasted(canvas, _ex_sprites.get(a["name"]) or _ex_sprite_fallback(a["name"], 128), a["tx"], a["ty"], T, size)
+        if a["mood"] == "held":                                   # caught in a net for this round
+            for i in range(5):
+                d.line([(cx + T * (.12 + .19 * i), cy + T * .36), (cx + T * (.12 + .19 * i), cy + T * .96)], fill=(240, 232, 208, 255), width=2)
+                d.line([(cx + T * .08, cy + T * (.40 + .13 * i)), (cx + T * .92, cy + T * (.40 + .13 * i))], fill=(240, 232, 208, 255), width=2)
+        if a["mood"] == "flee":
+            d.text((cx + T - 11, cy + T * .66), "!", font=_ex_font(34), fill=(255, 240, 90, 255), anchor="mm", stroke_width=4, stroke_fill=(20, 20, 20, 255))
+    for a in snap["animals"]:                                     # last, so nothing ever covers a ring
+        _tm_put_rings(canvas, d, T, a["tx"], a["ty"], a["need"], a["rings"])
+    buf = _io.BytesIO()
+    canvas.save(buf, "PNG", compress_level=2)
+    return buf.getvalue()
+
+
+async def _tm_draw(snap: dict) -> bytes | None:
+    """The finished picture, drawn off the event loop, or None (no Pillow, or it failed): then the field is shown as text."""
+    if not _PIL_OK:
+        return None
+    try:
+        await _ex_fetch_art(snap["biome"])
+        await _ex_fetch_sprites({a["name"] for a in snap["animals"]})
+        async with _draw_slots:
+            return await asyncio.to_thread(_tm_render, snap)
+    except Exception:
+        logger.exception("team hunt picture failed")
+        return None
+
+
+def _tm_text_field(p: dict) -> str:
+    """The field as seven lines of emoji, for when no picture can be sent."""
+    st, free = p["st"], _tm_free(p["st"]["seed"], p["st"]["biome"])
+    at = {(h["x"], h["y"]): f"{h['n']}\ufe0f\u20e3" for h in p["hunters"].values() if not h["away"]}
+    if p["dog"]:
+        at[(p["dog"]["x"], p["dog"]["y"])] = "🐕"
+    marks = ["🅰️", "🅱️", "🇨", "🇩", "🇪", "🇫"]
+    legend = []
+    for a, m in zip(st["animals"], marks):
+        at[(a["x"], a["y"])] = m
+        who = _tm_ringers(p, a)
+        dots = " ".join([TEAM_COLOURS[p["hunters"][u]["n"]][1] if u in p["hunters"] else "🐕" for u in who] + ["⚪"] * (a["need"] - len(who)))
+        legend.append(f"{m} {'big ' if a['big'] else ''}{a['name']} {dots}")
+    rows = ["".join(at.get((x, y)) or ("🟩" if (x, y) in free else "🌲") for x in range(EXPLORE_BASE)) for y in range(EXPLORE_BASE)]
+    return "\n".join(rows + legend)
+
 
 if FEATURE_WORLD_SIGHTINGS:
     _V2_BACKGROUND_TASKS.append(world_sighting_task)
