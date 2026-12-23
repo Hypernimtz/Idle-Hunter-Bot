@@ -692,6 +692,59 @@ def test_the_hunt_card_offers_show_off_for_a_first():
     assert "share:post" not in _blob(app.build_hunt_components(A, res))
 
 
+# ── C12: back to an unfinished trip; one Claim all ────────────
+async def _no_image(_uid):
+    return None
+
+
+def test_back_to_a_trip_after_half_an_hour_asks_go_on_or_new_trip():
+    real, app.explore_image = app.explore_image, _no_image
+    try:
+        _trip_back()
+    finally:
+        app.explore_image = real
+
+
+def _trip_back():
+    d = _user(A, level=10)
+    d["explore_mode"] = True
+    st = app._ex_state(A)
+    st.update(steps=9, seen=time.time() - 600)
+    app._ex_reopen(A)
+    assert "goon" not in _blob(app.build_explore_components(A, image=False))           # ten minutes: just the map
+    st["seen"] = time.time() - 1900
+    app._ex_reopen(A)
+    t = _blob(app.build_explore_components(A, image=False))
+    assert "Go on" in t and "New trip" in t and "explore:fire" not in t and "warning" not in t.lower() and "sure" not in t.lower()
+    seed = st["seed"]
+    _click(A, f"explore:goon:{A}")
+    assert d["explore"]["seed"] == seed and not d["explore"].get("back") and time.time() - d["explore"]["seen"] < 5
+    assert "explore:fire" in _blob(app.build_explore_components(A, image=False))
+    st = d["explore"]
+    st["seen"] = time.time() - 1900
+    app._ex_reopen(A)
+    _click(A, f"explore:new:{A}")                                    # one press, no second question
+    assert d["explore"]["seed"] != seed and not d["explore"].get("back") and d["explore"]["steps"] == 0
+
+
+def test_one_claim_all_for_quests_and_season():
+    d = _user(A)
+    app.quest_rolls_if_needed(A)
+    q = d["quests"][0]
+    q.update(completed=True, claimed=False, progress=q.get("target", 1))
+    app.season_state(A)["xp"] = 10 ** 5
+    n = app.season_ready(A)
+    if not n:                                                        # no season is on at this date
+        return
+    t = _blob(app.menu_todo(A))
+    assert f"menu:claimall:{A}" in t and "season:claim" not in t and "quests:claimall" not in t
+    assert f"menu:claimall:{A}" in _blob(app.build_menu_topic_components(A, "goals"))
+    got = _click(A, f"menu:claimall:{A}")
+    assert "claimed" in got and app.quests_ready(A) == 0 and app.season_ready(A) == 0
+    before = (d["money"], d.get("gems", 0), json.dumps(d.get("crates", {})))
+    assert "claimed already" in _click(A, f"menu:claimall:{A}") and before == (d["money"], d.get("gems", 0), json.dumps(d.get("crates", {})))
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 

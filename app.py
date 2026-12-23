@@ -398,6 +398,8 @@ FEATURE_GOAL_ON_CARDS    = _flag("FEATURE_GOAL_ON_CARDS")     # the server's wee
 FEATURE_OWNER_SCREEN     = _flag("FEATURE_OWNER_SCREEN")      # "For server owners": from /help and the welcome card
 FEATURE_OWN_DROPS        = _flag("FEATURE_OWN_DROPS")         # "Start a drop" there, paid from the presser's own money
 FEATURE_SHARE_FIRSTS     = _flag("FEATURE_SHARE_FIRSTS")      # Show Off for the first Rare, first Epic and every finished region, once each
+FEATURE_TRIP_BACK        = _flag("FEATURE_TRIP_BACK")         # an unfinished trip after 30 minutes away: Go on / New trip
+FEATURE_CLAIM_BOTH       = _flag("FEATURE_CLAIM_BOTH")        # one Claim all for quests and season rewards in /menu
 FEATURE_REMIND_ME        = _flag("FEATURE_REMIND_ME")         # "Remind me" buttons on /vote and /daily (a DM, only for players who press it)
 
 # Feature-gated background loops defined later in the file register themselves
@@ -10392,7 +10394,7 @@ def explore_new(user_id: str) -> dict:
     if _ex_too_soon(st):
         return {"kind": "cooldown"}
     if st and st.get("biome") == _ex_biome(user_id) and not _ex_over(st) and st.get("steps", 0) > 0 \
-            and not st.get("confirm_new"):
+            and not st.get("confirm_new") and not st.get("back"):          # "back": they were just asked, see _ex_reopen
         st["confirm_new"] = True
         st["msg"] = ("🧭 **Start a new expedition?** This one isn't over yet — "
                      + _ex_summary(st, header=False) + "\nPress **New Expedition** again to confirm, or keep exploring.")
@@ -11696,6 +11698,12 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
                 _b("▼", "s", disabled=over or "s" in blk), _b("▶", "e", disabled=over or "e" in blk)]
     if hp < mx * 0.6 and _ex_heal_item(user_id) and not over:
         move_row.append(_b("Heal", "heal", 3, "adhesive_bandage"))
+    if st.get("back") and not over:
+        text = f"You are still on a trip, {_ex_summary(st, header=False)}\n🧭 **{steps_left}** steps left"
+        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+            *blocks, {"type": 10, "content": text},
+            {"type": 1, "components": [_b("Go on", "goon", 3), _b("New trip", "new", 1),
+                                       _mbtn("Menu", f"nav:menu:{user_id}", "home")]}]}]
     confirm = bool(st.get("confirm_new")) and not st.get("confirm_realm") and not over
     last_row = {"type": 1, "components": [
         _b("Really start new?" if confirm else "New Expedition", "new", 4 if confirm else (3 if over else 2)),
@@ -13786,14 +13794,17 @@ def menu_todo(user_id: str) -> list:
     if d.get("last_daily_date", "") != today_utc():
         out.append((f"{emoji('daily')} **Your daily reward is ready.**", "daily reward",
                     _mbtn("Claim daily", f"daily:claim:{user_id}", "daily", 3)))
-    n = quests_ready(user_id)
-    if n:
+    n, ns = quests_ready(user_id), season_ready(user_id)
+    both = bool(FEATURE_CLAIM_BOTH and n and ns)
+    if both:
+        out.append((f"{emoji('gift')} **{n} finished quest{'s' if n != 1 else ''} and your season rewards** are ready.",
+                    "quests and season rewards", _mbtn("Claim all", f"menu:claimall:{user_id}", "gift", 3)))
+    elif n:
         many = f"{n} quests are" if n != 1 else "1 quest is"
         out.append((f"{emoji('quests')} **{many} finished.** Collect the reward{'s' if n != 1 else ''}.",
                     f"{n} quest{'s' if n != 1 else ''}",
                     _mbtn(f"Claim {n} quest{'s' if n != 1 else ''}", f"quests:claimall:{user_id}", "quests", 3)))
-    n = season_ready(user_id)
-    if n:
+    if ns and not both:
         out.append((f"{SEASON_PASS['emoji']} **Season rewards are waiting for you.**", "season rewards",
                     _mbtn("Claim season", f"season:claim:{user_id}", "gift", 3)))
     if d.get("idle", {}).get("stacks", 0) and idle_pending_preview(user_id) >= idle_capacity(user_id):
@@ -13981,6 +13992,9 @@ def build_menu_topic_components(user_id: str, topic: str) -> list:
         ready = status.startswith("**") or "to claim" in status
         lines.append(f"{emoji(icon)} **{label}**: {status or what}")
         btns.append(_mbtn(label, f"nav:{panel}:{user_id}", icon, 3 if ready else 2))
+    if topic == "goals" and FEATURE_CLAIM_BOTH and quests_ready(user_id) and season_ready(user_id):
+        btns.insert(0, _mbtn("Claim all", f"menu:claimall:{user_id}", "gift", 3))
+        lines.append("-# Claim all: your quests and your season rewards.")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": f"### {emoji(t['icon'])} {t['title']}\n" + "\n".join(lines)},
         {"type": 14, "divider": True, "spacing": 1},
@@ -22157,10 +22171,16 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 out = {"kind": "ammo" if ok_ else "none"}
             elif sub == "new":
                 out = explore_new(owner_id)
+            elif sub == "goon":
+                out = {"kind": "goon"}
             elif sub in _EX_DIRS or sub == "wait":
                 out = explore_move(owner_id, sub)
             else:
                 out = {"kind": "none"}
+            _trip = data[owner_id].get("explore") or {}
+            _trip["seen"] = time.time()
+            _trip.pop("back", None)
+            mark_user_dirty(owner_id)
         if out.get("kind") in _EX_QUIET:
             # a wall, the border, a cooldown...: nothing in the world changed, so say it privately and leave the panel be
             async with user_transaction(owner_id):
@@ -22464,6 +22484,14 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         owner_id = parts[-1]
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+            return
+
+        if parts[1] == "claimall":       # quests first: a claimed quest can finish a season task
+            init_user(owner_id)
+            got = [t for t in (await _claim_all_quests(interaction, owner_id, say=False), await _season_claim_all(owner_id)) if t]
+            await send_ephemeral_v2(interaction, _clip("\n\n".join(got), 3800) if got else
+                                    f"{emoji('check_mark')} Everything is claimed already.", 0x2ECC71)
+            await smart_update_v2(interaction, build_menu_components(owner_id, interaction.user.display_name))
             return
 
         if parts[1] == "topic":
@@ -25953,9 +25981,17 @@ async def _claim_all_quests(interaction, owner_id: str, *, say: bool = True) -> 
     return text
 
 
+EX_AWAY_SECS = 1800          # away this long from an unfinished trip: the map asks whether to go on
+
+
 def _ex_reopen(user_id: str) -> None:
-    """The map is opened again: the text of the last step (an old catch) is not news any more. Call inside a user_transaction."""
+    """The map is opened again: the text of the last step (an old catch) is not news any more, and after half an hour away
+    an unfinished trip asks "Go on" or "New trip". Call inside a user_transaction."""
     st = _ex_state(user_id)
+    if (FEATURE_TRIP_BACK and st.get("steps", 0) > 0 and not _ex_over(st)
+            and time.time() - st.get("seen", time.time()) > EX_AWAY_SECS):
+        st["back"] = True
+        mark_user_dirty(user_id)
     if st.get("msg") or st.get("confirm_new"):
         st["msg"], st["confirm_new"], st["confirm_realm"] = "", False, False
         mark_user_dirty(user_id)
@@ -26835,8 +26871,8 @@ async def season_show(interaction, user_id: str, page: int | None = None, *, new
             await smart_update_v2(interaction, plain)
 
 
-async def _season_claim_and_show(interaction, user_id: str, *, new: bool) -> None:
-    """Claim all: the XP of finished tasks first (it can reach new levels), then every reward unlocked."""
+async def _season_claim_all(user_id: str) -> str:
+    """Claim all: the XP of finished tasks first (it can reach new levels), then every reward unlocked. The text to show, or ""."""
     async with user_transaction(user_id):
         done, xp, lv0, lv1 = season_task_claim(user_id)
         lines = season_claim(user_id)
@@ -26846,7 +26882,14 @@ async def _season_claim_and_show(interaction, user_id: str, *, new: bool) -> Non
             text += f"\n✅ {len(done)} task{'s' if len(done) != 1 else ''}: **+{xp:,} Season XP**"
             if lv1 > lv0:
                 text += f"\n🎉 You reached season level **{lv1}**!"
-        await send_ephemeral_v2(interaction, _clip("\n".join([text, *lines]), 3800), 0x2ECC71)
+        return _clip("\n".join([text, *lines]), 3000)
+    return ""
+
+
+async def _season_claim_and_show(interaction, user_id: str, *, new: bool) -> None:
+    text = await _season_claim_all(user_id)
+    if text:
+        await send_ephemeral_v2(interaction, text, 0x2ECC71)
     else:
         await send_ephemeral_v2(interaction, f"{emoji('warning')} Nothing to claim yet. Finish season tasks first.", 0xE67E22)
     await season_show(interaction, user_id, None, new=new)
