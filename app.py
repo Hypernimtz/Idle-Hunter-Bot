@@ -34283,6 +34283,50 @@ def _tm_render(snap: dict) -> bytes:
     return buf.getvalue()
 
 
+def _tm_team_png(snap: dict) -> bytes:
+    """The end card's picture: the team in a row, everything they caught in front of them. Pure (worker thread)."""
+    T, N = EXPLORE_TILE_PX, EXPLORE_BASE
+    ground = _tm_ground_image(0, snap["biome"], [["grass"] * N for _ in range(N)], {})
+    canvas = ground.crop((0, 0, N * T, int(2.6 * T))).copy()
+    d = _PILDraw.Draw(canvas, "RGBA")
+    people = snap["hunters"]
+    x = (N - 1.25 * len(people) + .25) / 2 - (.6 if snap["dog"] else 0)
+    for n in people:
+        _tm_put_hunter(canvas, d, T, x, .18, n)
+        x += 1.25
+    if snap["dog"]:
+        _ex_put(canvas, _ex_resize(_ex_art.get("hunting_dog") or _tm_dog_art(), 58, 58), int(x * T), int(.18 * T) + 10)
+    got = snap["caught"]
+    step = min(T, (N * T - 12) / max(1, len(got)))
+    x = (N * T - step * len(got)) / 2
+    for name, big in got:
+        size = int(min(T * (1.25 if big else .8), step * (1.5 if big else 1.1)))
+        cx, foot = int(x + step / 2), int(2.5 * T)
+        d.ellipse([cx - size * .4, foot - size * .14, cx + size * .4, foot + size * .06], fill=(0, 0, 0, 70))
+        _ex_put(canvas, _ex_resize(_ex_sprites.get(name) or _ex_sprite_fallback(name, 128), size, size), cx - size // 2, foot - size)
+        x += step
+    buf = _io.BytesIO()
+    canvas.save(buf, "PNG", compress_level=2)
+    return buf.getvalue()
+
+
+async def _tm_draw_end(p: dict) -> bytes | None:
+    """The team picture of a finished trip, or None (no Pillow, nobody was paid): the card goes out without one."""
+    caught = [(c[0], c[3]) for f in p["fields"] for c in f["caught"]]
+    crew = sorted((p["hunters"][u]["n"] for u in p["pay"]))[:TEAM_MAX_PEOPLE]
+    if not _PIL_OK or not crew:
+        return None
+    try:
+        await _ex_fetch_art(p["region"])
+        await _ex_fetch_sprites({n for n, _big in caught})
+        snap = {"biome": p["region"], "hunters": crew[:5], "dog": len(crew) == 1, "caught": sorted(caught, key=lambda c: c[1])}
+        async with _draw_slots:
+            return await asyncio.to_thread(_tm_team_png, snap)
+    except Exception:
+        logger.exception("team hunt end picture failed")
+        return None
+
+
 async def _tm_draw(snap: dict) -> bytes | None:
     """The finished picture, drawn off the event loop, or None (no Pillow, or it failed): then the field is shown as text."""
     if not _PIL_OK:
@@ -34602,7 +34646,7 @@ def _tm_hint(p: dict) -> str:
         who = [u for u in dict.fromkeys(_tm_ringers(p, a)) if u in p["hunters"]]
         if len(crew) == 1:
             return f"🎯 All rings are full on the **{a['name']}**. Press **Fire**!"
-        return f"🎯 All rings are full on the **{a['name']}**. {' '.join(TEAM_COLOURS[p['hunters'][u]['n']][1] for u in who)} press **Fire** now!"
+        return f"🎯 All rings are full on the **{a['name']}**. {_tm_names(p, who)}: press **Fire** now!"
     return ""
 
 
@@ -34614,7 +34658,7 @@ def build_team_components(p: dict, image: bool = True) -> list:
             f"-# Field {f + 1} of 3 · {left} round{'s' if left != 1 else ''} left")
     comps = [{"type": 10, "content": head}]
     if f == 0:
-        comps.append({"type": 10, "content": "The rings ⚪ show how many hunters an animal needs. A ring fills when a hunter can hit it. "
+        comps.append({"type": 10, "content": "The rings over an animal show how many hunters it needs. A ring fills when a hunter can hit it. "
                       "**All rings full? Press Fire!**\nDo not go closer than 3 steps, or it runs away."})
     elif f == 2 and any(a["big"] for a in p["st"]["animals"]):
         big = next(a for a in p["st"]["animals"] if a["big"])
@@ -34678,7 +34722,7 @@ def build_team_end_components(p: dict, image: bool = True, again: bool = True) -
             bits = ([f"◈ {r['money']:,}"] if shown else []) + [f"+{r['xp']:,} XP"] + ([f"team boost +{r['boost']}%"] if r["boost"] else [])
         else:
             bits = ["no pay: you did not walk or fire"] if len(p["pay"]) == 1 else ["no pay this time"]
-        lines.append(f"\n{TEAM_COLOURS[h['n']][1]} **{h['name']}** · " + " · ".join(bits))
+        lines.append(f"\n{TEAM_COLOURS[h['n']][1]} **{h['n']} {h['name']}** · " + " · ".join(bits))
         more = [_tm_fact(p, u)] if r["money"] else []
         if r["ups"]:
             more.append(f"⬆️ level {r['level']:,}")
@@ -34718,7 +34762,7 @@ def _tm_help_text(uid: str) -> str:
             f"{_tm_role_text(uid)}\n\n"
             + "\n".join(f"{i} **{n}**: {w}" for i, n, w in TEAM_ROLES.values())
             + "\n\n-# You need no ammo and you lose no health. The pay fits your own level. "
-              f"With friends you get up to {TEAM_BOOST_MAX}% more. Need another tool? Press Tools in `/menu`.")
+              f"With friends you get up to {TEAM_BOOST_MAX}% more. For another tool, press **Gear** in `/menu`.")
 
 
 # ── sending ──
@@ -34996,11 +35040,6 @@ async def _tm_finish(p: dict) -> None:
     await _tm_activity(p)
 
 
-async def _tm_draw_end(p: dict) -> bytes | None:
-    """The picture on the end card: for now the last field as it was left."""
-    return _tm_l(p["id"])["png"]
-
-
 def _tm_save_soon() -> None:
     """Write the running hunts to disk without making anybody wait."""
     _tm_spawn(_save_runtime_now())
@@ -35109,8 +35148,9 @@ async def team_go(interaction, uid: str) -> None:
         await say(why)
         return
     mine = _teams.get(_team_of.get(uid, ""))
-    if mine and mine["phase"] in TEAM_RUNNING and time.time() - mine.get("t0", 0) < TEAM_START_GAP_S and mine["chan"] == chan:
-        await say(f"Your hunt is already here. {_tm_link(mine)}", True)     # a double click
+    if (mine and mine["phase"] in TEAM_RUNNING and mine["chan"] == chan
+            and (time.time() - mine["t0"] < TEAM_START_GAP_S or (uid in _tm_active(mine) and len(_tm_active(mine)) > 1))):
+        await say(f"Your hunt is already here. {_tm_link(mine)}", True)     # a double click, or the team is waiting
         return
     # From here to the first await nothing else can run, so two people who press together end up in one hunt.
     here = [p for p in _tm_running(chan) if _tm_joinable(p, uid) and uid not in _tm_active(p)]
