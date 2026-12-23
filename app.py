@@ -12574,7 +12574,7 @@ def hunters_path_line(user_id: str) -> str:
     o = beginner_objective(user_id)
     if not o:
         return ""
-    return (f"{emoji('world_map')} **Beginner Track** {o['index']}/{o['total']} · "
+    return (f"{emoji('world_map')} **Beginner Track**, {o['index']} of {o['total']} finished · "
             f"{emoji(o['step']['emoji'])} {o['label']}")
 
 async def _hunters_path_notify(interaction: discord.Interaction, user_id: str, result: dict) -> None:
@@ -12684,30 +12684,30 @@ def build_hunters_path_components(user_id: str) -> list:
     total = len(HUNTERS_PATH_STEPS)
     obj = beginner_objective(user_id)
 
-    lines = [f"### {emoji('world_map')} Beginner Track — {sum(done)}/{total}"]
+    lines = [f"### {emoji('world_map')} Beginner Track: {sum(done)} of {total} goals finished"]
     if cur >= total:
         lines.append("-# All done. You know the game now!")
     else:
-        lines.append("-# Finish these in order — each one pays out immediately, and finishing the whole track "
-                      f"is worth {emoji('diamond_small')} **{HUNTERS_PATH_REWARD_GEMS} gems**, a "
-                      f"**{HUNTERS_PATH_REWARD_CRATE}** and the **{HUNTERS_PATH_REWARD_TITLE}** title.")
+        lines.append("-# You can do them in any order. You get each reward right away. When all are finished, you also get "
+                     f"{emoji('gem')} **{HUNTERS_PATH_REWARD_GEMS} gems**, a "
+                     f"**{HUNTERS_PATH_REWARD_CRATE}** and the **{HUNTERS_PATH_REWARD_TITLE}** title.")
     for i, step in enumerate(HUNTERS_PATH_STEPS):
         if done[i]:
             mark = f"{emoji('check_mark')}"
         elif i == cur:
             mark = "▶️"
         else:
-            mark = emoji('lock')
+            mark = "▫️"                                   # open too: any order counts
         r_line = _reward_bits(step.get("reward") or {})
-        lines.append(f"-# {mark} {emoji(step['emoji'])} {step['label']} — *{r_line}*" +
+        lines.append(f"-# {mark} {emoji(step['emoji'])} {step['label']}. Reward: {r_line}" +
                      (f"\n-# {(obj or step)['hint']}" if i == cur else ""))
 
     ch = beginner_challenge_status(user_id)
     if ch in ("", "busy", "hurt"):
         _r = BEGINNER_CHALLENGE_REWARD
-        lines.append(f"\n{emoji('target')} **Optional challenge:** take on a wild **{BEGINNER_CHALLENGE_ANIMAL}** "
-                     f"— ◈ {_r['money']:,}, a {_r['heal_item']} and the *{_r['title']}* title."
-                     + ("\n-# Heal up to half health first." if ch == "hurt" else
+        lines.append(f"\n{emoji('target')} **Extra fight, only if you want:** a **{BEGINNER_CHALLENGE_ANIMAL}**. "
+                     f"If you win: ◈ {_r['money']:,}, a {_r['heal_item']} and the *{_r['title']}* title."
+                     + ("\n-# You need half of your HP first." if ch == "hurt" else
                         "\n-# Finish what you're doing first." if ch == "busy" else ""))
 
     rows = []
@@ -13610,8 +13610,9 @@ def _menu_goal(user_id: str) -> tuple:
     obj = beginner_objective(user_id)
     if obj:
         # ONE objective: the next step of the Beginner Track (the full list is behind its own button).
-        return (f"{emoji('target')} **{obj['label']}** ({obj['index']}/{obj['total']})\n-# {obj['hint']}"
-                + (f"\n-# Reward: {obj['reward']}" if obj["reward"] else ""),
+        return (f"{emoji('target')} **{obj['label']}**\n-# {obj['hint']}"
+                + (f"\n-# Reward: {obj['reward']}" if obj["reward"] else "")
+                + f"\n-# You finished {obj['index']} of {obj['total']} beginner goals.",
                 _mbtn(obj["go_label"], obj["go"], "bow" if obj["go"].startswith("hunt:") else "", 3))
     t = next_upgrade_tool(user_id)
     if t:

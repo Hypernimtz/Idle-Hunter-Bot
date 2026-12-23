@@ -218,8 +218,6 @@ def test_the_first_screens_have_no_hard_words_and_no_long_dashes():
     import re
     bad = []
     for name, p in _beginner_screens().items():
-        if name in ('track',):
-            continue
         check_caps(p)
         words = text(p) + " ".join(str(c.get("label", "")) for c in walk(p))
         bad += [(name, words[max(0, m.start() - 60):m.end() + 40]) for m in re.finditer(HARD, words, re.I)]
@@ -310,6 +308,17 @@ def test_the_craft_theme_waits_for_shards_and_every_day_has_a_working_menu():
 def test_the_daily_says_when_the_new_day_starts():
     _setup(last_daily_date=app.today_utc())
     assert f"(new day at <t:{app.next_midnight_ts()}:t>)" in text(app.build_daily_components(U))
+
+
+# ── B6: the beginner goals ──
+def test_the_beginner_goals_say_any_order_and_what_the_numbers_mean():
+    d = _setup(level=1, tool="Slingshot", owned_tools=["Bare Hands", "Slingshot"], hunters_path={"completed": False, "rewarded": []})
+    d["stats"]["first_quest_claim_ts"] = 1                                      # goal 4 before goals 2 and 3
+    track, menu = text(app.build_hunters_path_components(U)), text(app.build_menu_components(U, "Lea"))
+    assert "any order" in track and "in order" not in track and "2 of 12 goals finished" in track
+    assert "You finished 2 of 12 beginner goals" in menu and "(2/12)" not in menu
+    assert app.beginner_objective(U)["step"]["key"] == "hunt_with_tool"
+    assert app.hunters_path_maybe_complete(U)["newly_done"][1][0]["key"] == "complete_quest"      # and any order pays
 
 
 if __name__ == "__main__":
