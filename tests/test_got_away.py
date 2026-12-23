@@ -164,6 +164,7 @@ def test_the_whole_story_jay_loses_mika_brings_everything_back():
         assert lo <= mika["money"] - before <= hi and 3 <= mika["gems"] <= 10     # a normal kill, no more
         assert "You finished what jay started" in out[0][1] and "jay gets it all back" in out[0][1]
         assert jay["money"] == 1_000_000 and jay["gems"] == 0                     # exactly what it cost
+        assert jay["boots"] == {"n": 1, "last": ["Bigfoot", MIKA]}
         assert [n["t"] for n in jay["inbox"]] == [f"🥾 **mika** beat the **Bigfoot** that ate your boot. You get your boot back and your **◈ {lost:,}**."]
         assert not app._loose and not _rows()
         assert mika["myth_record"]["Bigfoot"]["kills"] == 1
@@ -195,6 +196,49 @@ def test_the_first_player_can_get_the_boot_back_alone_but_their_own_hits_have_he
         assert "You got your 🥾 boot back" in out[0][1] and not jay.get("inbox")
         lo, hi = app.myth_repeat_bounty_range("Bigfoot")
         assert lo <= jay["money"] - paid - 675 <= hi
+
+
+def _button(text, label):
+    return next((b["custom_id"] for b in _walk(json.loads(text)) if b.get("label") == label), None)
+
+
+def test_ask_for_help_tell_everyone_and_thanks():
+    jay, mika, _ = _fresh()
+    with _Play() as c:
+        _meet(JAY, left=60)
+        ask = _button(_lose(c, JAY)[0][1], "Ask for help")
+        out = c.click(JAY, ask)
+        assert out[0][0] == "public" and "My boot is in there" in out[0][1] and "80% HP" in out[0][1] and "<@" not in out[0][1]
+        go = _button(out[0][1], "Go after it")
+        assert "Already shared" in c.click(JAY, ask)[0][1]
+        out = c.click(MIKA, go)                                                   # a new message of their own
+        assert out[0][0] == "public" and mika["_boss"]["loose"] == _only()["id"]
+        out = _win(c, MIKA)
+        out = c.click(MIKA, _button(out[0][1], "Tell everyone"))
+        assert "that had jay's 🥾 boot" in out[0][1]
+        assert "Too late" in c.click(DUY, go)[0][1]                               # the old post says who was faster
+        # jay reads it at the next press, and one press says thanks
+        it = c.interaction(JAY, "x")
+        it.response.done = True
+        c.out.clear()
+        run(app.maybe_notify_inbox(it, JAY))
+        assert c.out[0][0] == "private" and "You get your boot back" in c.out[0][1]
+        thanks = _button(c.out[0][1], "Say thanks")
+        c.click(JAY, thanks)
+        assert [n["t"] for n in mika["inbox"]] == ["🙏 **jay** says thanks for the 🥾 boot!"]
+        assert "already said thanks" in c.click(JAY, thanks)[0][1] and len(mika["inbox"]) == 1
+        c.click(DUY, f"loose:thanks:{MIKA}:{JAY}")                                # not theirs to press
+        assert len(mika["inbox"]) == 1
+        assert "**Boots that came back: 1**" in json.dumps(app.build_trophy_cabinet_components(JAY), ensure_ascii=False)
+        # the post is limited, and a post for one that is gone is refused
+        jay["stats"]["share_log"] = []
+        _meet(JAY)
+        ask = _button(_lose(c, JAY)[0][1], "Ask for help")
+        app._loose.clear()
+        assert "It is gone" in c.click(JAY, ask)[0][1]
+        jay["stats"]["share_log"] = [[time.time() - 5000, "help"], [time.time() - 3000, "help"]]
+        _meet(JAY)
+        assert _button(_lose(c, JAY)[0][1], "Ask for help") is None
 
 
 # ── abuse ─────────────────────────────────────────────────────
@@ -603,6 +647,8 @@ def test_screens_fit_and_speak_plainly():
         for uid in (MIKA, DUY):
             texts += [t for _, t in _go(c, uid)]
             texts += [t for _, t in (_lose(c, uid) if uid == MIKA else _win(c, uid))]
+            if app._loose:
+                texts += [json.dumps(app.build_loose_help_components(cr["id"], u, "x" * 32), ensure_ascii=False) for u in (JAY, MIKA)]
         texts += [json.dumps(app.build_loose_gone_components(MIKA, cr["id"]), ensure_ascii=False)]
     for t in texts:
         low = t.lower()

@@ -7197,12 +7197,13 @@ def has_new_mail_notice(user_id: str) -> bool:
 INBOX_MAX = 15
 
 
-def notify_player(user_id: str, text: str) -> None:
-    """Queue a "you received something" line. Call it inside the same transaction as the reward so both are saved together."""
+def notify_player(user_id: str, text: str, thanks_to: str = "") -> None:
+    """Queue a "you received something" line. Call it inside the same transaction as the reward so both are saved together.
+    ``thanks_to``: the player who did it, for a "Say thanks" button (see _loose_component)."""
     if user_id not in data:
         return
     box = data[user_id].setdefault("inbox", [])
-    box.append({"t": text[:300], "ts": int(time.time())})
+    box.append({"t": text[:300], "ts": int(time.time()), **({"thanks": thanks_to} if thanks_to else {})})
     del box[:-INBOX_MAX]
     mark_user_dirty(user_id)
 
@@ -7215,8 +7216,15 @@ async def maybe_notify_inbox(interaction: discord.Interaction, user_id: str) -> 
     mark_user_dirty(user_id)
     lines = [f"{n['t']}\n-# <t:{n['ts']}:R>" for n in box]
     body = f"### {emoji('gift')} You received something!\n" + "\n".join(lines)
+    who = list(dict.fromkeys(n["thanks"] for n in box if n.get("thanks") in data))[:4]
     try:
-        await send_ephemeral_v2(interaction, body[:3900], 0x2ECC71)
+        if who:
+            await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [
+                {"type": 10, "content": body[:3900]},
+                {"type": 1, "components": [_mbtn("Say thanks" if len(who) == 1 else f"Thank {_clip(get_username(u), 40)}",
+                                                 f"loose:thanks:{u}:{user_id}", "🙏", 3) for u in who]}]}], ephemeral=True)
+        else:
+            await send_ephemeral_v2(interaction, body[:3900], 0x2ECC71)
     except Exception:
         d["inbox"] = box + d.get("inbox", [])         # not delivered: keep it for next time
         logger.exception("inbox notice failed")
@@ -11747,11 +11755,13 @@ def make_share(owner_id: str, kind: str, **fields) -> str:
 # Show Off ("flex") rules. Only a PERFECT legendary catch or a mythical is worth a channel post, and the rarer the moment the
 # more of them a player may post: (max posts, per seconds) by tier, plus a minimum gap between any two posts so a lucky
 # streak can't flood the channel.
-SHARE_LIMITS = {"legendary": (2, 86400), "mythic": (5, 86400)}
+SHARE_LIMITS = {"legendary": (2, 86400), "mythic": (5, 86400), "help": (2, 86400)}
 SHARE_MIN_GAP = 900
 
 
 def _share_tier(sh: dict) -> str:
+    if sh.get("kind") == "got_away":              # "Ask for help" with a creature that is still loose
+        return "help"
     return "mythic" if sh.get("kind") == "myth_kill" or sh.get("rarity") == "mythic" else "legendary"
 
 
@@ -11807,11 +11817,15 @@ def build_share_public_components(sid: str) -> list:
         hp = sh.get("php")
         hp_line = f" with only **{hp} HP** to spare" if isinstance(hp, int) and hp > 0 else ""
         drop_line = f"\n-# {emoji('trophy')} {sh['drop']}" if sh.get("drop") else ""
-        body = (f"## {ico} Mythical Hunt\n"
+        body = (f"## {ico} The boot is back!\n"
+                f"**{name}** beat the **{creature}** that had {sh['boot_of']}'s 🥾 boot{hp_line}.\n"
+                f"-# {emoji('location_pin')} {biome_nm}{drop_line}") if sh.get("boot_of") else (f"## {ico} Mythical Hunt\n"
                 f"**{name}** tracked down and killed **{creature}**{hp_line}.\n"
                 f"-# {emoji('location_pin')} {biome_nm}{drop_line}\n\n"
                 "Think you can find one?")
         color = 0x9B59B6
+    elif kind == "got_away" and sh.get("loose") in _loose:
+        return build_loose_help_components(sh["loose"], str(owner), name)
     elif kind == "rare_catch":
         animal = sh.get("animal", "a rare animal")
         a_em = animal_emoji(animal)
@@ -13411,6 +13425,7 @@ def _ga_set_loose(user_id: str, gid: str, b: dict, out: dict) -> None:
     _loose[c["id"]] = c
     _ga_wait_set(user_id, c["id"], GA_WAIT_S)
     out["loose"] = c["id"]
+    out["share_id"] = make_share(user_id, "got_away", creature=c["creature"], loose=c["id"])
     analytics(user_id, "got_away", creature=c["creature"], ran=c["ran"])
 
 
@@ -13422,6 +13437,8 @@ def _ga_won(user_id: str, c: dict, b: dict, out: dict) -> None:
     if out["kind"] == "death" and user_id not in [a[0] for a in c["ate"]]:
         c["ate"] = [*c["ate"], [user_id, *_GA_EATS[(len(c["ate"]) - 1) % len(_GA_EATS)]]][:12]
         out["ate"] = c["ate"][-1][1:]
+    if out["kind"] == "death":
+        out["share_id"] = make_share(user_id, "got_away", creature=c["creature"], loose=c["id"])
     _ga_wait_set(user_id, c["id"], GA_WAIT_S if done or out["kind"] == "death" else GA_WAIT_WALKED_S)
     out["loose"], out["again"] = c["id"], True
 
@@ -13440,10 +13457,14 @@ def _ga_beaten(user_id: str, c: dict, out: dict) -> None:
             back = c["money"]
         if back:
             add_money(first, back, "refund: got away", name)
+        data[first]["boots"] = {"n": (data[first].get("boots") or {}).get("n", 0) + 1, "last": [name, user_id]}
         if first != user_id:
+            data[first]["_ga_thanks"] = [*(u for u in data[first].get("_ga_thanks", []) if u != user_id), user_id][-5:]
+            if out.get("share_id") in _share_store:
+                _share_store[out["share_id"]]["boot_of"] = get_username(first)
             notify_player(first, f"🥾 **{get_username(user_id)}** beat the **{name}** that "
                                  + ("made you run" if c["ran"] else "ate your boot") + ". You get your boot back"
-                                 + (f" and your **◈ {back:,}**." if back else "."))
+                                 + (f" and your **◈ {back:,}**." if back else "."), thanks_to=user_id)
     out["got_back"] = {"first": first, "money": back, "ate": c["ate"]}
     out["balance"] = data[user_id]["money"]
     analytics(user_id, "got_away_beaten", creature=name, own=first == user_id, hunters=len(c["ate"]))
@@ -13527,6 +13548,25 @@ def ga_outcome_text(user_id: str, out: dict) -> str:
             "If a friend beats it, you get your boot back" + (f" and your **◈ {c['money']:,}**." if c["money"] else "."))
 
 
+def build_loose_help_components(cid: str, user_id: str, name: str) -> list:
+    """The "Ask for help" post: a player shows the channel what beat them. Anybody here can press the button."""
+    c = _loose[cid]
+    creature, first = c["creature"], c["first"]
+    ico = creature_emoji(creature)
+    if user_id == first:
+        what = "ran away from it. The boot was not fast enough." if c["ran"] else "fought it and lost. So did the boot."
+        body = f"## {ico} Help! My boot is in there! 🥾\n**{name}** met a **{creature}**, {what}"
+    else:
+        lost = next((f"{pic} {word}" for u, pic, word in c["ate"] if u == user_id), "")
+        body = (f"## {ico} It is still hungry\n**{name}** went after the **{creature}** to get {get_username(first)}'s 🥾 boot back"
+                + (f". Now it has a {lost} too." if lost else " and lost."))
+    body += (f"\nIt is still loose here with **{ga_hp_pct(c)}% HP**. Beat it and you get the whole bounty, and "
+             f"{'the boot goes' if len(c['ate']) == 1 else 'all their things go'} back.\n-# If you lose, you lose no money.")
+    return [{"type": 17, "accent_color": 0x4B0082, "spoiler": False, "components": [
+        {"type": 10, "content": body},
+        {"type": 1, "components": [_mbtn("Go after it", f"loose:go:{cid}:0", "bow", 3)]}]}]
+
+
 def ga_line(user_id: str, panel: list) -> list:
     """``panel`` (a hunt result) with one line about a creature that is loose here and a button to go after it. Shown when the
     player has not seen that creature yet, then every GA_LINE_EVERY hunts. No creature, nothing changes."""
@@ -13561,9 +13601,21 @@ def ga_line(user_id: str, panel: list) -> list:
 
 
 async def _loose_component(interaction: discord.Interaction, parts: list[str]) -> None:
-    """loose:go:<creature>:<whose message it is on, 0 = nobody's>. Whoever presses it goes after the creature."""
+    """loose:go:<creature>:<whose message it is on, 0 = nobody's>. Whoever presses it goes after the creature.
+    loose:thanks:<who beat it>:<the player who got the boot back>: one press, once per boot."""
     user_id, cid = str(interaction.user.id), parts[2] if len(parts) > 3 else ""
     init_user(user_id)
+    if parts[1] == "thanks":
+        ok = False
+        if parts[-1] == user_id and cid in data:
+            async with multi_user_transaction(user_id, cid):
+                ok = cid in data[user_id].get("_ga_thanks", [])
+                if ok:
+                    data[user_id]["_ga_thanks"].remove(cid)
+                    notify_player(cid, f"🙏 **{get_username(user_id)}** says thanks for the 🥾 boot!")
+        await send_ephemeral_v2(interaction, f"🙏 **{get_username(cid)}** will see it the next time they play." if ok
+                                else "🙏 You already said thanks.", 0x2ECC71)
+        return
     if await _maybe_onboard(interaction, user_id, private=True):
         return
     mine = parts[-1] == user_id
@@ -14931,8 +14983,9 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
             {"type": 2, "style": 2, "label": "◀ Back",   "custom_id": f"hunt:back:{user_id}"},
         ]},
     ]
-    if kind == "kill":
-        _sr = _share_row(outcome.get("share_id", ""), user_id, "Show Off This Kill")
+    if kind == "kill" or outcome.get("share_id"):
+        _sr = _share_row(outcome.get("share_id", ""), user_id, "Ask for help" if kind != "kill" else
+                         "Tell everyone" if (outcome.get("got_back") or {}).get("first", user_id) != user_id else "Show Off This Kill")
         if _sr:
             comps.append(_sr)
     return [{"type": 17, "accent_color": color, "spoiler": False, "components": comps}]
@@ -15723,6 +15776,11 @@ def build_trophy_cabinet_components(user_id: str, note: str = "") -> list:
             lines.append(f"-# Collect {next_th} different trophies to run {slots + 1} at once.")
     else:
         lines.append("You have no trophies yet. Beat a Mythical creature or buy one on the market. Using a trophy gives you a boost for some hours.")
+    boots = data[user_id].get("boots")
+    if boots:
+        name, by = boots["last"]
+        lines.append(f"🥾 **Boots that came back: {boots['n']}**. The last one was inside a **{name}**. "
+                     + ("You got it out yourself." if by == user_id else f"**{get_username(by)}** got it out."))
     comps = [{"type": 10, "content": "\n".join(lines)}]
     if slots and copies:
         options = []
@@ -22641,6 +22699,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await send_ephemeral_v2(interaction, "-# Already shared this one!", 0xE67E22)
             return
         tier_ = _share_tier(sh)
+        if tier_ == "help" and (sh["loose"] not in _loose or _loose[sh["loose"]]["g"] != ga_here()):
+            await send_ephemeral_v2(interaction, _ga_gone_text(sh["loose"]), 0xE67E22)
+            return
         async with user_transaction(owner_id):                  # check + record under the lock: no double-click burst
             wait_ = _share_wait(owner_id, tier_)
             if not wait_:
@@ -22649,7 +22710,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             mins = max(1, -(-wait_ // 60))
             await send_ephemeral_v2(interaction,
                 f"-# Easy there — you've shown off a lot lately. You can post another in about **{mins} min**"
-                + (f" ({tier_} moments are limited to {SHARE_LIMITS[tier_][0]} a day)." if wait_ > SHARE_MIN_GAP else "."), 0xE67E22)
+                + (f" (you can ask for help {SHARE_LIMITS['help'][0]} times a day)." if tier_ == "help" and wait_ > SHARE_MIN_GAP
+                   else f" ({tier_} moments are limited to {SHARE_LIMITS[tier_][0]} a day)." if wait_ > SHARE_MIN_GAP else "."), 0xE67E22)
             return
         sh["shared"] = True
         sh["owner_name"] = interaction.user.display_name
