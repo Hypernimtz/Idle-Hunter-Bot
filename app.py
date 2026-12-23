@@ -7542,17 +7542,25 @@ def _clear_private_start(user_id: str) -> None:
     if data[user_id].pop("_private_start", None):
         mark_user_dirty(user_id)
 
-async def _first_public_hunt(interaction: discord.Interaction, user_id: str, send) -> bool:
-    """A newcomer who got the tutorial privately (they pressed a button on someone else's message): their first hunt after
-    it is posted in the channel with ``send()`` and they go on from there, so others see them play. Returns False (nothing
-    sent, the caller stays on the private message) for everyone else, in DMs, and where the bot is not a member or can't write."""
-    if not FEATURE_JOIN_IN or not data[user_id].get("_private_start") or onboarding_active(user_id) \
-            or not _on_private_message(interaction):
+PUBLIC_HUNTS_UNTIL = 100      # lifetime hunts: until then a hunt started from a private message is posted in the channel
+
+def _hunt_moves_public(interaction: discord.Interaction, user_id: str) -> bool:
+    """This Hunt press sits on a private message and the hunt belongs in the channel, where friends see it: the player is
+    new (few hunts, or fresh out of the private tutorial) and the bot may post here. Not in DMs, not where it can't write."""
+    d = data[user_id]
+    if not FEATURE_JOIN_IN or onboarding_active(user_id) or not _on_private_message(interaction) \
+            or not (d.get("_private_start") or d["stats"].get("lifetime_hunts", 0) < PUBLIC_HUNTS_UNTIL):
         return False
     gid, perms = getattr(interaction, "guild_id", None), getattr(interaction, "app_permissions", None)
     if not gid or not bot.get_guild(gid) or not perms or not perms.view_channel:
         return False
-    if not (perms.send_messages_in_threads if isinstance(interaction.channel, discord.Thread) else perms.send_messages):
+    return bool(perms.send_messages_in_threads if isinstance(interaction.channel, discord.Thread) else perms.send_messages)
+
+async def _first_public_hunt(interaction: discord.Interaction, user_id: str, send) -> bool:
+    """A new player who hunts from a private message: the hunt is posted in the channel with ``send()`` and they go on from
+    there, so others see them play. Returns False (nothing sent, the caller stays on the private message) when
+    `_hunt_moves_public` says no or Discord refuses the post."""
+    if not _hunt_moves_public(interaction, user_id):
         return False
     _clear_private_start(user_id)
     try:
@@ -21649,7 +21657,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             async with user_transaction(owner_id):
                 data[owner_id]["explore_mode"] = True
                 _ex_state(owner_id)
-            await explore_show(interaction, owner_id)
+            if not await _first_public_hunt(interaction, owner_id, lambda: explore_show(interaction, owner_id, new=True)):
+                await explore_show(interaction, owner_id)
             return
         if not explore_enabled(owner_id):
             await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Explore Mode is off — turn it on in "

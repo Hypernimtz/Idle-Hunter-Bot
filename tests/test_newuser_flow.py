@@ -129,6 +129,26 @@ def test_the_explore_map_claims_and_stays_on_the_map():
         assert f"hunt:claim:{A}" not in m.shown[-1][1]
 
 
+# ── A2: hunts of new players are seen in the channel ──────────
+def test_a_new_players_hunt_from_a_private_message_goes_to_the_channel():
+    with tg._InServer(), tg._Clicks() as c, _Map() as m:
+        tr._reset()
+        d = _user(A)
+        for n, public in ((3, True), (98, True), (200, False)):
+            d["stats"]["lifetime_hunts"] = n
+            out = c.press(A, f"hunt:again:{A}", private=True, **SERVER)
+            assert out[0][0] == ("public" if public else "edit"), n
+            assert any("Your hunt is in the channel" in t for _, t in out) == public
+        d["stats"]["lifetime_hunts"] = 3
+        for kw in ({"guild": 555}, {}, {"guild": 777, "perms": app.discord.Permissions(view_channel=True)}):
+            assert c.press(A, f"hunt:again:{A}", private=True, **kw)[0][0] == "edit", kw
+        assert c.press(A, f"hunt:again:{A}", **SERVER)[0][0] == "edit"                 # on a public card nothing changes
+        d["explore_mode"] = True
+        for cid in (f"hunt:again:{A}", f"explore:on:{A}"):                             # the map moves the same way
+            c.press(A, cid, private=True, **SERVER)
+            assert m.shown[-1][0] == {"new": True, "ephemeral": False}, cid
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 

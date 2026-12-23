@@ -308,7 +308,8 @@ def test_the_first_hunt_after_a_private_tutorial_is_public_and_goes_on_there():
         assert out[0][0] == "public" and f"hunt:again:{B}" in out[0][1]
         assert out[1][0] == "edit" and "in the channel" in out[1][1]              # the private message says where it went
         assert c.press(B, f"hunt:again:{B}", guild=777)[0][0] == "edit"           # and on that one from now on
-        assert c.press(B, f"hunt:again:{B}", private=True, guild=777)[0][0] == "edit"     # only the first moves
+        app.data[B]["stats"]["lifetime_hunts"] = app.PUBLIC_HUNTS_UNTIL                   # later on private stays private
+        assert c.press(B, f"hunt:again:{B}", private=True, guild=777)[0][0] == "edit"
 
 
 def test_the_first_hunt_stays_private_where_the_bot_cannot_post():
@@ -349,7 +350,7 @@ def test_existing_players_keep_their_private_panels():
     with _InServer(), _Clicks() as c:
         tr._reset()
         tr._mk_user(A)
-        tr._mk_user(B)
+        tr._mk_user(B)["stats"]["lifetime_hunts"] = 500
         assert c.press(B, f"hunt:again:{B}", private=True, guild=777)[0][0] == "edit"
         assert c.press(B, f"hunt:again:{A}", guild=777)[0][0] == "public"         # a stranger's hunt is their own new message
         out = c.press(B, f"hunt:sell_all:{A}", guild=777)
