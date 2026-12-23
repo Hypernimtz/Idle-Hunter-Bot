@@ -85,7 +85,7 @@ def test_admin_reset_still_caps_gems_and_the_prestige_panel_says_you_keep_them()
     assert d["gems"] == app.RESET_GEM_CAP
     d["gems"] = 5000
     blob = json.dumps(app.build_prestige_components(U), ensure_ascii=False)
-    assert "keep all your gems" in blob and "Gems (max" not in blob
+    assert "all your gems" in blob and "Gems (max" not in blob
 
 
 def test_admin_reset_keeps_the_prestige_count_but_still_clears_run_state():
@@ -246,8 +246,10 @@ def test_panel_shows_incremental_reward_and_warns_about_unclaimed_quests():
     d = _veteran(prestige=1)
     d["fight"] = None
     txt = str(app.build_prestige_components(U))
-    assert "gain **+20%**" in txt and "new total **+40%**" in txt
-    assert "haven't claimed" in txt
+    assert "**+20%**" in txt and "new total **+40%**" in txt
+    assert "haven't claimed" in txt and "haven't claimed" in str(app.build_prestige_confirm_components(U))
+    assert f"prestige:ask:{U}" in txt and f"prestige:confirm:{U}" not in txt                # the first screen can't do it by accident
+    assert f"prestige:confirm:{U}" in str(app.build_prestige_confirm_components(U))
     d["quests"], d["weekly_quests"] = [], []
     assert "haven't claimed" not in str(app.build_prestige_components(U))
 
@@ -255,12 +257,12 @@ def test_panel_shows_incremental_reward_and_warns_about_unclaimed_quests():
 def test_the_prestige_text_says_what_really_stays():
     animal = gd.BIOME_ANIMALS["village"][0]
     d = _veteran(fight=None, explore_record={animal: 4}, record={animal: {"count": 9, "total_earned": 9, "tools": {}, "best": 5}})
-    resets, kept = str(app.build_prestige_components(U)).split("-# Resets:")[1].split("-# Kept:")
+    resets, kept = str(app.build_prestige_confirm_components(U)).split("**You lose:**")[1].split("**You keep:**")
     before = app.guide_completion(U)["species_have"]
     with _lottery({}):
         _prestige()
     assert d["prestige"] == 1 and app.guide_completion(U)["species_have"] == before > 0 and d["gems"] == 5000 and not d["record"]
-    assert "Field Guide" not in resets and "Field Guide" in kept and "Animal Records" in resets and "Gems" in kept
+    assert "Field Guide" not in resets and "Field Guide" in kept and "animal records" in resets and "Gems" in kept
     assert "capped" not in dict(app.TUTORIAL_GUIDE)["Prestige"]
 
 

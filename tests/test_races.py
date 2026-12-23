@@ -204,13 +204,13 @@ def test_each_prestige_costs_a_tenth_of_a_billion_more():
     assert [app.prestige_cost(p) for p in (0, 1, 2, 9, 19, 49)] == [10 ** 8 * n for n in (10, 11, 12, 19, 29, 59)]
     uid = "1035"
     d = _mk_user(uid, level=app.PRESTIGE_MIN_LEVEL, money=app.prestige_cost(5) - 1, prestige=5)
-    shown = str(app.build_prestige_components(uid))
+    shown = str(app.build_prestige_components(uid)) + str(app.build_howto_components(uid, "prestige")) + str(app.build_prestige_confirm_components(uid))
     assert "1,500,000,000" in shown and "1,600,000,000" in shown and "prestige:confirm" not in shown
     with Harness():
         run(app._dispatch_component_inner(FakeInteraction(uid, f"prestige:confirm:{uid}")))
         assert d["prestige"] == 5
         d["money"] += 1
-        assert "prestige:confirm" in str(app.build_prestige_components(uid))
+        assert "prestige:confirm" in str(app.build_prestige_confirm_components(uid))
         run(app._dispatch_component_inner(FakeInteraction(uid, f"prestige:confirm:{uid}")))
     assert d["prestige"] == 6 and app.get_prestige_boost(uid) == 120       # the bonus per prestige is unchanged
 

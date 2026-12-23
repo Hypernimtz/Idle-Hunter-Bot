@@ -16290,6 +16290,7 @@ _HOWTO = {
         "and a Weather Vane.")),
     "daily": ("Daily reward", "daily", lambda uid: _howto_daily(uid)),
     "vote": ("Voting", "vote", lambda uid: _howto_vote(uid)),
+    "prestige": ("Prestige", "prestige", lambda uid: _howto_prestige(uid)),
 }
 
 
@@ -16730,66 +16731,100 @@ def apply_account_reset(user_id: str, prestige: bool = False) -> int:
     mark_user_dirty(user_id)
     return d["prestige"]
 
+_PRESTIGE_RESETS = ("Level and XP, money, personal and temporary boosts, tools, ammo, vehicles, the animals in your bag, region, "
+                    "animal records (catches and personal bests), total caught, travel, camp (hunters, upgrades, haul, place), crates and "
+                    "materials, items and healing items, daily and weekly quests, HP and any live fight")
+_PRESTIGE_KEEPS = ("Gems, prestige bonus, badges, achievements, titles, tribe, special badges, lifetime stats, cosmetics, hunt history, "
+                   "trophies, season level, Field Guide (Explore species, regions and Mythicals)")
+
+
+def _prestige_can(user_id: str) -> bool:
+    d = data[user_id]
+    return d["level"] >= PRESTIGE_MIN_LEVEL and d["money"] >= prestige_cost(d.get("prestige", 0))
+
+
+def _prestige_warnings(user_id: str) -> list:
+    """What the player would lose by accident: finished quests, lottery tickets, market listings."""
+    out, n = [], quests_ready(user_id)
+    if n:
+        out.append(f"{emoji('warning')} You have **{n}** finished quest{'s' if n != 1 else ''} you haven't claimed. "
+                   f"Claim {'them' if n != 1 else 'it'} first, or {'they are' if n != 1 else 'it is'} gone.")
+    tickets = lottery_data.get("tickets", {}).get(user_id, 0)
+    listed = sum(1 for l in _market.values() if l["seller"] == user_id)
+    parked = " and ".join(([f"**{tickets:,}** lottery ticket{'s' if tickets != 1 else ''}"] if tickets else [])
+                          + ([f"**{listed}** market listing{'s' if listed != 1 else ''}"] if listed else []))
+    if parked:
+        out.append(f"{emoji('warning')} You have {parked}. They are cancelled without a refund (listed trophies come back to you).")
+    return out
+
+
 def build_prestige_components(user_id: str) -> list:
-    level    = data[user_id]["level"]
-    money    = data[user_id]["money"]
-    gems     = data[user_id].get("gems", 0)
-    current  = data[user_id].get("prestige", 0)
-    next_p   = current + 1
-    boost    = next_p * PRESTIGE_BOOST_PER
-    unclaimed = sum(1 for q in data[user_id].get("quests", []) + data[user_id].get("weekly_quests", [])
-                    if q.get("completed") and not q.get("claimed"))
-    tickets  = lottery_data.get("tickets", {}).get(user_id, 0)
-    listed   = sum(1 for l in _market.values() if l["seller"] == user_id)
-    parked   = " and ".join(([f"**{tickets:,}** lottery ticket{'s' if tickets != 1 else ''}"] if tickets else [])
-                            + ([f"**{listed}** market listing{'s' if listed != 1 else ''}"] if listed else []))
-    lvl_ok   = level >= PRESTIGE_MIN_LEVEL
-    cost     = prestige_cost(current)
-    money_ok = money >= cost
-    body = (
-        f"### {emoji('prestige')} Prestige {next_p}\n"
-        f"Current: **Prestige {current}** (+{current * PRESTIGE_BOOST_PER}% all boosts)\n\n"
-        f"**Requirements:**\n"
-        f"-# {emoji('check_mark') if lvl_ok else emoji('cross_mark')} Level **{PRESTIGE_MIN_LEVEL:,}** (you: {level:,})\n"
-        f"-# {emoji('check_mark') if money_ok else emoji('cross_mark')} **◈ {cost:,}** (you: ◈ {money:,})\n"
-        f"-# Every prestige costs a little more: the one after this needs ◈ {prestige_cost(next_p):,}.\n\n"
-        f"**Reward:** gain **+{PRESTIGE_BOOST_PER}%** permanent Luck, Sell & XP — new total **+{boost}%**\n"
-        + (f"{emoji('warning')} You have **{unclaimed}** finished quest{'s' if unclaimed != 1 else ''} you haven't claimed — "
-           f"claim {'them' if unclaimed != 1 else 'it'} first, quests are cleared when you prestige.\n" if unclaimed else "")
-        + (f"{emoji('warning')} You have {parked} — cancelled without a refund when you prestige "
-           f"(listed trophies come back to you).\n" if parked else "") +
-        f"Prestiging costs almost everything and your personal boosts are erased — but **you keep all your gems** "
-        f"(currently {emoji('gem')} {gems:,}). "
-        f"Please re-think about your decision before you click **Prestige**.\n"
-        f"-# Resets: Level/XP, Money, Personal & Temporary Boosts, Tools, Ammo, Vehicle, "
-        f"Animal Inventory, Biome, Animal Records (catches & personal bests), Total Caught, Travel, Camp (Hunters/Upgrades/Haul/Location), Crates/Materials, "
-        f"Items & Healing Items, Daily/Weekly Quests, HP & any live fight\n"
-        f"-# Kept: Gems, Prestige Bonus, Badges, Achievements, Titles, Tribe, Special Badges, "
-        f"Lifetime Stats, Cosmetics, Hunt History, Trophies, Field Guide (Explore species, regions & Mythicals)"
-    )
-    btns = []
-    if lvl_ok and money_ok:
-        btns.append({"type": 2, "style": 4, "label": "Prestige", "emoji": emoji_partial('check_mark'),
-                     "custom_id": f"prestige:confirm:{user_id}"})
-    btns.append({"type": 2, "style": 2, "label": "◀ Back",
-                 "custom_id": f"nav:back:{user_id}"})
+    """/prestige: what you gain, keep and lose in one line each, and what you still need. The button only opens the last check."""
+    d = data[user_id]
+    level, money, current = d["level"], d["money"], d.get("prestige", 0)
+    cost, ready = prestige_cost(current), _prestige_can(user_id)
+    lines = [f"### {emoji('prestige')} Prestige {current + 1}",
+             "Start over at level 1 and be stronger forever.",
+             "",
+             f"**You gain:** **+{PRESTIGE_BOOST_PER}%** Luck, Sell and XP for good (new total **+{(current + 1) * PRESTIGE_BOOST_PER}%**)",
+             f"**You keep:** all your gems ({emoji('gem')} {d.get('gems', 0):,}), trophies, badges, achievements, titles, your tribe and your Field Guide",
+             "**You lose:** level, money, boosts, tools, ammo, vehicles, animals, crates, items, records and your camp",
+             "",
+             "**You need**",
+             f"{emoji('check_mark') if level >= PRESTIGE_MIN_LEVEL else emoji('cross_mark')} Level **{PRESTIGE_MIN_LEVEL:,}** (you are {level:,})",
+             f"{emoji('check_mark') if money >= cost else emoji('cross_mark')} **◈ {cost:,}** (you have ◈ {money:,})"]
+    if ready:
+        lines += ["", *_prestige_warnings(user_id)] if _prestige_warnings(user_id) else []
+        btns = [_mbtn("Prestige…", f"prestige:ask:{user_id}", "prestige", 4)]
+        if quests_ready(user_id):
+            btns.insert(0, _mbtn("Claim quests first", f"quests:claimall:{user_id}", "quests", 3))
+    else:
+        btns = [_mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3)]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": body},
+        {"type": 10, "content": "\n".join(lines)},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": btns},
+        {"type": 1, "components": [_how_btn("prestige", user_id), _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
     ]}]
+
+
+def build_prestige_confirm_components(user_id: str) -> list:
+    """The last check: every warning and the full lists, then the button that really does it."""
+    if not _prestige_can(user_id):
+        return build_prestige_components(user_id)
+    p = data[user_id].get("prestige", 0) + 1
+    lines = [f"### {emoji('warning')} Really start over?",
+             f"You go back to level 1 with no money and no gear, as **Prestige {p}**. **This can't be undone.**",
+             *_prestige_warnings(user_id),
+             "",
+             f"**You lose:** {_PRESTIGE_RESETS}.",
+             f"**You keep:** {_PRESTIGE_KEEPS}."]
+    return [{"type": 17, "accent_color": 0xE74C3C, "spoiler": False, "components": [
+        {"type": 10, "content": "\n".join(lines)},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [_mbtn("No, go back", f"nav:prestige:{user_id}"),
+                                   _mbtn("Yes, start over", f"prestige:confirm:{user_id}", "prestige", 4)]},
+    ]}]
+
+
+def _howto_prestige(uid: str) -> str:
+    p = data[uid].get("prestige", 0)
+    return ("Prestige is for players who have done it all once and want the next run to go faster.\n"
+            f"- Every prestige adds **+{PRESTIGE_BOOST_PER}%** Luck, Sell and XP for good. You have **+{p * PRESTIGE_BOOST_PER}%** now.\n"
+            f"- It also adds +10% to your daily reward, up to {PRESTIGE_DAILY_MAX} prestiges.\n"
+            f"- Each one costs a little more: this one ◈ {prestige_cost(p):,}, the next ◈ {prestige_cost(p + 1):,}.\n\n"
+            f"**You lose:** {_PRESTIGE_RESETS}.\n\n**You keep:** {_PRESTIGE_KEEPS}.")
 
 def build_prestige_done_components(user_id: str, new_prestige: int) -> list:
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": (
-            f"### {emoji('prestige')} Prestige {new_prestige}!\n"
-            f"All progress reset. Welcome back, hunter.\n"
-            f"-# Permanent bonus: +**{new_prestige * PRESTIGE_BOOST_PER}%** to all boosts (+{PRESTIGE_BOOST_PER}% this time) · "
-            f"Gems: {emoji('gem')} {data[user_id].get('gems', 0):,}"
+            f"### {emoji('prestige')} You are Prestige {new_prestige}!\n"
+            f"Welcome back, hunter. You start again at level 1.\n"
+            f"**+{new_prestige * PRESTIGE_BOOST_PER}%** Luck, Sell and XP for good (+{PRESTIGE_BOOST_PER}% this time)\n"
+            f"{emoji('gem')} You kept **{data[user_id].get('gems', 0):,}** gems."
         )},
-        {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}
-        ]},
+        {"type": 1, "components": [_mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3), _mbtn("Shop", f"nav:shop:{user_id}", "shop"),
+                                   _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
     ]}]
 
 def build_lottery_components(user_id: str) -> list:
@@ -22985,6 +23020,14 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         return
 
     # ── PRESTIGE ──────────────────────────────
+    if parts[0] == "prestige" and parts[1] == "ask":
+        owner_id = parts[2]
+        if str(interaction.user.id) != owner_id:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+            return
+        await smart_update_v2(interaction, build_prestige_confirm_components(owner_id))
+        return
+
     if parts[0] == "prestige" and parts[1] == "confirm":
         owner_id = parts[2]
         if str(interaction.user.id) != owner_id:
@@ -23009,7 +23052,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await send_ephemeral_v2(interaction, f"{emoji('warning')} Finish your fight before you prestige.", 0xE74C3C)
             return
         if not _ok:
-            await send_ephemeral_v2(interaction, "Requirements not met.", 0xE74C3C)
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You can't prestige yet: you need level {PRESTIGE_MIN_LEVEL:,} "
+                                                 f"and ◈ {prestige_cost(data[owner_id].get('prestige', 0)):,}.", 0xE74C3C)
+            await smart_update_v2(interaction, build_prestige_components(owner_id))
             return
         await smart_update_v2(interaction, build_prestige_done_components(owner_id, new_p))
         return
@@ -26745,7 +26790,7 @@ async def vote_cmd(interaction: discord.Interaction):
     await send_v2_followup(interaction, build_vote_components(user_id))
     await check_everything(interaction, user_id)
 
-@bot.tree.command(name="prestige", description="Reset for a permanent boost multiplier")
+@bot.tree.command(name="prestige", description="Start over at level 1 and get a boost forever")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def prestige_cmd(interaction: discord.Interaction):
