@@ -388,5 +388,15 @@
     "key": "2026-12-23-easier-to-join-in",
     "title": "Easier to join in",
     "message": "• New here? Press Hunt, Menu or almost any button on a friend's hunt and your own tutorial opens. Only you see it.\n• Your first hunt after that is posted in the channel, so your friends can see you play.\n• When Idle Hunter is added to a server, it says hello once, with a **Start Hunting** button."
+  },
+  {
+    "key": "2026-12-23-easier-to-start",
+    "title": "Easier to start",
+    "message": "• The tutorial, shop, camp, quests and fights use short, simple English.\n• **Play too**: press it on a friend's hunt to start your own.\n• **Claim quest** is right on your hunt result, and one press collects everything.\n• Every tool shows its Luck, XP and Power in one line, before and after you buy it.\n• Back after a day? Your first hunt or menu tells you what is waiting.\n• Find every animal of a region and the game tells you where to go next.\n• New hunters only get tips for things they can already use."
+  },
+  {
+    "key": "2026-12-23-safer-bets-and-explore",
+    "title": "Safer bets, better Explore",
+    "message": "• Betting half of your money or more? The bot asks you first. After a yes it stays quiet for 10 minutes.\n• **Explore**: your very first trip starts with an animal close to you.\n• Grey arrows say what is in the way.\n• Opening the map again no longer shows an old catch."
   }
 ]
