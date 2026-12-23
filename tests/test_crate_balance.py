@@ -47,7 +47,11 @@ def test_the_forge_gets_faster_with_level_but_never_below_the_floor():
     tt._reset()
     d = tt._mk_user(U, level=1000)
     d["shards"] = {"common": 10}
-    r = app.queue_crystal_craft(U, "common")
+    real, app.theme_craft_mult = app.theme_craft_mult, lambda *a, **k: 1.0      # Workshop Wednesday crafts faster
+    try:
+        r = app.queue_crystal_craft(U, "common")
+    finally:
+        app.theme_craft_mult = real
     assert r["ok"]
     import time
     assert abs((r["done_ts"] - time.time()) - gd.CRYSTAL_CRAFT_SECONDS_MIN) < 3
