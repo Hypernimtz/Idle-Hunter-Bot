@@ -728,14 +728,20 @@ def _trip_back():
 
 
 def test_one_claim_all_for_quests_and_season():
+    real, app.season_phase = app.season_phase, lambda *a: "live"      # whatever the date is
+    try:
+        _claim_both()
+    finally:
+        app.season_phase = real
+
+
+def _claim_both():
     d = _user(A)
     app.quest_rolls_if_needed(A)
     q = d["quests"][0]
     q.update(completed=True, claimed=False, progress=q.get("target", 1))
     app.season_state(A)["xp"] = 10 ** 5
-    n = app.season_ready(A)
-    if not n:                                                        # no season is on at this date
-        return
+    assert app.season_ready(A)
     t = _blob(app.menu_todo(A))
     assert f"menu:claimall:{A}" in t and "season:claim" not in t and "quests:claimall" not in t
     assert f"menu:claimall:{A}" in _blob(app.build_menu_topic_components(A, "goals"))
