@@ -3165,7 +3165,7 @@ def test_use_opens_several_crates_at_once_and_only_what_you_have():
         assert any("don't have any" in m for m in h.ephemerals)
         d["crate_inv"] = {"Common Crate": 5}
         run(app._open_crates_bulk_and_show(tr.FakeInteraction(U, "x"), U, "Common Crate", 2))
-        assert d["crate_inv"]["Common Crate"] == 3 and "remaining: **3**" in json.dumps(h.panels[-1])
+        assert d["crate_inv"]["Common Crate"] == 3 and "s left: **3**" in json.dumps(h.panels[-1])
     params = {p.name: p for p in app.use_cmd.parameters}
     assert "quantity" in params and params["quantity"].required is False
 

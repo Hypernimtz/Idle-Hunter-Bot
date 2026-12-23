@@ -7685,53 +7685,61 @@ def _verify_cmd_ref() -> str:
     return f"</verify:{cmd_id}>" if cmd_id and cmd_id != "0" else "`/verify`"
 
 def build_verify_v2(user_id: str) -> list:
-    verify = data[user_id]["verify"]
-    code   = verify["code"]
+    v = data[user_id]["verify"]
+    if not v.get("needed"):                                  # an old card's button, or already done
+        return _verified_components(user_id)
+    locked = v.get("lock_until", 0) > time.time()
+    if locked:
+        body = f"{emoji('cooldown')} Too many wrong codes. Try again <t:{int(v['lock_until'])}:R>."
+    else:
+        body = (f"Press **Enter code** and type this:\n# `{v['code']}`\n"
+                f"-# It keeps autoclickers out. {_verify_cmd_ref()} works too.")
+    btn = ({"type": 2, "style": 2, "label": "Refresh", "custom_id": f"verify:refresh:{user_id}"} if locked else
+           {"type": 2, "style": 3, "label": "Enter code", "custom_id": f"verify:enter:{user_id}"})
+    return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
+        {"type": 10, "content": f"### {emoji('lock')} Verification: are you still there?\n{body}"},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [btn]},
+    ]}]
 
-    return [{
-        "type": 17,
-        "accent_color": 0xE67E22,
-        "spoiler": False,
-        "components": [
-            {
-                "type": 10,
-                "content":
-                    f"## {emoji('lock')} Verification Required\n"
-                    f"Hey, <@{user_id}>! Just checking if all is well!\n\n"
-                    f"Run {_verify_cmd_ref()} "
-                    f"with code to continue playing:\n\n"
-                    f"# Code: `{code}`\n\n"
-                    "-# This helps prevent automation."
-            },
-            {
-                "type": 14,
-                "divider": True,
-                "spacing": 1
-            },
-            {
-                "type": 1,
-                "components": [
-                    {
-                        "type": 2,
-                        "style": 1,
-                        "label": "Refresh",
-                        "custom_id": f"verify:refresh:{user_id}"
-                    }
-                ]
-            }
-        ]
-    }]
+
+def _verified_components(user_id: str, line: str = "Happy hunting!") -> list:
+    return [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [
+        {"type": 10, "content": f"### {emoji('check_mark')} Verified!\n{line}"},
+        {"type": 1, "components": [
+            {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
+            {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"}]},
+    ]}]
+
 
 def verify_needed_components(user_id: str) -> list:
-    code    = data[user_id]["verify"]["code"]
-    content = (
-        f"### {emoji('lock')} Verification Required\n"
-        f"Run {_verify_cmd_ref()} with the code below to continue.\n"
-        f"We're preventing autoclickers.\n"
-        f"Your code: `{code}`"
-    )
-    return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False,
-             "components": [{"type": 10, "content": content}]}]
+    return build_verify_v2(user_id)
+
+
+async def _try_verify(user_id: str, code: str) -> tuple[str, str]:
+    """One try at the code, for /verify and the card's button. Returns (what happened, the line to show):
+    'none' = nothing to verify, 'locked' = waiting out a lockout, 'ok', 'wrong', 'lockout' = that was one wrong try too many."""
+    async with user_transaction(user_id):
+        v = data[user_id]["verify"]
+        now = time.time()
+        if not v["needed"]:
+            return "none", f"{emoji('check_mark')} You don't need to verify right now!"
+        if v.get("lock_until", 0) > now:
+            return "locked", f"{emoji('cooldown')} Too many wrong codes — try again <t:{int(v['lock_until'])}:R>."
+        if code.strip().upper() == v["code"].upper():
+            v["needed"] = False
+            v["time"]   = 250
+            v["code"]   = generate_verify_code()
+            v["fails"], v["lock_until"] = 0, 0
+            return "ok", "Happy hunting!"
+        v["fails"] = v.get("fails", 0) + 1
+        if v["fails"] >= VERIFY_MAX_FAILS:
+            v["lock_until"] = now + VERIFY_LOCK_SECONDS
+            v["fails"] = 0
+            v["code"] = generate_verify_code()               # a fresh code after a lockout
+            return "lockout", (f"### {emoji('cross_mark')} Wrong Code\nToo many tries — locked for {VERIFY_LOCK_SECONDS // 60} minutes. "
+                               f"You'll get a new code afterwards.")
+        return "wrong", f"### {emoji('cross_mark')} Wrong Code\nTry again."
 
 # ─────────────────────────────────────────────
 # Everything
@@ -11887,21 +11895,20 @@ def build_refer_components(user_id: str, code: str,
                            stats: dict | None = None, note: str = "") -> list:
     st = stats or {"invited": 0, "qualified": 0}
     ladder = "\n".join(
-        f"-# {emoji('check_mark') if st['qualified'] >= n else '▫️'} **{n}** qualified — "
+        f"-# {emoji('check_mark') if st['qualified'] >= n else '▫️'} **{n}** friend{'s' if n != 1 else ''}: "
         + " · ".join(filter(None, [
             (f'title "{m["title"]}"' if m.get("title") else ""),
-            (f'{m["badge"]} badge' if m.get("badge") else ""),
+            (f'{SPECIAL_BADGES.get(m["badge"], {}).get("label", m["badge"].replace("_", " ").title())} badge' if m.get("badge") else ""),
             (f'{m["gems"]} gems' if m.get("gems") else ""),
         ]))
         for n, m in sorted(REFERRAL_MILESTONES.items())
     )
     body = (
-        f"## {emoji('handshake')} Invite a Hunter\n"
-        f"Your referral code:\n# `{code or '—'}`\n\n"
-        "A friend enters it with `/refer code:<code>` in their first few levels. "
-        f"When they reach **Level {REFERRAL_QUALIFY_LEVEL}**, **{REFERRAL_QUALIFY_HUNTS} hunts** "
-        f"and have played **{REFERRAL_QUALIFY_DAYS} different days**, you **both** get gems and a cosmetic.\n\n"
-        f"-# Invited: **{st['invited']}** · Qualified: **{st['qualified']}**\n\n"
+        f"## {emoji('handshake')} Invite a friend\n"
+        f"Your code:\n# `{code or '—'}`\n"
+        f"They type it in `/refer` before level {REFERRAL_CODE_MAX_LEVEL + 1}. You **both** get gems and a title once they reach "
+        f"**level {REFERRAL_QUALIFY_LEVEL}** with **{REFERRAL_QUALIFY_HUNTS} hunts** on **{REFERRAL_QUALIFY_DAYS} different days**.\n\n"
+        f"Invited: **{st['invited']}** · Done: **{st['qualified']}**\n"
         + ladder
     )
     if note:
@@ -11910,12 +11917,23 @@ def build_refer_components(user_id: str, code: str,
         {"type": 10, "content": body},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            {"type": 2, "style": 5, "label": "Invite Idle Hunter", "emoji": emoji_partial("link"),
+            *([{"type": 2, "style": 3, "label": "Enter a friend's code", "custom_id": f"refer:code:{user_id}"}] if st.get("can_enter") else []),
+            {"type": 2, "style": 5, "label": "Add the bot", "emoji": emoji_partial("link"),
              "url": invite_url()},
             {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"),
              "custom_id": f"nav:menu:{user_id}"},
         ]},
     ]}]
+
+async def _refer_panel(user_id: str) -> list:
+    code = await _referral_get_code(user_id)
+    try:
+        st = dict(await backend.referral_stats(user_id))
+        st["can_enter"] = (data[user_id].get("level", 1) <= REFERRAL_CODE_MAX_LEVEL
+                           and not await backend.referral_of(str(user_id)))
+    except Exception:
+        st = {"invited": 0, "qualified": 0}
+    return build_refer_components(user_id, code, st)
 
 # ═══════════════════════════════════════════════════════════════
 # ANIMAL COMBAT — short fights against dangerous ordinary wildlife (V2.1)
@@ -15846,24 +15864,33 @@ TUTORIAL_GUIDE: list[tuple[str, str]] = [
 def build_tutorial_guide_components(user_id: str, idx: int = 0) -> list:
     idx = max(0, min(idx, len(TUTORIAL_GUIDE) - 1))
     title, body = TUTORIAL_GUIDE[idx]
-    content = f"{body}\n\n-# Step {idx + 1}/{len(TUTORIAL_GUIDE)} · {title}"
+    label, icon, cid = _TUTORIAL_GO.get(title, ("Menu", "home", "nav:menu"))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 10, "content": body},
         {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "◀ Prev",
-             "custom_id": f"tutorial_guide:nav:{idx - 1}:{user_id}", "disabled": idx == 0},
-            {"type": 2, "style": 2, "label": "Next ▶",
-             "custom_id": f"tutorial_guide:nav:{idx + 1}:{user_id}",
-             "disabled": idx == len(TUTORIAL_GUIDE) - 1},
+            {"type": 2, "style": 3, "label": label, "emoji": emoji_partial(icon), "custom_id": f"{cid}:{user_id}"},
+            {"type": 2, "style": 2, "label": "Quick Tour", "emoji": emoji_partial("book"), "custom_id": f"onb:tour:0:{user_id}"},
         ]},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [{"type": 3, "custom_id": f"tutorial_guide:pick:{user_id}", "placeholder": "Pick a topic",
+            "min_values": 1, "max_values": 1,
+            "options": [{"label": t, "value": str(i), "default": i == idx} for i, (t, _) in enumerate(TUTORIAL_GUIDE)]}]},
         {"type": 1, "components": [
-            {"type": 2, "style": 1, "label": "Quick Tour", "emoji": emoji_partial("book"),
-             "custom_id": f"onb:tour:0:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Settings",
-             "custom_id": f"settings:nav:main:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": f"tutorial_guide:nav:{idx - 1}:{user_id}", "disabled": idx == 0},
+            {"type": 2, "style": 2, "label": "Next ▶", "custom_id": f"tutorial_guide:nav:{idx + 1}:{user_id}",
+             "disabled": idx == len(TUTORIAL_GUIDE) - 1},
+            {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"},
         ]},
     ]}]
+
+# The green button under each topic: the screen it talks about.
+_TUTORIAL_GO = {
+    "Hunt": ("Hunt", "bow", "hunt:again"),            "Sell": ("Open my bag", "inventory", "nav:inv"),
+    "Biome": ("Open World", "earth", "nav:world"),    "Tools": ("Open Shop", "shop", "nav:shop_tools"),
+    "Ammo": ("Open Shop", "shop", "nav:shop"),        "Equip": ("Open Equip", "equipment", "nav:equip"),
+    "Daily": ("Open Daily", "daily", "nav:daily"),    "Hunting Camp": ("Open Camp", "idle_camp", "nav:idle"),
+    "Tribe": ("Open Tribe", "tribe", "nav:tribe"),    "Prestige": ("Open Prestige", "prestige", "nav:prestige"),
+}
 
 def init_notif(user_id: str):
     n = data[user_id].setdefault("notif", {"daily_dm": False, "leaderboard_dm": False})
@@ -16008,49 +16035,40 @@ async def _cleardm_run(interaction, user_id: str) -> None:
 # RULES
 # ─────────────────────────────────────────────
 
-RULES_LINES_PER_PAGE = 15
+RULES_PER_PAGE = 5
+
+def build_rules_short_components(user_id: str) -> list:
+    """/rules opens here: the ones that matter day to day. Every rule in full is one button away."""
+    body = (f"### {emoji('quests')} The rules, in short\n"
+            "- Play by hand. No bots, scripts or autoclickers.\n"
+            "- One account per person. No sharing.\n"
+            "- Found a bug? Report it, don't use it.\n"
+            "- Be kind. No harassment, spam or scams.\n"
+            "- Never buy or sell anything for real money.\n\n"
+            "-# Breaking the rules can get you banned. The full rules are the ones that count.")
+    return [{"type": 17, "accent_color": 0xE74C3C, "spoiler": False, "components": [
+        {"type": 10, "content": body},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [
+            {"type": 2, "style": 1, "label": f"Read all {len(RULES)} rules", "emoji": emoji_partial("book"),
+             "custom_id": f"rules:all:{user_id}"},
+            {"type": 2, "style": 2, "label": "Report", "emoji": emoji_partial("siren"), "custom_id": f"report:open:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]},
+    ]}]
 
 def build_rules_components(user_id: str, page: int = 0) -> list:
-    # Each rule = 3 lines (number+title, description, spacing)
-    lines_per_rule = 3
-    rules_per_page = max(1, RULES_LINES_PER_PAGE // lines_per_rule)
-    total_pages = max(1, (len(RULES) + rules_per_page - 1) // rules_per_page)
+    total_pages = max(1, (len(RULES) + RULES_PER_PAGE - 1) // RULES_PER_PAGE)
     page = max(0, min(page, total_pages - 1))
-
-    start = page * rules_per_page
-    end   = start + rules_per_page
-    page_rules = RULES[start:end]
-
-    sections = []
-    for num, title, desc in page_rules:
-        sections.append({
-            "type": 9,
-            "components": [{"type": 10, "content": (
-                f"**{num}. {title}**"
-                f"{desc}\n"
-            )}],
-            "accessory": {
-                "type": 2, "style": 2, "label": f"#{num}",
-                "custom_id": f"rules:noop:{num}:{user_id}",  # ← num makes it unique
-                "disabled": True,
-            }
-        })
-
-    nav_row = {"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀ Prev",
-         "custom_id": f"rules:prev:{user_id}", "disabled": page == 0},
-        {"type": 2, "style": 2, "label": f"{page + 1}/{total_pages}",
-         "custom_id": f"rules:noop2:{user_id}", "disabled": True},
-        {"type": 2, "style": 2, "label": "Next ▶",
-         "custom_id": f"rules:next:{user_id}", "disabled": page >= total_pages - 1},
-    ]}
-
+    page_rules = RULES[page * RULES_PER_PAGE:(page + 1) * RULES_PER_PAGE]
     return [{"type": 17, "accent_color": 0xE74C3C, "spoiler": False, "components": [
-        {"type": 10, "content": f"### {emoji('quests')} Idle Hunter Rules\n-# Page {page + 1}/{total_pages} · {len(RULES)} rules total"},
+        {"type": 10, "content": f"### {emoji('quests')} Idle Hunter Rules\n-# Page {page + 1}/{total_pages} · {len(RULES)} rules"},
         {"type": 14, "divider": True, "spacing": 1},
-        *sections,
+        {"type": 10, "content": "\n\n".join(f"**{num}. {title}**\n{desc}" for num, title, desc in page_rules)},
         {"type": 14, "divider": True, "spacing": 1},
-        nav_row,
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "◀ Prev", "custom_id": f"rules:prev:{user_id}", "disabled": page == 0},
+            {"type": 2, "style": 2, "label": "Next ▶", "custom_id": f"rules:next:{user_id}", "disabled": page >= total_pages - 1},
+            {"type": 2, "style": 2, "label": "Short version", "custom_id": f"rules:short:{user_id}"}]},
     ]}]
 
 # ─────────────────────────────────────────────
@@ -18312,7 +18330,7 @@ def build_help_components(user_id: str, page: int = 0) -> list:
         f"### {emoji('book')} Commands\n"
         f"-# Page {page + 1}/{total_pages} · {len(rows)} commands total\n\n"
         + "\n".join(page_rows)
-        + "\n\n-# Use /verify if blocked from commands."
+        + "\n\n-# Commands blocked? Use `/verify`."
     )
     nav_row = {"type": 1, "components": [
         {"type": 2, "style": 2, "label": "◀ Prev",
@@ -19887,12 +19905,7 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
     elif panel in ("guide", "fieldguide"):
         await smart_update_v2(interaction, build_collection_components(user_id))
     elif panel in ("refer", "referral"):
-        _code = await _referral_get_code(user_id)
-        try:
-            _st = await backend.referral_stats(user_id)
-        except Exception:
-            _st = {"invited": 0, "qualified": 0}
-        await smart_update_v2(interaction, build_refer_components(user_id, _code, _st))
+        await smart_update_v2(interaction, await _refer_panel(user_id))
     elif panel in ("expedition", "exped"):
         await smart_update_v2(interaction, build_expedition_components(user_id))
     elif panel == "color":
@@ -20807,6 +20820,8 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
         return True
     if a == "ban" and b == "appeal":
         return True
+    if (a, b) in (("verify", "enter"), ("report", "bug"), ("report", "player"), ("refer", "code")):
+        return True
     if a == "lottery" and b == "buy":
         return True
     if a == "tribe_create":
@@ -20955,7 +20970,7 @@ _CROSS_USER_PANELS = {
     "exped":          lambda uid, it: build_expedition_components(uid),
     "mail":           lambda uid, it: build_mail_components(uid),
     "lb":             lambda uid, it: build_leaderboard_v2_components(uid, it.guild),
-    "rules":          lambda uid, it: build_rules_components(uid, 0),
+    "rules":          lambda uid, it: build_rules_short_components(uid),
     "help":           lambda uid, it: build_help_start_components(uid),
     "update":         lambda uid, it: build_update_components(uid),
     "tutorial_guide": lambda uid, it: build_tutorial_guide_components(uid, 0),
@@ -21250,6 +21265,11 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             _rules_page[owner_id] = max(0, _rules_page.get(owner_id, 0) - 1)
         elif parts[1] == "next":
             _rules_page[owner_id] = _rules_page.get(owner_id, 0) + 1
+        elif parts[1] == "all":
+            _rules_page[owner_id] = 0
+        elif parts[1] == "short":
+            await smart_update_v2(interaction, build_rules_short_components(owner_id))
+            return
         elif parts[1] == "noop" or parts[1] == "noop2":
             return
 
@@ -21772,6 +21792,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             idx = int(parts[2])
             await smart_update_v2(interaction, build_tutorial_guide_components(owner_id, idx))
             return
+        if parts[1] == "pick" and values:
+            await smart_update_v2(interaction, build_tutorial_guide_components(owner_id, int(values[0])))
+            return
 
     # ── ONBOARDING (guided first hunt) ───
     if parts[0] == "onb":
@@ -21814,9 +21837,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 await smart_update_v2(interaction, build_hunt_components(owner_id, result, onboarding=True))
                 return
             if result.get("verify"):
-                await send_ephemeral_v2(interaction,
-                    f"{emoji('lock')} **Verification Required**\nRun {_verify_cmd_ref()} with code `{data[owner_id]['verify']['code']}`",
-                    0xE67E22)
+                await send_v2_followup(interaction, verify_needed_components(owner_id), ephemeral=True)
                 return
             if result.get("remaining") or result.get("cooldown_ts"):
                 await send_ephemeral_v2(interaction,
@@ -22004,9 +22025,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                                      biome=result.get("biome", ""), result=result)
                 await _guild_goal_contribute(interaction, actor, len(result.get("catches", [])))
             if result.get("verify"):
-                await send_ephemeral_v2(interaction,
-                    f"{emoji('lock')} **Verification Required**\nRun {_verify_cmd_ref()} with code `{data[actor]['verify']['code']}`",
-                    0xE67E22)
+                await send_v2_followup(interaction, verify_needed_components(actor), ephemeral=True)
                 return
             if result.get("tool_locked"):
                 await send_ephemeral_v2(interaction,
@@ -22232,9 +22251,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                                          biome=result.get("biome", ""), result=result)
                     await _guild_goal_contribute(interaction, owner_id, len(result.get("catches", [])))
                 if result.get("verify"):
-                    await send_ephemeral_v2(interaction,
-                        f"{emoji('lock')} **Verification Required**\nRun {_verify_cmd_ref()} with code `{data[owner_id]['verify']['code']}`",
-                        0xE67E22)
+                    await send_v2_followup(interaction, verify_needed_components(owner_id), ephemeral=True)
                     return
                 if result.get("tool_locked"):
                     await send_ephemeral_v2(interaction,
@@ -24399,13 +24416,40 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         await _navigate(interaction, self_id, panel, interaction.user.display_name)
         return
 
-    # ── VERIFY REFRESH ────────────────────────────
+    # ── REPORT / REFER: the forms ─────────────────
+    if parts[0] in ("report", "refer") and len(parts) == 3:
+        owner_id = parts[-1]
+        if str(interaction.user.id) != owner_id:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
+            return
+        if parts[0] == "refer":
+            await interaction.response.send_modal(ReferCodeModal(owner_id))
+            return
+        admin = is_admin(interaction)
+        if parts[1] == "open":
+            await send_v2_followup(interaction, build_report_components(owner_id, admin), ephemeral=True)
+            return
+        no, target = _report_blocked(owner_id, admin), None
+        if parts[1] == "player" and values:
+            who = ((raw.get("resolved") or {}).get("users") or {}).get(values[0]) or {}
+            target = (values[0], who.get("global_name") or who.get("username") or data.get(values[0], {}).get("username") or values[0])
+            if values[0] == owner_id:
+                no = f"{emoji('cross_mark')} You can't report yourself."
+        if no:
+            await send_ephemeral_v2(interaction, no, 0xE74C3C)
+            return
+        await interaction.response.send_modal(ReportModal(owner_id, target, admin))
+        return
+
+    # ── VERIFY CARD ───────────────────────────────
     if parts[0] == "verify":
         owner_id = parts[-1]
         if str(interaction.user.id) != owner_id:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
-        if parts[1] == "refresh":
+        if parts[1] == "enter" and data[owner_id]["verify"].get("needed") and data[owner_id]["verify"].get("lock_until", 0) <= time.time():
+            await interaction.response.send_modal(VerifyModal(owner_id))
+        else:                                                # refresh, or a card that is no longer up to date
             await smart_update_v2(interaction, build_verify_v2(owner_id))
         return
 
@@ -25341,61 +25385,237 @@ class BlackjackBetModal(_V2Modal, title="Blackjack — Set Your Bet"):
         data[self.user_id]["_bj_bet"] = parsed
         await smart_update_v2(interaction, build_blackjack_panel(self.user_id))
 
-_VERDICT_LABELS = {"agree": f"{emoji('check_mark')} Agreed", "neutral": "`➖` Neutral", "disagree": f"{emoji('cross_mark')} Disagreed"}
+_VERDICT_LABELS = {"agree": f"{emoji('check_mark')} Agreed", "neutral": "➖ Neutral", "disagree": f"{emoji('cross_mark')} Disagreed"}
 _VERDICT_COLORS = {"agree": 0x2ECC71,   "neutral": 0x95A5A6,    "disagree": 0xE74C3C}
 
 def _suggestion_msg_components(entry: dict, submitter_id: str, msg_id: str) -> list:
-    """Build the suggestion channel message. Once `entry['answered']` is set the
-    body is struck through and the vote buttons are disabled (but keep their
+    """The suggestion in the staff channel, with its vote buttons. Once `entry['answered']` is set the
+    body is struck through and the buttons are disabled (but keep their
     counts) so nobody — admins included — can vote again."""
     votes    = entry.get("votes", {}) or {}
-    a        = len(votes.get("agree", ())    or ())
-    n        = len(votes.get("neutral", ())  or ())
-    d        = len(votes.get("disagree", ()) or ())
+    a, n, d  = (len(votes.get(k, ()) or ()) for k in ("agree", "neutral", "disagree"))
     answered = bool(entry.get("answered"))
     title    = entry.get("title", "") or "Suggestion"
     text     = entry.get("text", "") or ""
     who      = entry.get("username") or entry.get("display_name") or "Unknown"
-    num      = entry.get("number", "?")
     poster   = entry.get("user_id", submitter_id)
+    by       = f"-# From <@{poster}> ({who}, `{poster}`)" + (f" · {entry['about']}" if entry.get("about") else "")
 
     if answered:
         struck  = "\n".join(f"~~{ln}~~" if ln.strip() else ln for ln in text.split("\n"))
         verdict = _VERDICT_LABELS.get(entry.get("verdict", ""), "Answered")
-        header  = (
-            f"## ~~Suggestion #{num}: {title}~~\n"
-            f"-# Submitted by: <@{poster}> ({who})\n"
-            f"{struck}\n\n"
-            f"-------------------------------------------\n"
-            f"{emoji('lock')} **Answered** — {verdict} · a reply was sent to the suggester\n"
-            f"-# Final tally — {emoji('check_mark')} {a} · `➖` {n} · {emoji('cross_mark')} {d}"
-        )
+        header  = f"### ~~{title}~~\n{by}\n{struck}\n\n{emoji('lock')} **Answered:** {verdict} · the player got your reply"
         accent = _VERDICT_COLORS.get(entry.get("verdict", ""), 0x95A5A6)
     else:
-        header = (
-            f"## Suggestion #{num}: {title}\n"
-            f"-# Submitted by: <@{poster}> ({who})\n"
-            f"{text}\n\n"
-            f"{emoji('check_mark')} {a} | `➖` {n} | {emoji('cross_mark')} {d}"
-        )
+        header = f"### {emoji('tip')} {title}\n{by}\n{text}"
         accent = 0x3498DB
 
-    def _btn(style: int, label: str, act: str) -> dict:
-        b = {"type": 2, "style": style, "label": label,
+    def _btn(style: int, icon: dict, label: str, act: str) -> dict:
+        b = {"type": 2, "style": style, "label": label, "emoji": icon,
              "custom_id": f"suggestion:{act}:{submitter_id}:{msg_id}"}
         if answered:
             b["disabled"] = True
         return b
 
     return [{"type": 17, "accent_color": accent, "spoiler": False, "components": [
-        {"type": 10, "content": header},
+        {"type": 10, "content": header[:3900]},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
-            _btn(3, f"{emoji('check_mark')} Agree · {a}",    "agree"),
-            _btn(2, f"`➖` Neutral · {n}",  "neutral"),
-            _btn(4, f"{emoji('cross_mark')} Disagree · {d}", "disagree"),
+            _btn(3, emoji_partial("check_mark"), f"Agree ({a})",    "agree"),
+            _btn(2, {"name": "➖"},              f"Neutral ({n})",  "neutral"),
+            _btn(4, emoji_partial("cross_mark"), f"Disagree ({d})", "disagree"),
         ]},
     ]}]
+
+SUGGEST_MIN_LEVEL, SUGGEST_COOLDOWN, REPORT_COOLDOWN, FEEDBACK_MIN_CHARS = 5, 3600, 1800, 20
+
+
+def _wait_text(seconds: float) -> str:
+    return f"{int(seconds) // 60}m {int(seconds) % 60}s"
+
+
+def _suggest_blocked(user_id: str, admin: bool) -> str:
+    """Why this player can't send a suggestion right now ('' = they can)."""
+    if data[user_id]["level"] < SUGGEST_MIN_LEVEL:
+        return f"{emoji('cross_mark')} You must be at least **Level {SUGGEST_MIN_LEVEL}** to send suggestions."
+    left = SUGGEST_COOLDOWN - (time.time() - data[user_id].get("last_suggest", 0))
+    return "" if admin or left <= 0 else f"{emoji('cross_mark')} You can suggest again in **{_wait_text(left)}**."
+
+
+def _report_blocked(user_id: str, admin: bool) -> str:
+    left = REPORT_COOLDOWN - (time.time() - data[user_id].get("last_report", 0))
+    return "" if admin or left <= 0 else f"{emoji('cross_mark')} You can submit another report in **{_wait_text(left)}**."
+
+
+def build_report_components(user_id: str, admin: bool = False) -> list:
+    """/report: a bug (one button) or a player (pick them)."""
+    no = _report_blocked(user_id, admin)
+    head = f"### {emoji('siren')} Report\n"
+    if no:
+        return [{"type": 17, "accent_color": 0xE74C3C, "spoiler": False, "components": [
+            {"type": 10, "content": head + no},
+            {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Menu", "custom_id": f"nav:menu:{user_id}"}]}]}]
+    return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
+        {"type": 10, "content": head + "Something broken, or someone breaking the rules? A short form opens.\n"
+                                       "-# It goes to the team. False reports can get you banned."},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [{"type": 2, "style": 3, "label": "Report a bug", "emoji": {"name": "🐛"},
+                                    "custom_id": f"report:bug:{user_id}"}]},
+        {"type": 1, "components": [{"type": 5, "custom_id": f"report:player:{user_id}", "min_values": 1, "max_values": 1,
+                                    "placeholder": "Report a player: pick them here"}]},
+    ]}]
+
+
+async def _post_suggestion(user_id: str, display_name: str, title: str, text: str) -> None:
+    """Post one suggestion to the staff channel (raises if Discord refuses it)."""
+    import uuid as _uuid
+    msg_id = _uuid.uuid4().hex[:12]
+    d = data[user_id]
+    entry = {
+        "user_id": user_id, "display_name": display_name, "title": title, "text": text,
+        "about": f"Level {d['level']:,} · Prestige {d.get('prestige', 0)} · Caught {d.get('total_caught', 0):,}",
+        "votes": {"agree": set(), "neutral": set(), "disagree": set()},
+    }
+    sent = await bot.http.request(
+        Route("POST", "/channels/{channel_id}/messages", channel_id=SUGGESTION_CHANNEL_ID),
+        json={"flags": V2_FLAGS, "components": _clean_components(_suggestion_msg_components(entry, user_id, msg_id)),
+              "allowed_mentions": {"parse": []}})
+    entry["channel_msg_id"] = sent.get("id")
+    _suggestion_store[msg_id] = entry
+
+
+async def _post_report(user_id: str, user_name: str, title: str, text: str, target: tuple[str, str] | None) -> None:
+    """Post one report to the staff channel (raises if Discord refuses it). `target` = (id, name) of a reported player."""
+    import uuid as _uuid
+    msg_id = _uuid.uuid4().hex[:12]
+    d = data[user_id]
+    if target:
+        content = (f"### {emoji('siren')} Player report: {title}\n"
+                   f"-# Submitted by: <@{user_id}> ({user_name})\n"
+                   f"**Reported player:** {target[1]} (`{target[0]}`)\n\n{text}")
+        color = 0xE74C3C
+    else:
+        content = (f"### 🐛 Bug report: {title}\n"
+                   f"-# Submitted by: <@{user_id}> ({user_name})\n"
+                   f"**Level:** {d['level']:,} · **Prestige:** {d.get('prestige', 0)}\n\n{text}")
+        color = 0xE67E22
+    sent = await bot.http.request(
+        Route("POST", "/channels/{channel_id}/messages", channel_id=REPORTS_CHANNEL_ID),
+        json={"flags": V2_FLAGS,
+              "components": _clean_components([{"type": 17, "accent_color": color, "spoiler": False, "components": [
+                  {"type": 10, "content": content},
+                  {"type": 14, "divider": True, "spacing": 1},
+                  {"type": 1, "components": [
+                      {"type": 2, "style": 1, "label": "I've also seen this (0)", "emoji": emoji_partial("eyes"),
+                       "custom_id": f"report_btn:also_seen:{user_id}:{msg_id}"},
+                      {"type": 2, "style": 3, "label": "Resolved", "emoji": emoji_partial('check_mark'),
+                       "custom_id": f"report_btn:resolved:{user_id}:{msg_id}"},
+                  ]}]}]),
+              "allowed_mentions": {"parse": []}})
+    _report_store[msg_id] = {"user_id": user_id, "text": text, "content": content, "color": color,
+                             "channel_msg_id": sent.get("id"), "seen": set()}
+
+
+async def _send_feedback(interaction: discord.Interaction, user_id: str, key: str, blocked, title: str, text: str, post, thanks: str) -> None:
+    """The shared end of the /suggest and /report forms: check again, take the cooldown, post, thank. The cooldown is
+    given back when the post didn't go out."""
+    if not await _modal_gate(interaction, user_id):
+        return
+    admin = is_admin(interaction)
+    no = ""
+    if not admin and len(text) < FEEDBACK_MIN_CHARS:
+        no = f"{emoji('cross_mark')} Please write at least **{FEEDBACK_MIN_CHARS} characters**."
+    elif not admin and len(title) < 3:
+        no = f"{emoji('cross_mark')} The title needs at least **3 characters**."
+    else:
+        async with user_transaction(user_id):
+            no = blocked(user_id, admin)
+            if not no:
+                before, data[user_id][key] = data[user_id].get(key, 0), time.time()
+    if no:
+        await send_ephemeral_v2(interaction, no, 0xE74C3C)
+        return
+    try:
+        await post()
+    except Exception as e:
+        print(f"{key} channel send error:", e)
+        async with user_transaction(user_id):
+            data[user_id][key] = before
+        await send_ephemeral_v2(interaction, f"{emoji('warning')} That didn't go through. Please try again in a minute.", 0xE67E22)
+        return
+    await send_ephemeral_v2(interaction, thanks, 0x2ECC71)
+
+
+class SuggestModal(_V2Modal, title="Send us an idea"):
+    title_in = discord.ui.TextInput(label="Short title", max_length=80, min_length=3)
+    text_in = discord.ui.TextInput(label="Your idea", style=discord.TextStyle.paragraph, max_length=1500, min_length=FEEDBACK_MIN_CHARS,
+                                   placeholder="What should change, and why? In English, please.")
+
+    def __init__(self, user_id: str, admin: bool = False):
+        super().__init__()
+        self.user_id = str(user_id)
+        if admin:
+            self.title_in.min_length = self.text_in.min_length = None
+
+    async def on_submit(self, interaction: discord.Interaction):
+        t, x = self.title_in.value.strip(), self.text_in.value.strip()
+        await _send_feedback(interaction, self.user_id, "last_suggest", _suggest_blocked, t, x,
+                             functools.partial(_post_suggestion, self.user_id, interaction.user.display_name, t, x),
+                             f"### {emoji('tip')} Suggestion sent!\nThe team will read it. You get a DM when they answer.")
+
+
+class ReportModal(_V2Modal, title="Report"):
+    title_in = discord.ui.TextInput(label="Short title", max_length=80, min_length=3)
+    text_in = discord.ui.TextInput(label="What happened?", style=discord.TextStyle.paragraph, max_length=1500, min_length=FEEDBACK_MIN_CHARS)
+
+    def __init__(self, user_id: str, target: tuple[str, str] | None = None, admin: bool = False):
+        super().__init__(title=(f"Report {target[1]}" if target else "Report a bug")[:45])
+        self.user_id, self.target = str(user_id), target
+        self.text_in.placeholder = ("What did they do, where and when? In English, please." if target else
+                                    "What did you press, and what went wrong? In English, please.")
+        if admin:
+            self.title_in.min_length = self.text_in.min_length = None
+
+    async def on_submit(self, interaction: discord.Interaction):
+        t, x = self.title_in.value.strip(), self.text_in.value.strip()
+        await _send_feedback(interaction, self.user_id, "last_report", _report_blocked, t, x,
+                             functools.partial(_post_report, self.user_id, interaction.user.name, t, x, self.target),
+                             f"### {emoji('check_mark')} Report sent\nThank you! The team will look at it.")
+
+
+class VerifyModal(_V2Modal, title="Type the code"):
+    def __init__(self, user_id: str):
+        super().__init__()
+        self.user_id = str(user_id)
+        self.code_in = discord.ui.TextInput(label=f"Your code: {data[self.user_id]['verify']['code']}", max_length=10)
+        self.add_item(self.code_in)
+
+    async def on_submit(self, interaction: discord.Interaction):          # no _modal_gate: being verify-locked is why we are here
+        got, line = await _try_verify(self.user_id, self.code_in.value)
+        if got in ("ok", "none"):
+            await smart_update_v2(interaction, _verified_components(self.user_id))
+        else:
+            await send_ephemeral_v2(interaction, line, 0xE67E22 if got == "locked" else 0xE74C3C)
+
+
+class ReferCodeModal(_V2Modal, title="Enter a friend's code"):
+    code_in = discord.ui.TextInput(label="Their code", placeholder="HUNT-AB12C", max_length=20)
+
+    def __init__(self, user_id: str):
+        super().__init__()
+        self.user_id = str(user_id)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.user_id):
+            return
+        await _refer_enter(interaction, self.user_id, self.code_in.value)
+
+
+async def _refer_enter(interaction: discord.Interaction, user_id: str, code: str) -> None:
+    ok, msg = await _referral_bind(user_id, code)
+    await send_ephemeral_v2(interaction, (f"### {emoji('check_mark')} Referral set\n" if ok else f"### {emoji('cross_mark')} ") + msg,
+                            0x2ECC71 if ok else 0xE74C3C)
+
 
 class SuggestionReplyModal(_V2Modal, title="Reply to Suggester"):
     reply_input = discord.ui.TextInput(
@@ -27865,46 +28085,24 @@ async def gift_cmd(interaction: discord.Interaction,
     await send_v2_followup(interaction,
         build_gift_confirm_components(sender_id, user, format, parsed, sent_message))
 
-@bot.tree.command(name="verify", description="Verify you're not an autoclicker!")
+@bot.tree.command(name="verify", description="Type the code that shows you're not a bot")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(code="Your 4-character verification code")
-async def verify_cmd(interaction: discord.Interaction, code: str):
+@app_commands.describe(code="The 4-character code (leave empty to see it)")
+async def verify_cmd(interaction: discord.Interaction, code: str = None):
     await interaction.response.defer(ephemeral=True)
     user_id = str(interaction.user.id)
     init_user(user_id)
-    v = data[user_id]["verify"]
-    if not v["needed"]:
-        await send_ephemeral_v2(interaction, f"{emoji('check_mark')} You don't need to verify right now!", 0x2ECC71)
+    if code is None and data[user_id]["verify"]["needed"]:
+        await send_v2_followup(interaction, build_verify_v2(user_id), ephemeral=True)
         return
-    now = time.time()
-    if v.get("lock_until", 0) > now:
-        await send_ephemeral_v2(interaction,
-            f"{emoji('cooldown')} Too many wrong codes — try again <t:{int(v['lock_until'])}:R>.", 0xE67E22)
-        return
-    if code.strip().upper() == v["code"].upper():
-        async with user_transaction(user_id):
-            v["needed"] = False
-            v["time"]   = 250
-            v["code"]   = generate_verify_code()
-            v["fails"], v["lock_until"] = 0, 0
-        await send_ephemeral_v2(interaction, f"### {emoji('check_mark')} Verified!\nHappy hunting!", 0x2ECC71)
+    got, line = await _try_verify(user_id, code or "")
+    if got == "ok":
+        await send_v2_followup(interaction, _verified_components(user_id, line), ephemeral=True)
     else:
-        async with user_transaction(user_id):
-            v["fails"] = v.get("fails", 0) + 1
-            locked = v["fails"] >= VERIFY_MAX_FAILS
-            if locked:
-                v["lock_until"] = now + VERIFY_LOCK_SECONDS
-                v["fails"] = 0
-                v["code"] = generate_verify_code()          # a fresh code after a lockout
-        if locked:
-            await send_ephemeral_v2(interaction,
-                f"### {emoji('cross_mark')} Wrong Code\nToo many tries — locked for {VERIFY_LOCK_SECONDS // 60} minutes. "
-                f"You'll get a new code afterwards.", 0xE74C3C)
-        else:
-            await send_ephemeral_v2(interaction, f"### {emoji('cross_mark')} Wrong Code\nTry again.", 0xE74C3C)
+        await send_ephemeral_v2(interaction, line, {"none": 0x2ECC71, "locked": 0xE67E22}.get(got, 0xE74C3C))
 
-@bot.tree.command(name="invite", description="Invite Idle Hunter to your server!")
+@bot.tree.command(name="invite", description="Add Idle Hunter to your server or account")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def invite_cmd(interaction: discord.Interaction):
@@ -27928,14 +28126,10 @@ async def invite_cmd(interaction: discord.Interaction):
     comps = [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content":
             f"## {emoji('link')} Invite Idle Hunter\n"
-            f"{emoji('bow')} Hunt, craft, gamble and rule the leaderboards — bring **Idle Hunter** to your server!\n\n"
-            f"{emoji('sparkles')} **Add to Server** — put the bot in a server you manage (giveaways, server leaderboards).\n"
-            f"{emoji('profile')} **Add to Account** — use every `/command` anywhere, in any server or DM, "
-            f"without adding it to a server.\n"
-            f"{emoji('tribe')} **Join the support server** for updates, events and help.\n"
-            f"{emoji('handshake')} **Refer a friend** with </refer:{COMMAND_ID.get('refer','0')}> — "
-            f"when they get going you **both** earn {emoji('gem')} gems and a title.\n"
-            f"-# Invited by {interaction.user.display_name}"},
+            f"{emoji('sparkles')} **Add to Server**: for a server you manage.\n"
+            f"{emoji('profile')} **Add to Account**: play in any server or DM.\n"
+            f"{emoji('tribe')} **Support Server**: news, events and help.\n"
+            f"-# Bringing a friend? </refer:{COMMAND_ID.get('refer','0')}> earns you **both** {emoji('gem')} gems and a title."},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
             {"type": 2, "style": 5, "label": "Add to Server", "emoji": emoji_partial("link"), "url": url1},
@@ -27950,7 +28144,7 @@ async def invite_cmd(interaction: discord.Interaction):
         "allowed_mentions": {"parse": []},
     })
 
-@bot.tree.command(name="refer", description="Invite a friend — you both earn when they start playing")
+@bot.tree.command(name="refer", description="Invite a friend: you both earn rewards")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.describe(code="A friend's referral code (leave empty to see your own)")
@@ -27961,16 +28155,9 @@ async def refer_cmd(interaction: discord.Interaction, code: str = None):
         await send_ephemeral_v2(interaction, "-# Referrals aren't active right now.", 0xE67E22)
         return
     if code:
-        ok, msg = await _referral_bind(user_id, code)
-        await send_ephemeral_v2(interaction, (f"### {emoji('check_mark')} Referral set\n" if ok else f"### {emoji('cross_mark')} ") + msg,
-                                0x2ECC71 if ok else 0xE74C3C)
+        await _refer_enter(interaction, user_id, code)
         return
-    my_code = await _referral_get_code(user_id)
-    try:
-        stats = await backend.referral_stats(user_id)
-    except Exception:
-        stats = {"invited": 0, "qualified": 0}
-    await send_v2_followup(interaction, build_refer_components(user_id, my_code, stats))
+    await send_v2_followup(interaction, await _refer_panel(user_id))
 
 @bot.tree.command(name="id", description="Get a user's Discord ID")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -28869,7 +29056,7 @@ async def _use_item_autocomplete(interaction: discord.Interaction, current: str)
             for n, c in (d.get("items") or {}).items() if c > 0 and cur in n.lower()]
     return out[:25]
 
-@bot.tree.command(name="rules", description="View the Idle Hunter rules")
+@bot.tree.command(name="rules", description="Read the rules: the short version first")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def rules_cmd(interaction: discord.Interaction):
@@ -28882,7 +29069,7 @@ async def rules_cmd(interaction: discord.Interaction):
                   token=interaction.token)
     await bot.http.request(route, json={
         "flags": V2_FLAGS,
-        "components": _clean_components(build_rules_components(user_id, 0)),
+        "components": _clean_components(build_rules_short_components(user_id)),
         "allowed_mentions": {"parse": []},
     })
 
@@ -28931,174 +29118,27 @@ for _g, _b in (("blackjack", "Play blackjack — beat the dealer to 21"),
 
 bot.tree.add_command(gamble_group)
 
-@bot.tree.command(name="suggest", description="Make a suggestion for Idle Hunter")
+@bot.tree.command(name="suggest", description="Send us an idea for the game")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(
-    title="Short title for your suggestion",
-    suggestion="Your full suggestion",
-)
-async def suggest_cmd(interaction: discord.Interaction, title: str, suggestion: str):
+async def suggest_cmd(interaction: discord.Interaction):
     user_id = str(interaction.user.id)
     init_user(user_id)
-    await interaction.response.defer(ephemeral=True)
-    if data[user_id]["level"] < 5:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You must be at least **Level 5** to send suggestions.", 0xE74C3C)
+    no = _suggest_blocked(user_id, is_admin(interaction))
+    if no:
+        await send_ephemeral_v2(interaction, no, 0xE74C3C)
         return
-    now          = time.time()
-    last_suggest = data[user_id].get("last_suggest", 0)
-    cooldown     = 3600
-    if not is_admin(interaction):
-        if now - last_suggest < cooldown:
-            remaining = int(cooldown - (now - last_suggest))
-            mins, secs = remaining // 60, remaining % 60
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} You can suggest again in **{mins}m {secs}s**.", 0xE74C3C)
-            return
-        if len(suggestion.strip()) < 20:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Suggestion must be at least **20 characters**.", 0xE74C3C)
-            return
-        if len(title.strip()) < 3:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Title must be at least **3 characters**.", 0xE74C3C)
-            return
-    async with user_transaction(user_id):
-        data[user_id]["last_suggest"] = now
-    try:
-        import uuid as _uuid
-        msg_id = _uuid.uuid4().hex[:12]
-        route = Route("POST", "/channels/{channel_id}/messages",
-                      channel_id=SUGGESTION_CHANNEL_ID)
-        sent = await bot.http.request(route, json={
-            "flags": V2_FLAGS,
-            "components": [{"type": 17, "accent_color": 0x3498DB, "spoiler": False,
-                "components": [
-                    {"type": 10, "content":
-                        f"### {emoji('tip')} New Suggestion\n"
-                        f"**From:** {interaction.user.display_name} (`{user_id}`)\n"
-                        f"**Level:** {data[user_id]['level']} · "
-                        f"**Prestige:** {data[user_id].get('prestige', 0)} · "
-                        f"**Caught:** {data[user_id].get('total_caught', 0):,}\n"
-                        f"### {title.strip()}\n"
-                        f"{suggestion.strip()}"
-                    },
-                    {"type": 14, "divider": True, "spacing": 1},
-                    {"type": 1, "components": [
-                        {"type": 2, "style": 3, "label": "Agree (0)", "emoji": emoji_partial('check_mark'),
-                         "custom_id": f"suggestion:agree:{user_id}:{msg_id}"},
-                        {"type": 2, "style": 2, "label": "➖ Neutral (0)",
-                         "custom_id": f"suggestion:neutral:{user_id}:{msg_id}"},
-                        {"type": 2, "style": 4, "label": "Disagree (0)", "emoji": emoji_partial('cross_mark'),
-                         "custom_id": f"suggestion:disagree:{user_id}:{msg_id}"},
-                    ]},
-                ]}],
-            "allowed_mentions": {"parse": []},
-        })
-        _suggestion_store[msg_id] = {
-            "user_id": user_id, "display_name": interaction.user.display_name,
-            "title": title.strip(), "text": suggestion.strip(),
-            "channel_msg_id": sent.get("id"),
-            "votes": {"agree": set(), "neutral": set(), "disagree": set()},
-        }
-    except Exception:
-        pass
-    await send_ephemeral_v2(interaction,
-        f"### {emoji('tip')} Suggestion Sent!\nYour suggestion has been forwarded to the developers. Thank you!", 0x2ECC71)
+    await interaction.response.send_modal(SuggestModal(user_id, is_admin(interaction)))
 
-@bot.tree.command(name="report", description="Report a user or a bug")
+@bot.tree.command(name="report", description="Report a bug or a player")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(
-    type="What are you reporting?",
-    title="Short title for your report",
-    target_user="User to report (leave empty for bug reports)",
-    description="Describe the issue in detail",
-)
-@app_commands.choices(type=[
-    app_commands.Choice(name="User", value="user"),
-    app_commands.Choice(name="Bug",  value="bug"),
-])
-async def report_cmd(interaction: discord.Interaction, type: str,
-                     title: str, description: str, target_user: discord.User = None):
+async def report_cmd(interaction: discord.Interaction):
     user_id = str(interaction.user.id)
     init_user(user_id)
-    await interaction.response.defer(ephemeral=True)
-    if type == "user" and target_user is None:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Please specify a user to report.", 0xE74C3C)
-        return
-    if type == "user" and str(target_user.id) == user_id:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You can't report yourself.", 0xE74C3C)
-        return
-    now         = time.time()
-    last_report = data[user_id].get("last_report", 0)
-    cooldown    = 1800
-    if is_admin(interaction) == False:
-        if now - last_report < cooldown:
-            remaining = int(cooldown - (now - last_report))
-            mins, secs = remaining // 60, remaining % 60
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} You can submit another report in **{mins}m {secs}s**.", 0xE74C3C)
-            return
-        if len(description.strip()) < 20:
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Description must be at least **20 characters**.", 0xE74C3C)
-            return
-    async with user_transaction(user_id):
-        data[user_id]["last_report"] = now
-    channel = bot.get_channel(REPORTS_CHANNEL_ID)
-    if channel:
-        try:
-            import uuid as _uuid
-            msg_id = _uuid.uuid4().hex[:12]
-            if type == "user":
-                content = (
-                    f"### {emoji('siren')} User Report: {title.strip()}\n"
-                    f"-# Submitted by: <@{user_id}> ({interaction.user.name})\n"
-                    f"**Reported user:** {target_user.display_name} (`{target_user.id}`)\n\n"
-                    f"{description.strip()}"
-                )
-                color = 0xE74C3C
-            else:
-                content = (
-                    f"### `🐛` Bug Report: {title.strip()}\n"
-                    f"-# Submitted by: <@{user_id}> ({interaction.user.name})\n"
-                    f"**Level:** {data[user_id]['level']} · "
-                    f"**Prestige:** {data[user_id].get('prestige', 0)}\n\n"
-                    f"{description.strip()}"
-                )
-                color = 0xE67E22
-            route = Route("POST", "/channels/{channel_id}/messages",
-                          channel_id=REPORTS_CHANNEL_ID)
-            sent = await bot.http.request(route, json={
-                "flags": V2_FLAGS,
-                "components": [{"type": 17, "accent_color": color, "spoiler": False,
-                    "components": [
-                        {"type": 10, "content": content},
-                        {"type": 14, "divider": True, "spacing": 1},
-                        {"type": 1, "components": [
-                            {"type": 2, "style": 1, "label": "I've also seen this (0)", "emoji": emoji_partial("eyes"),
-                             "custom_id": f"report_btn:also_seen:{user_id}:{msg_id}"},
-                            {"type": 2, "style": 3, "label": "Resolved", "emoji": emoji_partial('check_mark'),
-                             "custom_id": f"report_btn:resolved:{user_id}:{msg_id}"},
-                        ]},
-                    ]}],
-                "allowed_mentions": {"parse": []},
-            })
-            _report_store[msg_id] = {
-                "user_id": user_id, "text": description.strip(),
-                "content": content, "color": color,
-                "channel_msg_id": sent.get("id"),
-                "seen": set(),
-            }
-        except Exception as e:
-            print("Report channel send error:", e)
-    await send_ephemeral_v2(interaction,
-        f"### {emoji('check_mark')} Report Submitted\n"
-        "Your report has been sent to the moderation team. Thank you!\n"
-        "-# Abuse of this system may result in a ban.", 0x2ECC71)
+    await send_v2_followup(interaction, build_report_components(user_id, is_admin(interaction)), ephemeral=True)
 
-@bot.tree.command(name="tutorial", description="View the hunter's guide")
+@bot.tree.command(name="tutorial", description="Learn the game, one topic at a time")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def tutorial_cmd(interaction: discord.Interaction):
