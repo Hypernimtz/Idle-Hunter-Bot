@@ -57,7 +57,7 @@ Invite the bot to your server or install it as a user app, then run any command 
 | `/record` | View your catch record book |
 | `/log` | View your recent hunt history |
 | `/progression` | View your achievements, badges, and titles |
-| `/fight challenge` · `stats` · `leaderboard` · `rules` | **Trail Standoff** — a hide-and-seek duel against another hunter, optionally for a stake (10% toll burned) |
+| `/fight` | **Trail Standoff**: a hide-and-seek duel against another hunter, for fun or for a stake (10% burned). Records, top list and rules inside |
 | `/events` | The live event, today's **daily theme**, and your **Chronicle** of *The Hollow Star* |
 | `/giveaway` | Server giveaways, loot drops, number guesses and hunt races (`list` for everyone; hosting is admin-only) |
 | `/update` | View the latest developer updates |

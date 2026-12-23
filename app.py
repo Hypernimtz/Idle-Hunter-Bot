@@ -7499,7 +7499,7 @@ async def smart_update_v2(interaction, components):
 
 async def send_v2_followup(interaction: discord.Interaction, components: list, *, ephemeral: bool = False):
     """Send a v2 container. ACK-aware: initial response (type 4) if the
-    interaction is still unacknowledged, otherwise on the followup route."""
+    interaction is still unacknowledged, otherwise on the followup route (then the new message is returned)."""
     _clean_components(components)
     flags = V2_FLAGS | 64 if ephemeral else V2_FLAGS
     if not interaction.response.is_done():
@@ -7512,7 +7512,7 @@ async def send_v2_followup(interaction: discord.Interaction, components: list, *
         application_id=interaction.application_id,
         token=interaction.token,
     )
-    await interaction.client.http.request(
+    return await interaction.client.http.request(
         route,
         json={"flags": flags, "components": components, "allowed_mentions": {"parse": []}}
     )
@@ -17668,22 +17668,26 @@ def _bet_lines(user_id: str, code: str) -> str:
         return line + f"\n{emoji('warning')} {why} **Choose another one.**"
     return line
 
+def _bet_steps(low: int, top: int) -> list:
+    """[(amount, button label)]: a tenth, half and all of `top`, smallest first."""
+    def tidy(n: int) -> int:                   # two digits that count, so the button shows the exact bet
+        unit = 10 ** max(0, len(str(n)) - 2)
+        return n // unit * unit
+    picks = {}
+    for amount, name in ((top, "Max"), (tidy(top // 2), ""), (tidy(top // 10), "")):
+        if amount >= low:
+            picks.setdefault(amount, name or f"◈ {_short_num(amount)}")
+    return sorted(picks.items())
+
 def _bet_row(user_id: str, code: str) -> dict:
     """One tap sets the bet: a tenth, half or all of the most you can bet; or type an amount."""
     low, top = _bet_min(code), _bet_top(user_id)
     if top < low:
         return {"type": 1, "components": [{"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"),
                                            "custom_id": f"hunt:again:{user_id}"}]}
-    def tidy(n: int) -> int:                   # two digits that count, so the button shows the exact bet
-        unit = 10 ** max(0, len(str(n)) - 2)
-        return n // unit * unit
     now  = data[user_id].get(_BET_KEYS[code], 0)
-    picks = {}
-    for amount, name in ((top, "Max"), (tidy(top // 2), ""), (tidy(top // 10), "")):
-        if amount >= low:
-            picks.setdefault(amount, name)
-    btns = [{"type": 2, "style": 1 if amount == now else 2, "label": name or f"◈ {_short_num(amount)}",
-             "custom_id": f"gamble:{code}:q:{amount}:{user_id}"} for amount, name in sorted(picks.items())]
+    btns = [{"type": 2, "style": 1 if amount == now else 2, "label": lbl,
+             "custom_id": f"gamble:{code}:q:{amount}:{user_id}"} for amount, lbl in _bet_steps(low, top)]
     btns.append({"type": 2, "style": 2, "label": "Other bet", "custom_id": f"gamble:{code}:setbet:{user_id}"})
     return {"type": 1, "components": btns}
 
@@ -19762,6 +19766,8 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
         await smart_update_v2(interaction, build_update_components(user_id, "all", 0))
     elif panel == "lottery":
         await smart_update_v2(interaction, build_lottery_components(user_id))
+    elif panel == "fight":
+        await smart_update_v2(interaction, build_fight_hub(user_id))
     elif panel == "gamble":
         await smart_update_v2(interaction, build_gamble_menu(user_id))
     elif panel == "leaderboard":
@@ -20647,6 +20653,8 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
         return True
     if a == "market" and b in ("form", "some"):
         return True
+    if a == "fight" and b == "custom":
+        return True
     if a == "tribe" and b == "deposit":
         return True
     if a == "profile" and b == "bio":
@@ -20871,7 +20879,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
     # ── /fight — TRAIL STANDOFF (public buttons, no baked-in owner) ──
     if parts[0] == "fight":
-        await _fight_component(interaction, parts)
+        await _fight_component(interaction, parts, values)
         return
 
     # ── PUBLIC ANNOUNCEMENT BUTTONS ───────────
@@ -22975,7 +22983,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
         _ok = _busy = False
         if _fd_staked(owner_id):
-            await send_ephemeral_v2(interaction, f"{emoji('warning')} You have a Trail Standoff (`/fight`) running — "
+            await send_ephemeral_v2(interaction, f"{emoji('warning')} You have a Trail Standoff (`/fight`) running: "
                                                  f"finish it before you prestige.", 0xE74C3C)
             return
         async with user_transaction(owner_id):
@@ -32909,7 +32917,7 @@ def _fd_resolve_round(d: dict) -> dict:
         d["idle"] = 0
         if hs is None:
             d["scores"][prey] += FD_EVADE_PTS
-            entry.update(pts=FD_EVADE_PTS, to=prey, note="The hunter froze — the prey slips away.")
+            entry.update(pts=FD_EVADE_PTS, to=prey, note="The hunter froze. The prey slips away.")
         elif ps is None:
             d["scores"][hunter] += FD_SWEEP_PTS
             entry.update(pts=FD_SWEEP_PTS, to=hunter, note="The prey never found cover.")
@@ -32948,22 +32956,20 @@ def _fd_next_state(d: dict) -> str:
 
 
 def _fd_spot_name(i) -> str:
-    return "—" if i is None else f"{FD_SPOTS[i][1]} {FD_SPOTS[i][0]}"
+    return "nothing" if i is None else f"{FD_SPOTS[i][1]} {FD_SPOTS[i][0]}"
 
 
 def build_duel_card(d: dict) -> list:
     a, b = d["a"], d["b"]
-    bet_txt = f"◈ {d['bet']:,}" if d["bet"] else "no stake (friendly)"
+    bet_txt = f"◈ {d['bet']:,}" if d["bet"] else "friendly, no stake"
     head = f"## ⚔️ Trail Standoff\n<@{a}> vs <@{b}> · **{bet_txt}**"
     rows: list = []
     if d["status"] == "pending":
-        left = max(0, int(FD_PENDING_SEC - (time.time() - d["created"])))
         pot = 2 * d["bet"]
-        body = (f"{head}\n\n<@{a}> challenges <@{b}> to a **hide-and-seek duel** — six rounds, roles swap every round. "
-                f"The prey hides, the hunter searches; read your rival.\n"
-                + (f"-# Winner takes ◈ {pot - int(pot * FD_TAX):,} (a {int(FD_TAX * 100)}% toll on the ◈ {pot:,} pot is burned). "
-                   f"Stakes are held when <@{b}> accepts.\n" if d["bet"] else "-# Friendly: nothing at stake.\n")
-                + f"-# Expires in {left}s.")
+        body = (f"{head}\n\n<@{b}>, do you accept?\nSix rounds of hide and seek. One hides, the other searches, then you swap.\n"
+                + (f"The winner takes **◈ {pot - int(pot * FD_TAX):,}**.\n"
+                   f"-# You both put up ◈ {d['bet']:,} when <@{b}> accepts. {int(FD_TAX * 100)}% of the pot is burned.\n" if d["bet"] else "")
+                + f"-# Ends <t:{int(d['created'] + FD_PENDING_SEC)}:R>")
         rows.append({"type": 1, "components": [
             {"type": 2, "style": 3, "label": "Accept", "custom_id": f"fight:acc:{d['id']}"},
             {"type": 2, "style": 4, "label": "Decline", "custom_id": f"fight:dec:{d['id']}"},
@@ -32971,19 +32977,18 @@ def build_duel_card(d: dict) -> list:
         colour = 0xF1C40F
     elif d["status"] == "active":
         hunter, prey = _fd_roles(d)
-        sd = " · **SUDDEN DEATH**" if d["round"] > FD_ROUNDS else ""
+        sd = " · **Sudden death**" if d["round"] > FD_ROUNDS else ""
         locked = lambda u: "✅ locked" if d["picks"].get(u) is not None else "⏳ choosing"
         recent = "\n".join(
             f"-# R{h['r']}: <@{h['hunter']}> searched {_fd_spot_name(h['spot'])} ({FD_METHODS[h['method']][0]}) · "
             f"<@{h['prey']}> hid {_fd_spot_name(h['hide'])} → {h['note']}" for h in d["hist"][-3:])
-        left = max(0, int(d["deadline"] - time.time()))
         body = (f"{head}\n\n**Round {d['round']}/{FD_ROUNDS}**{sd}\n"
-                f"🎯 Hunter: <@{hunter}> — {locked(hunter)} · method **{FD_METHODS[d['methods'].get(hunter, 'sharp')][0]}**\n"
-                f"🦌 Prey: <@{prey}> — {locked(prey)}\n\n"
-                f"**Score** — <@{a}> **{d['scores'][a]}** · <@{b}> **{d['scores'][b]}**\n"
+                f"🎯 Hunter: <@{hunter}> · {locked(hunter)} · **{FD_METHODS[d['methods'].get(hunter, 'sharp')][0]}**\n"
+                f"🦌 Prey: <@{prey}> · {locked(prey)}\n\n"
+                f"**Score:** <@{a}> **{d['scores'][a]}** · <@{b}> **{d['scores'][b]}**\n"
                 + (recent + "\n" if recent else "")
                 + f"-# Hunter: {FD_METHODS['sharp'][0]} hits the exact spot only, {FD_METHODS['sweep'][0]} the spot and the next one.\n"
-                f"-# Pick within {left}s or forfeit the round. You can't use the same spot two rounds in a row.")
+                f"-# Pick <t:{int(d['deadline'])}:R> at the latest, or you lose your turn. Not the same spot twice in a row.")
         rows.append({"type": 1, "components": [
             {"type": 2, "style": 1, "label": FD_SPOTS[i][0], "emoji": {"name": FD_SPOTS[i][1]},
              "custom_id": f"fight:pick:{d['id']}:{i}"} for i in range(len(FD_SPOTS))]})
@@ -32992,17 +32997,20 @@ def build_duel_card(d: dict) -> list:
             for k, (n, pts) in FD_METHODS.items()]})
         colour = 0xE67E22
     else:
-        res = {"a": f"🏆 <@{a}> wins", "b": f"🏆 <@{b}> wins", "draw": "🤝 A draw", "void": "💤 Called off — nobody moved",
-               "cancel": "❌ Challenge withdrawn"}.get(d.get("verdict", ""), "Over")
-        hist = "\n".join(f"-# R{h['r']}: <@{h['hunter']}> {_fd_spot_name(h['spot'])} / <@{h['prey']}> {_fd_spot_name(h['hide'])} — {h['note']}"
+        res = {"a": f"🏆 <@{a}> wins", "b": f"🏆 <@{b}> wins", "draw": "🤝 A draw", "void": "💤 Called off",
+               "cancel": "❌ No duel"}.get(d.get("verdict", ""), "Over")
+        hist = "\n".join(f"-# R{h['r']}: <@{h['hunter']}> {_fd_spot_name(h['spot'])} / <@{h['prey']}> {_fd_spot_name(h['hide'])} → {h['note']}"
                          for h in d["hist"])
         money = ""
         if d["bet"] and d.get("verdict") in ("a", "b"):
-            money = f"\n💰 Pot ◈ {2 * d['bet']:,} → winner takes **◈ {2 * d['bet'] - d['tax']:,}** (toll burned: ◈ {d['tax']:,})."
+            money = f"\n💰 The winner takes **◈ {2 * d['bet'] - d['tax']:,}**.\n-# ◈ {d['tax']:,} of the ◈ {2 * d['bet']:,} pot was burned."
         elif d["bet"] and d.get("verdict") in ("draw", "void"):
-            money = "\n💰 Stakes refunded in full."
-        body = (f"{head}\n\n### {res}\n**{d['scores'][a]}** – **{d['scores'][b]}**{money}\n"
+            money = "\n💰 You both got your stake back."
+        score = "" if d.get("verdict") == "cancel" else f"**{d['scores'][a]} : {d['scores'][b]}**{money}\n"
+        body = (f"{head}\n\n### {res}\n{score}"
                 + (d["reason"] + "\n" if d.get("reason") else "") + (hist if hist else ""))
+        rows.append({"type": 1, "components": [
+            {"type": 2, "style": 2, "label": "New duel", "custom_id": f"fight:hub:main:{a}"}]})
         colour = 0x2ECC71 if d.get("verdict") in ("a", "b") else 0x95A5A6
     return [{"type": 17, "accent_color": colour, "spoiler": False,
              "components": [{"type": 10, "content": body[:3900]}] + rows}]
@@ -33164,23 +33172,26 @@ def _fd_check_challenge(a: str, b: str, bet: int) -> str:
         if fd["n"] >= FD_DAILY_LIMIT:
             return f"{who} {'have' if u == a else 'has'} reached today's limit of {FD_DAILY_LIMIT} duels."
         if fd["pairs"].get(_fd_other({"a": a, "b": b}, u), 0) >= FD_PAIR_DAILY:
-            return f"The same two hunters can only duel {FD_PAIR_DAILY}× a day."
+            return f"You two already had {FD_PAIR_DAILY} duels today. Try again tomorrow."
     if bet:
         cap = min(gamble_max_bet(a), gamble_max_bet(b))
         if bet < FD_MIN_BET:
-            return f"The minimum stake is ◈ {FD_MIN_BET:,} (or 0 for a friendly)."
+            return f"The lowest stake is ◈ {FD_MIN_BET:,}. Leave it out for a friendly duel."
         if bet > cap:
-            return f"The stake is capped at ◈ {cap:,} for this pair."
+            return f"The highest stake for you two is ◈ {cap:,}."
         if data[a]["money"] < bet:
-            return "You can't cover that stake."
+            return "You don't have enough ◈ for that stake."
         if data[b]["money"] < bet:
-            return f"<@{b}> can't cover that stake."
+            return f"<@{b}> doesn't have enough ◈ for that stake."
     return ""
 
 
-async def _fight_component(interaction: discord.Interaction, parts: list[str]) -> None:
+async def _fight_component(interaction: discord.Interaction, parts: list[str], values: list | None = None) -> None:
     uid = str(interaction.user.id)
     sub = parts[1] if len(parts) > 1 else ""
+    if sub in ("hub", "go", "custom"):
+        await _fight_hub_component(interaction, uid, parts, values or [])
+        return
     did = parts[2] if len(parts) > 2 else ""
     d = _duels.get(did)
 
@@ -33197,12 +33208,13 @@ async def _fight_component(interaction: discord.Interaction, parts: list[str]) -
     async with _fd_lock(did):
         if sub == "can" or sub == "dec":
             if d["status"] != "pending":
-                await say(f"{emoji('cross_mark')} Too late — it already started.")
+                await say(f"{emoji('cross_mark')} Too late, it already started.")
                 return
             if (sub == "can") != (uid == d["a"]):
                 await say(f"{emoji('cross_mark')} Only {'the challenger can cancel' if sub == 'can' else 'the challenged hunter can decline'}.")
                 return
-            d["status"], d["verdict"], d["reason"], d["closed"] = "cancelled", "cancel", "", time.time()
+            d["status"], d["verdict"], d["closed"] = "cancelled", "cancel", time.time()
+            d["reason"] = f"<@{uid}> " + ("took the challenge back." if sub == "can" else "said no.")
             await _fd_refresh(interaction, d)
             return
         if sub == "acc":
@@ -33214,6 +33226,7 @@ async def _fight_component(interaction: discord.Interaction, parts: list[str]) -
                 return
             if time.time() - d["created"] > FD_PENDING_SEC:
                 d["status"], d["verdict"], d["closed"] = "cancelled", "cancel", time.time()
+                d["reason"] = "The answer came too late."
                 await _fd_refresh(interaction, d)
                 return
             ok, msg = await _fd_start(d)
@@ -33227,14 +33240,14 @@ async def _fight_component(interaction: discord.Interaction, parts: list[str]) -
         hunter, prey = _fd_roles(d)
         if sub == "meth":
             if uid != hunter:
-                await say(f"{emoji('cross_mark')} Only the hunter picks a method this round — you're the prey.")
+                await say(f"{emoji('cross_mark')} Only the hunter picks a method this round. You're the prey.")
                 return
             m = parts[3] if len(parts) > 3 else ""
             if m not in FD_METHODS or uid in d["picks"]:
                 await say(f"{emoji('cross_mark')} Already locked in." if uid in d["picks"] else "Unknown method.")
                 return
             d["methods"][uid] = m
-            await say(f"{emoji('check_mark')} Method set to **{FD_METHODS[m][0]}** — now pick your spot.", ok=True)
+            await say(f"{emoji('check_mark')} Method set to **{FD_METHODS[m][0]}**. Now pick your spot.", ok=True)
             return
         if sub == "pick":
             try:
@@ -33248,7 +33261,7 @@ async def _fight_component(interaction: discord.Interaction, parts: list[str]) -
                 await say(f"{emoji('cross_mark')} You're already locked in this round.")
                 return
             if d["last"].get(uid) == spot:
-                await say(f"{emoji('cross_mark')} You can't use the **{FD_SPOTS[spot][0]}** two rounds running — pick another.")
+                await say(f"{emoji('cross_mark')} You can't use the **{FD_SPOTS[spot][0]}** twice in a row. Pick another.")
                 return
             d["picks"][uid] = spot
             role = "searching" if uid == hunter else "hiding in"
@@ -33260,7 +33273,7 @@ async def _fight_component(interaction: discord.Interaction, parts: list[str]) -
                 return
             await _fd_refresh(interaction, d)
             await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [
-                {"type": 10, "content": f"🔒 Locked in — you're {role} the **{FD_SPOTS[spot][0]}**"
+                {"type": 10, "content": f"🔒 Locked in. You're {role} the **{FD_SPOTS[spot][0]}**"
                                         + (f" ({FD_METHODS[d['methods'].get(uid, 'sharp')][0]})" if uid == hunter else "")
                                         + ". Nobody can see it until your rival commits."}]}], ephemeral=True)
 
@@ -33294,7 +33307,7 @@ async def duels_recover() -> None:
     for did, d in list(_duels.items()):
         try:
             if d["status"] == "active":
-                await _fd_finish(d, "void", "The bot restarted — stakes refunded.")
+                await _fd_finish(d, "void", "The bot restarted.")
             elif d["status"] == "pending":
                 d["status"], d["verdict"], d["reason"] = "cancelled", "cancel", "The bot restarted."
                 await _fd_edit(d)
@@ -33304,100 +33317,195 @@ async def duels_recover() -> None:
 
 # ── commands ─────────────────────────────────
 
-fight_group = app_commands.Group(
-    name="fight",
-    description="Challenge another hunter to a Trail Standoff — a hide-and-seek duel, optionally for a stake",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=False, private_channel=False),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=False),
-)
+def _fight_box(comps: list) -> list:
+    return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": comps}]
 
 
-@fight_group.command(name="challenge", description="Challenge a hunter to a Trail Standoff (6 rounds, the prey hides, the hunter searches)")
-@app_commands.describe(user="Who to challenge", bet="Stake each (e.g. 5000, 50k) — leave at 0 for a friendly")
-async def fight_challenge_cmd(interaction: discord.Interaction, user: discord.Member, bet: str = "0"):
-    a = await _common_init(interaction)
-    if not a:
-        return
-    b = str(user.id)
-    if user.bot:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Bots don't duel. They've seen the odds.", 0xE74C3C)
-        return
-    init_user(b)
-    stake = 0 if str(bet).strip() in ("", "0") else (parse_amount(bet) or -1)
-    if stake < 0:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That isn't a valid stake.", 0xE74C3C)
-        return
-    why = _fd_check_challenge(a, b, stake)
-    if why:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
-        return
-    d = _fd_new(a, b, stake, interaction.channel_id or 0)
-    comps = build_duel_card(d)
-    await send_v2_followup(interaction, comps)
-    try:
-        msg = await interaction.original_response()
-        d["msg"], d["chan"] = msg.id, msg.channel.id
-    except Exception as e:
-        print("couldn't read the duel message:", e)
-    await _save_runtime_now()
+def build_fight_hub(user_id: str, note: str = "") -> list:
+    s, left = _fd_stats(user_id), max(0, FD_DAILY_LIMIT - _fd_day(user_id)["n"])
+    low = data[user_id].get("level", 1) < FD_MIN_LEVEL
+    text = ("### ⚔️ Trail Standoff\n" + (f"{note}\n\n" if note else "")
+            + "Hide and seek against another hunter. Play for fun, or both put up ◈ and the winner takes it.\n\n"
+            f"Your rating: **{s['rating']:,}** · Wins: **{s['w']:,}** · Losses: **{s['l']:,}**\n"
+            + (f"{emoji('warning')} You can duel from **level {FD_MIN_LEVEL}**. Keep hunting!" if low else
+               f"Duels left today: **{left}**" if left else f"You had all {FD_DAILY_LIMIT} duels for today. New ones start at midnight UTC."))
+    first = ({"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"} if low else
+             {"type": 5, "custom_id": f"fight:hub:pick:{user_id}", "placeholder": "Challenge a hunter…",
+              "min_values": 1, "max_values": 1, "disabled": not left})
+    return _fight_box([{"type": 10, "content": text},
+        {"type": 1, "components": [first]},
+        {"type": 1, "components": [
+            {"type": 2, "style": 2, "label": lbl, "custom_id": f"fight:hub:{v}:{user_id}"}
+            for v, lbl in (("record", "My record"), ("top", "Top hunters"), ("rules", "How it works"))]
+            + [{"type": 2, "style": 2, "label": "Menu", "custom_id": f"nav:menu:{user_id}"}]}])
 
 
-@fight_group.command(name="stats", description="Your Trail Standoff record (or another hunter's)")
-@app_commands.describe(user="Whose record to show")
-async def fight_stats_cmd(interaction: discord.Interaction, user: discord.Member | None = None):
-    me = await _common_init(interaction)
-    if not me:
-        return
-    target = str(user.id) if user else me
-    init_user(target)
+def _fight_back(user_id: str) -> dict:
+    return {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"fight:hub:main:{user_id}"}]}
+
+
+def build_fight_stake(user_id: str, target: str, note: str = "") -> list:
+    """Who is chosen; now friendly or for a stake. Choosing sends the challenge."""
+    cap = min(gamble_max_bet(user_id), gamble_max_bet(target))
+    top = min(cap, data[user_id]["money"], data[target]["money"])
+    btns = [{"type": 2, "style": 1, "label": lbl, "custom_id": f"fight:go:{target}:{amount}:{user_id}"}
+            for amount, lbl in _bet_steps(FD_MIN_BET, top)]
+    text = (f"### ⚔️ Challenge {get_username(target)}\n" + (f"{note}\n\n" if note else "")
+            + f"Play for fun, or for a stake you both put up. The winner takes both, minus {int(FD_TAX * 100)}%.\n"
+            f"-# Your balance: ◈ {data[user_id]['money']:,}\n"
+            + (f"-# Highest stake for you two: ◈ {top:,}" if btns else
+               f"-# A stake is at least ◈ {FD_MIN_BET:,}. One of you doesn't have that right now."))
+    rows = [{"type": 1, "components": [{"type": 2, "style": 3, "label": "Friendly duel", "custom_id": f"fight:go:{target}:0:{user_id}"}]}]
+    if btns:
+        rows.append({"type": 1, "components": btns + [
+            {"type": 2, "style": 2, "label": "Other stake", "custom_id": f"fight:custom:{target}:{user_id}"}]})
+    return _fight_box([{"type": 10, "content": text}, *rows, _fight_back(user_id)])
+
+
+def build_fight_record(user_id: str, target: str) -> list:
     s = _fd_stats(target)
     games = s["w"] + s["l"] + s["t"]
-    rate = f"{100 * s['w'] / games:.0f}%" if games else "—"
     nxt = next(((n, t) for n, t in FD_TITLES if s["w"] < n), None)
-    await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
-        {"type": 10, "content": (
-            f"### ⚔️ Trail Standoff — {get_username(target)}\n"
-            f"**{s['w']}** wins · **{s['l']}** losses · **{s['t']}** draws ({rate})\n"
-            f"Rating **{s['rating']}** · win streak **{s['streak']}** (best {s['best']})\n"
-            f"Net stakes: **{'+' if s['net'] >= 0 else '-'}◈ {abs(s['net']):,}**\n"
-            + (f"-# Next title: **{nxt[1]}** at {nxt[0]} wins." if nxt else "-# Every duel title earned."))}]}])
+    text = (f"### ⚔️ {'Your record' if target == user_id else get_username(target)}\n"
+            f"Wins: **{s['w']:,}** · Losses: **{s['l']:,}** · Draws: **{s['t']:,}**" + (f" ({100 * s['w'] / games:.0f}% won)" if games else "") + "\n"
+            f"Rating: **{s['rating']:,}**\nWins in a row: **{s['streak']:,}** (best: {s['best']:,})\n"
+            f"Won and lost in stakes: **{'-' if s['net'] < 0 else '+' if s['net'] else ''}◈ {abs(s['net']):,}**\n"
+            + (f"-# Next title: **{nxt[1]}** at {nxt[0]} wins." if nxt else "-# Every duel title earned."))
+    return _fight_box([{"type": 10, "content": text},
+        {"type": 1, "components": [{"type": 5, "custom_id": f"fight:hub:look:{user_id}", "placeholder": "Look up another hunter…",
+                                    "min_values": 1, "max_values": 1}]}, _fight_back(user_id)])
 
 
-@fight_group.command(name="leaderboard", description="The best Trail Standoff hunters by rating")
-async def fight_lb_cmd(interaction: discord.Interaction):
-    me = await _common_init(interaction)
-    if not me:
-        return
+def build_fight_top(user_id: str) -> list:
     rows = [(u, _fd_stats(u)) for u, dd in data.items()
             if not dd.get("is_tester") and (dd.get("duel", {}).get("w", 0) + dd.get("duel", {}).get("l", 0)) >= 5]
     rows.sort(key=lambda kv: -kv[1]["rating"])
-    lines = [f"{i}. `{get_username(u)}` — **{s['rating']}** · {s['w']}W {s['l']}L" for i, (u, s) in enumerate(rows[:10], 1)]
-    await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
-        {"type": 10, "content": "### ⚔️ Trail Standoff — Top Hunters\n" + ("\n".join(lines) or "-# Nobody has played 5 duels yet.")}]}])
+    lines = [f"{i}. `{get_username(u)}` · **{s['rating']:,}** · {s['w']:,} won, {s['l']:,} lost" + (" (you)" if u == user_id else "") for i, (u, s) in enumerate(rows[:10], 1)]
+    mine = next((i for i, (u, _) in enumerate(rows, 1) if u == user_id), 0)
+    me   = _fd_stats(user_id)
+    foot = (f"-# You're #{mine:,}." if mine > 10 else "" if mine else
+            f"-# You're on the list after 5 duels with a winner. You have {me['w'] + me['l']}.")
+    return _fight_box([{"type": 10, "content": "### ⚔️ Top hunters\n-# Best rating in Trail Standoff\n"
+                        + ("\n".join(lines) or "Nobody has played 5 duels yet. Be the first!") + (f"\n{foot}" if foot else "")}, _fight_back(user_id)])
 
 
-@fight_group.command(name="rules", description="How a Trail Standoff works")
-async def fight_rules_cmd(interaction: discord.Interaction):
-    me = await _common_init(interaction)
-    if not me:
+def build_fight_rules(user_id: str) -> list:
+    return _fight_box([{"type": 10, "content": (
+        "### ⚔️ How a Trail Standoff works\n"
+        f"**{FD_ROUNDS} rounds.** One of you is the prey, the other the hunter. You swap every round.\n\n"
+        f"🦌 **Prey:** pick a place to hide ({', '.join(f'{e} {n}' for n, e in FD_SPOTS)}). Not found = **{FD_EVADE_PTS}** point.\n\n"
+        f"🎯 **Hunter:** pick a place to search, and how:\n"
+        f"- **Sharpshot** checks only that place, for **{FD_SHARP_PTS}** points.\n"
+        f"- **Sweep** checks it and the next one, for **{FD_SWEEP_PTS}** point.\n\n"
+        "You can't use the same place twice in a row. A tie goes to sudden death; a second tie is a draw.\n\n"
+        f"**Stakes:** you both put up the same ◈. The winner takes it, minus {int(FD_TAX * 100)}% that is burned. A draw gives it back.\n"
+        f"-# From level {FD_MIN_LEVEL}. {FD_DAILY_LIMIT} duels a day, {FD_PAIR_DAILY} with the same hunter. The highest stake is the lower of your two "
+        f"highest bets in Gamble. If the bot restarts, you both get your stake back.")}, _fight_back(user_id)])
+
+
+async def _fight_send(interaction: discord.Interaction, a: str, b: str, stake: int) -> str:
+    """Post the challenge as its own message in this channel. '' when it's up, else the reason it isn't."""
+    if not interaction.guild_id:
+        return "Duels only work in a server, so the other hunter can see the challenge."
+    why = _fd_check_challenge(a, b, stake)
+    if why:
+        return why
+    d = _fd_new(a, b, stake, interaction.channel_id or 0)
+    try:
+        sent = await send_v2_followup(interaction, build_duel_card(d))
+        if sent:
+            d["msg"], d["chan"] = int(sent["id"]), int(sent["channel_id"])
+        else:
+            msg = await interaction.original_response()
+            d["msg"], d["chan"] = msg.id, msg.channel.id
+    except Exception as e:
+        print("couldn't read the duel message:", e)
+    await _save_runtime_now()
+    return ""
+
+
+async def _fight_hub_component(interaction: discord.Interaction, uid: str, parts: list[str], values: list) -> None:
+    """The /fight screens. fight:hub:<view>:<uid>, fight:go:<target>:<stake>:<uid>, fight:custom:<target>:<uid>"""
+    if parts[-1] != uid:                                   # someone else's screen: open your own
+        await send_v2_followup(interaction, build_fight_hub(uid), ephemeral=True)
         return
-    await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
-        {"type": 10, "content": (
-            "### ⚔️ Trail Standoff\n"
-            f"A hide-and-seek duel: **{FD_ROUNDS} rounds**, and the roles swap every round.\n"
-            f"🦌 **Prey** secretly picks a hiding spot — {', '.join(f'{e} {n}' for n, e in FD_SPOTS)}.\n"
-            f"🎯 **Hunter** secretly picks a spot to search and a method:\n"
-            f"- **Sharpshot** — only that exact spot, **{FD_SHARP_PTS}** points.\n"
-            f"- **Sweep** — that spot and the next, **{FD_SWEEP_PTS}** point.\n"
-            f"A prey that isn't found scores **{FD_EVADE_PTS}**. You can't use the same spot two rounds in a row. "
-            f"Ties go to sudden death; a second tie is a draw.\n\n"
-            f"**Stakes:** both put up the bet; the winner takes the pot minus a **{int(FD_TAX * 100)}% toll** (burned). "
-            f"Level {FD_MIN_LEVEL}+, max {FD_DAILY_LIMIT} duels a day, {FD_PAIR_DAILY} per pair a day. The stake is capped at the lower of the "
-            f"two players' casino limits. If the bot restarts mid-duel, everything is refunded.\n"
-            f"-# Equal rules, no gear — it's a mind game.")}]}])
+    sub, view = parts[1], parts[2]
+    if sub == "hub":
+        target = str(values[0]) if values else ""
+        if view in ("pick", "look") and target not in data:
+            await smart_update_v2(interaction, build_fight_hub(uid, f"{emoji('cross_mark')} That hunter hasn't started playing yet."))
+        elif view == "pick":
+            why = _fd_check_challenge(uid, target, 0)
+            await smart_update_v2(interaction, build_fight_hub(uid, f"{emoji('cross_mark')} {why}") if why else build_fight_stake(uid, target))
+        else:
+            await smart_update_v2(interaction, build_fight_record(uid, target or uid) if view in ("look", "record") else
+                                  build_fight_top(uid) if view == "top" else
+                                  build_fight_rules(uid) if view == "rules" else build_fight_hub(uid))
+        return
+    target = view
+    if target not in data:
+        await smart_update_v2(interaction, build_fight_hub(uid))
+    elif sub == "custom":
+        await interaction.response.send_modal(FightStakeModal(uid, target))
+    else:
+        await _fight_go(interaction, uid, target, int(parts[3]))
 
 
-bot.tree.add_command(fight_group)
+async def _fight_go(interaction: discord.Interaction, uid: str, target: str, stake: int) -> None:
+    if not interaction.response.is_done():                 # from the form: this message stays, the challenge gets its own
+        await interaction.response.defer()
+    why = await _fight_send(interaction, uid, target, stake)
+    if not why:
+        await smart_update_v2(interaction, build_fight_hub(uid, f"{emoji('check_mark')} Challenge sent to <@{target}>. They have 2 minutes to answer."))
+    elif _fd_check_challenge(uid, target, 0):              # not possible at all right now
+        await smart_update_v2(interaction, build_fight_hub(uid, f"{emoji('cross_mark')} {why}"))
+    else:
+        await smart_update_v2(interaction, build_fight_stake(uid, target, f"{emoji('cross_mark')} {why}"))
+
+
+class FightStakeModal(_V2Modal, title="Choose the stake"):
+    def __init__(self, user_id: str, target: str):
+        super().__init__()
+        self.user_id, self.target = user_id, target
+        top = min(gamble_max_bet(user_id), gamble_max_bet(target), data[user_id]["money"], data[target]["money"])
+        self.stake_input = discord.ui.TextInput(label=f"From ◈ {FD_MIN_BET:,} to ◈ {max(FD_MIN_BET, top):,}"[:45],
+                                                placeholder="e.g. 5000, 50K, 1M", max_length=20)
+        self.add_item(self.stake_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not await _modal_gate(interaction, self.user_id):
+            return
+        stake = parse_amount(self.stake_input.value)
+        if not stake or stake <= 0:
+            await smart_update_v2(interaction, build_fight_stake(self.user_id, self.target, f"{emoji('cross_mark')} That's not an amount. Try `50K`."))
+            return
+        await _fight_go(interaction, self.user_id, self.target, stake)
+
+
+@bot.tree.command(name="fight", description="Duel another hunter in hide and seek, for fun or for ◈")
+@app_commands.describe(user="Who to challenge", bet="Stake for each of you, like 5000 or 50K. Leave out for a friendly duel")
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
+@app_commands.allowed_installs(guilds=True, users=False)
+async def fight_cmd(interaction: discord.Interaction, user: discord.Member | None = None, bet: str = "0"):
+    uid = await _common_init(interaction)
+    if not uid:
+        return
+    if not user:
+        await send_v2_followup(interaction, build_fight_hub(
+            uid, "Choose who to challenge first. You set the stake after that." if bet.strip() not in ("", "0") else ""))
+        return
+    stake = 0 if bet.strip() in ("", "0") else (parse_amount(bet) or -1)
+    if user.bot:
+        why = "Bots don't duel. They've seen the odds."
+    elif stake < 0:
+        why = "That isn't a valid stake. Try `5000` or `50K`."
+    else:
+        init_user(str(user.id))
+        why = await _fight_send(interaction, uid, str(user.id), stake)
+    if why:
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
+
+
 
 if FEATURE_WORLD_SIGHTINGS:
     _V2_BACKGROUND_TASKS.append(world_sighting_task)
