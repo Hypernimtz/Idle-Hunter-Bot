@@ -13104,11 +13104,10 @@ def _back_row(user_id: str) -> dict:
          "custom_id": f"nav:menu:{user_id}"}
     ]}
 
-def _ach_back_row(user_id: str) -> dict:
-    return {"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀ Back",
-         "custom_id": f"ach:back:{user_id}"}
-    ]}
+def _ach_tabs(user_id: str, active: str) -> dict:
+    """The three tabs of /progression. The open one is blue."""
+    return {"type": 1, "components": [_mbtn(label, f"ach:{key}:{user_id}", icon, 1 if key == active else 2) for key, label, icon in (
+        ("achievements", "Achievements", "first_place_medal"), ("badges", "Badges", "military_medal"), ("titles", "Titles", "label"))]}
 
 # ─────────────────────────────────────────────
 # UI HELPERS  ·  shared building blocks for the redesigned screens
@@ -13255,368 +13254,185 @@ ACH_LABELS = {
     "crates_opened": "Crates Opened",
 }
 
-_ACH_LINES_PER_PAGE = 15
-_BADGE_LINES_PER_PAGE = 30
+_ACH_PER_PAGE = 6
+_BADGES_PER_PAGE = 5
+_pick_page: dict[str, int] = {}          # "<badge|title>:<user id>" -> which 23 of a long pick list are showing
 
-def build_achievements_pages(user_id: str) -> list[str]:
-    d         = data[user_id]
-    s         = d.get("stats", {})
-    pages     = []
-    cur_page  = []
-    cur_lines = 0
 
-    def flush():
-        nonlocal cur_lines
-        if cur_page:
-            pages.append("\n".join(cur_page))
-            cur_page.clear()
-        cur_lines = 0
+def _ach_tiers(ach_key: str) -> list:
+    """[(goal, [(reward type, amount), ...], title or "")] for every step of one achievement."""
+    out = []
+    for goal, rewards, *rest in ACHIEVEMENTS.get(ach_key) or []:
+        if rest:
+            rewards = [(rewards, rest[0])]
+        elif len(rewards) == 2 and isinstance(rewards[0], str):
+            rewards = [rewards]
+        out.append((goal, list(rewards), ACHIEVEMENT_TITLES.get(ach_key, {}).get(str(goal), "")))
+    return out
 
-    ACH_SOURCES = achievement_sources(user_id)
 
-    for ach_key, tiers in ACHIEVEMENTS.items():
+def _ach_reward_text(rewards: list, title: str) -> str:
+    return " + ".join([_reward_str(t, n) for t, n in rewards if n] + ([f'title "{title}"'] if title else [])) or "a step closer"
+
+
+def achievement_tracks(user_id: str) -> list:
+    """Every achievement with where the player stands: closest to its next reward first, finished ones last."""
+    d, sources, out = data[user_id], achievement_sources(user_id), []
+    for key in ACHIEVEMENTS:
+        tiers = _ach_tiers(key)
         if not tiers:
-            continue                    # the unfinished Gamble track stays hidden until it has tiers
-        label         = ACH_LABELS.get(ach_key, ach_key.replace("_", " ").title())
-        claimed_up_to = d["achievements"].get(ach_key, {}).get("claimed_up_to", -1)
-        current_val   = ACH_SOURCES.get(ach_key, 0)
-
-        # Each achievement group starts on its own page
-        if cur_lines > 0:
-            flush()
-
-        ach_icon = emoji(ACH_ICONS.get(ach_key, "achievements"))
-        cur_page.append(f"### {ach_icon} {label}")
-        cur_lines += 2
-
-        if not tiers:
-            cur_page.append("-# Coming soon!")
-            cur_lines += 1
-            continue
-
-        for i, tier_entry in enumerate(tiers):
-            # Unpack tier format
-            if len(tier_entry) == 2:
-                threshold, rewards = tier_entry
-                if not isinstance(rewards, list) or (
-                    len(rewards) == 2 and isinstance(rewards[0], str)
-                ):
-                    rewards = [rewards]
-            elif len(tier_entry) == 3:
-                threshold, rtype, amount = tier_entry
-                rewards = [(rtype, amount)]
-            else:
-                continue
-
-            done  = claimed_up_to >= i
-            check = emoji('check_mark') if done else emoji('lock')
-            bar   = _progress_bar(min(current_val, threshold), threshold) + f"\n`{current_val}/{threshold}`\n"
-            reward_parts = [_reward_str(rtype, amount) for rtype, amount in rewards if amount]
-            title_txt = ACHIEVEMENT_TITLES.get(ach_key, {}).get(str(threshold))
-            if title_txt:
-                reward_parts.append(f'{emoji("label")} Title: "{title_txt}"')
-            reward = " + ".join(reward_parts) or "—"
-            line1  = f"{check} **{_fmt(threshold)}** — {reward}"
-            line2  = f"-# {bar}"
-            cur_page.append(line1)
-            cur_page.append(line2)
-            cur_lines += 3
-
-            if cur_lines >= _ACH_LINES_PER_PAGE:
-                flush()
-                # Re-add the header for continuation pages within same achievement
-                cur_page.append(f"### {ach_icon} {label}")
-                cur_lines += 2
-
-    flush()
-    return pages if pages else ["No achievements yet."]
+            continue                                     # an unfinished track stays hidden until it has steps
+        done = min(len(tiers), d["achievements"].get(key, {}).get("claimed_up_to", -1) + 1)
+        cur = sources.get(key, 0)
+        nxt = tiers[done] if done < len(tiers) else None
+        out.append({"key": key, "label": ACH_LABELS.get(key, key.replace("_", " ").title()), "icon": emoji(ACH_ICONS.get(key, "achievements")),
+                    "tiers": tiers, "done": done, "cur": cur, "next": nxt, "pct": min(1.0, cur / max(1, nxt[0])) if nxt else -1})
+    return sorted(out, key=lambda t: -t["pct"])
 
 
-def _closest_achievement_reward(user_id: str) -> tuple[dict | None, int]:
-    """(best, close_count) — best is the next unclaimed tier across every
-    achievement with the highest %-to-completion (or None if everything is
-    claimed); close_count is how many other next-tiers are >=80% there too.
-    Powers Progression's 'closest reward' callout."""
-    d = data[user_id]
-    s = d.get("stats", {})
-    ACH_SOURCES = achievement_sources(user_id)
-    candidates = []
-    for ach_key, tiers in ACHIEVEMENTS.items():
-        if not tiers:
-            continue
-        label         = ACH_LABELS.get(ach_key, ach_key.replace("_", " ").title())
-        claimed_up_to = d["achievements"].get(ach_key, {}).get("claimed_up_to", -1)
-        current_val   = ACH_SOURCES.get(ach_key, 0)
-        for i, tier_entry in enumerate(tiers):
-            if i <= claimed_up_to:
-                continue
-            if len(tier_entry) == 2:
-                threshold, rewards = tier_entry
-                if not isinstance(rewards, list) or (
-                    len(rewards) == 2 and isinstance(rewards[0], str)
-                ):
-                    rewards = [rewards]
-            elif len(tier_entry) == 3:
-                threshold, rtype, amount = tier_entry
-                rewards = [(rtype, amount)]
-            else:
-                continue
-            if threshold <= 0:
-                continue
-            pct = min(current_val, threshold) / threshold
-            reward = " + ".join(_reward_str(rt, amt) for rt, amt in rewards)
-            candidates.append({"label": label, "current": current_val,
-                                "threshold": threshold, "pct": pct, "reward": reward})
-            break  # only the next unclaimed tier per achievement counts
-    if not candidates:
-        return None, 0
-    best = max(candidates, key=lambda c: c["pct"])
-    close_count = sum(1 for c in candidates if c is not best and c["pct"] >= 0.8)
-    return best, close_count
+def _pick_options(kind: str, user_id: str, options: list, what: str) -> list:
+    """Discord shows 25 choices at most: a longer list goes round in parts, with a last choice that shows the next part."""
+    if len(options) <= 24:
+        return options
+    parts = -(-len(options) // 23)
+    p = _pick_page.get(f"{kind}:{user_id}", 0) % parts
+    return options[p * 23:(p + 1) * 23] + [{"label": f"More {what}…", "value": "__more__", "description": f"Part {p + 1} of {parts}"}]
 
 
-_BADGE_TIER_NAME = {1: "GOLD", 2: "PLATINUM"}
-_BADGES_PER_PAGE = 4   # each entry now breathes (icon+name, tracks, next tier, bar) —
-                        # showing Gold AND Platinum stacked at once was the whole problem.
+def _tab_pager(prefix: str, user_id: str, page: int, pages: int) -> list:
+    if pages < 2:
+        return []
+    return [{"type": 1, "components": [
+        _mbtn("◀", f"{prefix}:prev:{user_id}", disabled=page == 0),
+        _mbtn(f"{page + 1}/{pages}", f"{prefix}:noop:{user_id}", disabled=True),
+        _mbtn("▶", f"{prefix}:next:{user_id}", disabled=page >= pages - 1)]}]
 
-def _badge_entry_text(user_id: str, badge_key: str, bdef: dict, featured: str) -> str:
-    """One badge, one screenful's worth of signal: current tier, the NEXT tier
-    only (never both at once), one bar with a whole-number percent, short
-    numbers throughout. A maxed badge drops the bar entirely."""
-    tier   = _badge_tier(user_id, badge_key)
-    label  = bdef["label"]
-    gold_t = bdef["gold"]
-    plat_t = bdef["plat"]
-    stat   = bdef["stat"]
-    cur    = get_badge_stat(user_id, stat)
-    star   = " `★`" if badge_key == featured else ""
-    tracks = bdef.get("tracks", "")
 
-    maxed = tier >= 2 or (tier >= 1 and not plat_t)
-    if maxed:
-        medal     = emoji('trophy') if tier == 2 else f"{emoji('first_place_medal')}"
-        tier_name = _BADGE_TIER_NAME.get(tier, "GOLD")
-        return (f"{medal} **{label}** · {tier_name}{star}\n"
-                f"-# {tracks}\n"
-                f"-# {emoji('check_mark')} Badge fully completed")
+def _progression_panel(user_id: str, tab: str, blocks: list) -> list:
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        _ach_tabs(user_id, tab), *blocks,
+        {"type": 1, "components": [_mbtn("Collection", f"guide:open:{user_id}", "book"), _mbtn("Menu", f"nav:menu:{user_id}", "home")]}]}]
 
-    next_target = gold_t if tier == 0 else plat_t
-    next_name   = "Gold" if tier == 0 else "Platinum"
-    lead_icon   = emoji('lock') if tier == 0 else f"{emoji('first_place_medal')}"
-    title_line  = f"{lead_icon} **{label}**{' · GOLD' if tier == 1 else ''}{star}"
-
-    if next_target <= 3:
-        # A 1-or-2-step target renders as a meaningless bar (0% or 100%, no
-        # in-between) — show it as a plain done/not-done line instead.
-        done = cur >= next_target
-        status = f"{emoji('check_mark')} Completed" if done else f"{emoji('lock')} Not completed"
-        return f"{title_line}\n-# {tracks}\n-# {status}"
-
-    bar, pct_label = ui_progress(cur, next_target)
-    return (f"{title_line}\n"
-            f"-# {tracks}\n"
-            f"-# {emoji('trophy') if tier == 1 else emoji('first_place_medal')} Next: {next_name}\n"
-            f"-# {_short_num(cur)} / {_short_num(next_target)}\n"
-            f"-# {bar} {pct_label}")
-
-def build_badges_pages(user_id: str) -> list[str]:
-    featured  = featured_badge_key(user_id)
-    entries   = [_badge_entry_text(user_id, k, bdef, featured) for k, bdef in BADGES.items()]
-
-    held_special = _special_badge_keys(user_id)
-    if held_special:
-        special_lines = ["### `★` Special Badges\n-# Handed out by the developers."]
-        for badge_key in held_special:
-            sb   = SPECIAL_BADGES[badge_key]
-            star = " `★`" if badge_key == featured else ""
-            ico  = badge_emoji(badge_key, 1) or "★"
-            special_lines.append(f"{ico} **{sb['label']}**{star}\n-# {sb['blurb']}")
-        entries.append("\n\n".join(special_lines))
-
-    pages = ["\n\n".join(entries[i:i + _BADGES_PER_PAGE])
-             for i in range(0, len(entries), _BADGES_PER_PAGE)]
-    return pages if pages else ["No badges yet."]
 
 # ─────────────────────────────────────────────
-# PROGRESSION HUB + COMPONENTS
+# PROGRESSION  ·  /progression = three tabs: achievements, badges, titles
 # ─────────────────────────────────────────────
 
 def build_progression_hub(user_id: str) -> list:
-    d             = data[user_id]
-    total_ach     = sum(
-        d["achievements"].get(k, {}).get("claimed_up_to", -1) + 1
-        for k in ACHIEVEMENTS if ACHIEVEMENTS.get(k)
-    )
-    total_possible = sum(len(v) for v in ACHIEVEMENTS.values() if isinstance(v, list))
-    badge_count   = sum(
-        1 for k in BADGES
-        if d.get("badges", {}).get(k, {}).get("tier", 0) >= 1
-    )
-    special_count = len(_special_badge_keys(user_id))
-    title_count   = len(d.get("earned_titles", []))
-    equipped_title = d.get("equipped_title")
-    featured       = featured_badge_key(user_id)
-    featured_line  = (f"Featured: {featured_badge_icon(user_id)} "
-                       f"**{badge_meta(featured).get('label', featured)}**" if featured else "None yet")
-    title_line     = f'"{equipped_title}"' if equipped_title else "None equipped"
-    gc             = guide_completion(user_id)
-    best, close_count = _closest_achievement_reward(user_id)
+    _ach_page[user_id] = 0
+    return build_achievements_components(user_id)
 
-    lines = [
-        ui_header(emoji('trophy'), "PROGRESSION",
-                  f"Level {d['level']} · Prestige {d.get('prestige', 0)}\n"
-                  f"{ph(emoji('book'))} World Completion **{gc['world_pct']:.0f}%**"),
-        "",
-        f"{ph(emoji('first_place_medal'))} **ACHIEVEMENTS**",
-        f"{total_ach}/{total_possible}" + (f" · {close_count} reward{'s' if close_count != 1 else ''} close" if close_count else ""),
-        "",
-        f"{ph(emoji('military_medal'))} **BADGES**",
-        f"{badge_count}/{len(BADGES)}" + (f" (+{special_count} `★` special)" if special_count else "") + f" · {featured_line}",
-        "",
-        f"{ph(emoji('label'))} **TITLES**",
-        f"{title_count} unlocked · {title_line}",
-    ]
-    if best:
-        bar, pct_label = ui_progress(best["current"], best["threshold"])
-        lines += [
-            "",
-            f"{ph(emoji('target'))} **CLOSEST REWARD**",
-            best["label"],
-            f"{bar} {_short_num(best['current'])}/{_short_num(best['threshold'])} ({pct_label})",
-            f"Reward: {best['reward']}",
-        ]
-    content = "\n".join(lines)
-
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [
-            {"type": 2, "style": 1, "label": "Achievements", "emoji": emoji_partial('first_place_medal'),
-             "custom_id": f"ach:achievements:{user_id}"},
-            {"type": 2, "style": 1, "label": "Badges", "emoji": emoji_partial('military_medal'),
-             "custom_id": f"ach:badges:{user_id}"},
-            {"type": 2, "style": 1, "label": "Titles", "emoji": emoji_partial('label'),
-             "custom_id": f"ach:titles:{user_id}"},
-        ]},
-        {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "Collection", "emoji": emoji_partial('book'),
-             "custom_id": f"guide:open:{user_id}"},
-        ]},
-        ui_footer(user_id),
-    ]}]
 
 def build_achievements_components(user_id: str) -> list:
-    pages = build_achievements_pages(user_id)
-    page  = _ach_page.get(user_id, 0)
-    page  = max(0, min(page, len(pages) - 1))
-    total = len(pages)
-    content = f"### {emoji('first_place_medal')} Achievements — Page {page+1}/{total}\n\n{pages[page]}"
-    btn_row = {"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀ Prev",
-         "custom_id": f"ach:prev:{user_id}", "disabled": page == 0},
-        {"type": 2, "style": 2, "label": "Next ▶",
-         "custom_id": f"ach:next:{user_id}", "disabled": page >= total - 1},
-    ]}
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": content},
+    tracks = achievement_tracks(user_id)
+    pages = max(1, -(-len(tracks) // _ACH_PER_PAGE))
+    page = _ach_page[user_id] = max(0, min(_ach_page.get(user_id, 0), pages - 1))
+    rows = []
+    for t in tracks[page * _ACH_PER_PAGE:(page + 1) * _ACH_PER_PAGE]:
+        if t["next"]:
+            goal, rewards, title = t["next"]
+            bar, _pct = ui_progress(t["cur"], goal, width=5)
+            rows.append(f"{t['icon']} **{t['label']}** · {t['done']}/{len(t['tiers'])}\n"
+                        f"-# {bar} {_short_num(t['cur'])}/{_short_num(goal)} · {_ach_reward_text(rewards, title)}")
+        else:
+            rows.append(f"{emoji('check_mark')} **{t['label']}** · all {len(t['tiers'])} done")
+    got, total = sum(t["done"] for t in tracks), sum(len(t["tiers"]) for t in tracks)
+    return _progression_panel(user_id, "achievements", [
+        {"type": 10, "content": f"### {emoji('first_place_medal')} Achievements · {got}/{total}\nRewards are paid by themselves when you reach a goal."},
         {"type": 14, "divider": True, "spacing": 1},
-        btn_row,
-        _ach_back_row(user_id),
-    ]}]
+        {"type": 10, "content": "\n".join(rows)},
+        *_tab_pager("ach", user_id, page, pages),
+        {"type": 1, "components": [{"type": 3, "custom_id": f"ach:track:{user_id}", "placeholder": "See every step of…",
+                                    "min_values": 1, "max_values": 1, "flows": {},
+                                    "options": [{"label": t["label"], "value": t["key"], "description": f"{t['done']} of {len(t['tiers'])} done"}
+                                                for t in tracks[:25]]}]},
+    ])
+
+
+def build_achievement_track_components(user_id: str, key: str) -> list:
+    """Every step of one achievement: what is done, what comes next and what each step pays."""
+    t = next((t for t in achievement_tracks(user_id) if t["key"] == key), None)
+    if not t:
+        return build_achievements_components(user_id)
+    rows = [f"{emoji('check_mark') if i < t['done'] else emoji('target') if i == t['done'] else emoji('lock')} "
+            f"**{goal:,}** · {_ach_reward_text(rewards, title)}" for i, (goal, rewards, title) in enumerate(t["tiers"])]
+    return _progression_panel(user_id, "achievements", [
+        {"type": 10, "content": f"### {t['icon']} {t['label']}\nYou are at **{t['cur']:,}** · {t['done']}/{len(rows)} done\n" + "\n".join(rows)},
+        {"type": 1, "components": [_mbtn("◀ All achievements", f"ach:list:{user_id}")]},
+    ])
+
+
+_BADGE_TIER_NAME = {1: "Gold", 2: "Platinum"}
+
+
+def _badge_rows(user_id: str) -> list[str]:
+    """One text per badge: closest to its next tier first, then the finished ones, then the special ones you hold."""
+    featured, todo, finished = featured_badge_key(user_id), [], []
+    for key, b in BADGES.items():
+        tier, cur = _badge_tier(user_id, key), get_badge_stat(user_id, b["stat"])
+        star = " ⭐" if key == featured else ""
+        icon = badge_emoji(key, max(1, tier)) if tier else ""
+        if tier >= 2 or (tier and not b["plat"]):
+            finished.append(f"{icon or emoji('trophy')} **{b['label']}** · {_BADGE_TIER_NAME.get(tier, 'Gold')}, complete{star}\n-# {b.get('tracks', '')}")
+            continue
+        goal = b["plat"] if tier else b["gold"]
+        bar, _pct = ui_progress(cur, goal, width=5)
+        todo.append((min(1.0, cur / max(1, goal)),
+                     f"{icon or (emoji('first_place_medal') if tier else emoji('lock'))} **{b['label']}**{' · Gold' if tier else ''}{star}\n"
+                     f"-# {b.get('tracks', '')}\n-# {bar} {_short_num(cur)}/{_short_num(goal)} for {_BADGE_TIER_NAME[tier + 1]}"))
+    special = [f"{badge_emoji(k, 1) or '⭐'} **{SPECIAL_BADGES[k]['label']}** · special{' ⭐' if k == featured else ''}\n-# {SPECIAL_BADGES[k]['blurb']}"
+               for k in _special_badge_keys(user_id)]
+    return [r for _pct, r in sorted(todo, key=lambda x: -x[0])] + finished + special
+
 
 def build_badges_components(user_id: str) -> list:
-    pages = build_badges_pages(user_id)
-    page  = _badge_page.get(user_id, 0)
-    page  = max(0, min(page, len(pages) - 1))
-    total = len(pages)
-
-    featured = featured_badge_key(user_id)
-    feat_line = ""
-    if featured:
-        feat_line = (f"\n-# `★` Featured: {featured_badge_icon(user_id)} "
-                     f"**{badge_meta(featured).get('label', featured)}** — shown next to your name on leaderboards.")
-    content = f"### {emoji('military_medal')} Badges — Page {page+1}/{total}{feat_line}\n\n{pages[page]}"
-
-    comps = [
-        {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
-    ]
-
-    earned = _earned_badge_keys(user_id)
+    rows = _badge_rows(user_id)
+    pages = max(1, -(-len(rows) // _BADGES_PER_PAGE))
+    page = _badge_page[user_id] = max(0, min(_badge_page.get(user_id, 0), pages - 1))
+    featured, earned = featured_badge_key(user_id), _earned_badge_keys(user_id)
+    n = sum(1 for k in earned if k in BADGES)
+    head = f"### {emoji('military_medal')} Badges · {n}/{len(BADGES)}\n" + (
+        f"Next to your name: {featured_badge_icon(user_id)} **{badge_meta(featured).get('label', featured)}**" if featured
+        else "Earn a badge to show it next to your name.")
+    blocks = [{"type": 10, "content": head}]
     if earned:
         opts = []
-        for k in earned[:25]:
+        for k in earned:
             tier = _badge_tier(user_id, k)
-            meta = badge_meta(k)
-            kind = "Special" if k in SPECIAL_BADGES else ("Platinum" if tier >= 2 else "Gold")
-            o = {"label": meta.get("label", k)[:100], "value": k,
-                 "default": k == featured,
-                 "description": f"[{meta.get('abbr', '?')}] · {kind}"[:100]}
+            o = {"label": badge_meta(k).get("label", k)[:100], "value": k, "default": k == featured,
+                 "description": "Special" if k in SPECIAL_BADGES else _BADGE_TIER_NAME.get(min(2, max(1, tier)))}
             em = emoji_partial(badge_emoji(k, tier))
             if em:
                 o["emoji"] = em
             opts.append(o)
-        comps.append({"type": 1, "components": [{"type": 3,
-            "custom_id": f"badge:feature:{user_id}",
-            "placeholder": "★ Feature a badge…",
-            "min_values": 1, "max_values": 1, "flows": {}, "options": opts}]})
+        blocks.append({"type": 1, "components": [{"type": 3, "custom_id": f"badge:feature:{user_id}",
+                       "placeholder": "Show a badge next to your name", "min_values": 1, "max_values": 1, "flows": {},
+                       "options": _pick_options("badge", user_id, opts, "badges")}]})
+    return _progression_panel(user_id, "badges", [
+        *blocks, {"type": 14, "divider": True, "spacing": 1},
+        {"type": 10, "content": "\n".join(rows[page * _BADGES_PER_PAGE:(page + 1) * _BADGES_PER_PAGE])},
+        *_tab_pager("badge", user_id, page, pages)])
 
-    comps.append({"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "◀ Prev",
-         "custom_id": f"badge:prev:{user_id}", "disabled": page == 0},
-        {"type": 2, "style": 2, "label": "Next ▶",
-         "custom_id": f"badge:next:{user_id}", "disabled": page >= total - 1},
-    ]})
-    comps.append(_ach_back_row(user_id))
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
-
-# ─────────────────────────────────────────────
-# TITLE PANEL
-# ─────────────────────────────────────────────
 
 def build_title_components(user_id: str) -> list:
-    d        = data[user_id]
-    earned   = d.get("earned_titles", [])
-    equipped = d.get("equipped_title")
-
-    if not earned:
-        content = (
-            f"### {emoji('label')} Titles\n\n"
-            "-# You haven't unlocked any titles yet.\n"
-            "-# Complete achievements to earn titles!"
-        )
-        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            {"type": 10, "content": content},
-            {"type": 14, "divider": True, "spacing": 1},
-            _ach_back_row(user_id),
-        ]}]
-
-    equipped_line = f'Equipped: **"{equipped}"**' if equipped else "Equipped: *None*"
-    lines = "\n".join(
-        f"{emoji('check_mark') if t == equipped else emoji('label')} {t}" for t in earned
-    )
-    content = (
-        f"### {emoji('label')} Titles\n"
-        f"{equipped_line}\n\n"
-        f"**Unlocked ({len(earned)}):**\n{lines}"
-    )
-    options = [{"label": "— None (unequip) —", "value": "__none__", "default": not equipped}]
-    options += [
-        {"label": t[:100], "value": t[:100], "default": t == equipped}
-        for t in earned[:24]
-    ]
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": content},
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [{"type": 3,
-            "custom_id": f"title:equip:{user_id}",
-            "placeholder": "Select a title to equip...",
-            "min_values": 1, "max_values": 1, "flows": {},
-            "options": options,
-        }]},
-        {"type": 14, "divider": True, "spacing": 1},
-        _ach_back_row(user_id),
-    ]}]
+    d = data[user_id]
+    earned, equipped = d.get("earned_titles", []), d.get("equipped_title")
+    lines = [f"### {emoji('label')} Titles · {len(earned)}",
+             f'You wear **"{equipped}"**. Everyone sees it on your profile.' if equipped else
+             "You wear no title. Pick one below." if earned else "Titles come from achievements. You have none yet."]
+    coming = [(t["label"], goal, title, t["cur"]) for t in achievement_tracks(user_id)
+              for goal, _r, title in t["tiers"][t["done"]:] if title and title not in earned]
+    coming.sort(key=lambda c: -(c[3] / max(1, c[1])))
+    if coming:
+        lines += ["", "**Closest to earn**"] + [f'- "{title}"\n-# {label}: {_short_num(cur)}/{_short_num(goal)}' for label, goal, title, cur in coming[:3]]
+    blocks = [{"type": 10, "content": "\n".join(lines)}]
+    if earned:
+        opts = [{"label": t[:100], "value": t[:100], "default": t == equipped} for t in earned]
+        blocks.append({"type": 1, "components": [{"type": 3, "custom_id": f"title:equip:{user_id}", "placeholder": "Pick a title to wear",
+                       "min_values": 1, "max_values": 1, "flows": {}, "options": _pick_options("title", user_id, opts, "titles")}]})
+        if equipped:
+            blocks.append({"type": 1, "components": [_mbtn("Take it off", f"title:off:{user_id}")]})
+    return _progression_panel(user_id, "titles", blocks)
 
 # ─────────────────────────────────────────────
 # MENU PANEL
@@ -19813,15 +19629,15 @@ async def check_achievements_and_badges(interaction: discord.Interaction, user_i
                     d[rtype] = d.get(rtype, 0) + amount
                 if rtype == "money":
                     d["total_money_earned"] = d.get("total_money_earned", 0) + amount
-                icon = "◈" if rtype == "money" else emoji("gem")
-                reward_strs.append(f"{icon} {amount:,}")
+                if amount:
+                    reward_strs.append(_reward_str(rtype, amount))
 
             d["achievements"][ach_key]["claimed_up_to"] = i
-            reward_text = " + ".join(reward_strs)
+            reward_text = " + ".join(reward_strs) or "a title"
             label = ACH_LABELS.get(ach_key, ach_key.replace("_", " ").title())
             notifs.append((
                 f"{emoji('achievements')} Achievement Unlocked!",
-                f"**{label}** — Tier {i+1}\nReward: **{reward_text}**",
+                f"**{label}** · step {i + 1}\nReward: **{reward_text}**",
                 0xF1C40F,
             ))
             
@@ -19961,6 +19777,7 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
     elif panel == "profile":
         await smart_update_v2(interaction, build_profile_components(user_id, dn, active_panel="main"))
     elif panel == "progression":
+        await check_achievements_and_badges(interaction, user_id)            # pays anything just reached
         await smart_update_v2(interaction, build_progression_hub(user_id))
     elif panel == "events":
         await smart_update_v2(interaction, build_events_components(user_id))
@@ -23939,8 +23756,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         if parts[1] == "next":
-            pages = build_achievements_pages(owner_id)
-            _ach_page[owner_id] = min(len(pages) - 1, _ach_page.get(owner_id, 0) + 1)
+            _ach_page[owner_id] = _ach_page.get(owner_id, 0) + 1            # the builder keeps it inside the list
             await smart_update_v2(interaction, build_achievements_components(owner_id))
             return
 
@@ -23948,11 +23764,21 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         if parts[1] == "badges":
+            _badge_page[owner_id] = 0
             await smart_update_v2(interaction, build_badges_components(owner_id))
+            return
+
+        if parts[1] == "track":
+            await smart_update_v2(interaction, build_achievement_track_components(owner_id, values[0] if values else ""))
+            return
+
+        if parts[1] == "list":
+            await smart_update_v2(interaction, build_achievements_components(owner_id))
             return
 
         if parts[1] == "achievements":
             _ach_page[owner_id] = 0
+            await check_achievements_and_badges(interaction, owner_id)       # pays anything just reached
             await smart_update_v2(interaction, build_achievements_components(owner_id))
             return
 
@@ -23975,11 +23801,20 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
         if parts[1] == "equip":
             chosen = values[0] if values else None
-            if chosen == "__none__":
+            if chosen == "__more__":
+                _pick_page[f"title:{owner_id}"] = _pick_page.get(f"title:{owner_id}", 0) + 1
+            elif chosen == "__none__":
                 data[owner_id]["equipped_title"] = None
+                mark_user_dirty(owner_id)
             elif chosen and chosen in data[owner_id].get("earned_titles", []):
                 data[owner_id]["equipped_title"] = chosen
-            
+                mark_user_dirty(owner_id)
+            await smart_update_v2(interaction, build_title_components(owner_id))
+            return
+
+        if parts[1] == "off":
+            data[owner_id]["equipped_title"] = None
+            mark_user_dirty(owner_id)
             await smart_update_v2(interaction, build_title_components(owner_id))
             return
 
@@ -23995,14 +23830,15 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         if parts[1] == "next":
-            pages = build_badges_pages(owner_id)
-            _badge_page[owner_id] = min(len(pages) - 1, _badge_page.get(owner_id, 0) + 1)
+            _badge_page[owner_id] = _badge_page.get(owner_id, 0) + 1
             await smart_update_v2(interaction, build_badges_components(owner_id))
             return
 
         if parts[1] == "feature":
             choice = values[0] if values else None
-            if choice and choice in _earned_badge_keys(owner_id):
+            if choice == "__more__":
+                _pick_page[f"badge:{owner_id}"] = _pick_page.get(f"badge:{owner_id}", 0) + 1
+            elif choice and choice in _earned_badge_keys(owner_id):
                 data[owner_id]["featured_badge"] = choice
                 mark_user_dirty(owner_id)
             await smart_update_v2(interaction, build_badges_components(owner_id))
@@ -25857,13 +25693,13 @@ async def hunt_cmd(interaction: discord.Interaction):
     await _hunters_path_notify(interaction, user_id, result.get("hunters_path_result"))
     await check_everything(interaction, user_id)
 
-@bot.tree.command(name="progression", description="View your achievements, badges, and titles")
+@bot.tree.command(name="progression", description="See your achievements, badges and titles")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def achievements_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id: return
-    _ach_page[user_id] = 0
+    await check_achievements_and_badges(interaction, user_id)                # pays anything just reached
     await send_v2_followup(interaction, build_progression_hub(user_id))
 
 # ═══════════════════════════════════════════════════════════════

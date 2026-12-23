@@ -164,8 +164,8 @@ def test_badge_targets_are_reachable_and_empty_gamble_track_is_hidden():
     assert gd.BADGES["lottery_winner"]["plat"] <= 50
     tt._reset()
     tt._mk_user(U, level=100)
-    pages = "\n".join(app.build_achievements_pages(U))
-    assert "Coming soon" not in pages and "Gamble" not in pages
+    labels = [t["label"] for t in app.achievement_tracks(U)]
+    assert labels and "Gamble" not in labels and all(t["tiers"] for t in app.achievement_tracks(U))
 
 
 def test_catch_achievements_never_pay_for_a_whole_prestige():
