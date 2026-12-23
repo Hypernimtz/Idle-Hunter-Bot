@@ -3519,6 +3519,7 @@ for _vname in VEHICLES:
 # HUNTING CRATES
 # ─────────────────────────────────────────────
 
+import math as _math
 import random as _random
 
 # Crafting / material economy
@@ -3795,6 +3796,21 @@ def lodge_name(level: int) -> str:
 def level_up_cash(level_before: int, level_after: int) -> int:
     """◈ paid for going from ``level_before`` to ``level_after``."""
     return sum(LEVEL_UP_CASH_X * crate_value_scale(lvl) for lvl in range(level_before + 1, level_after + 1))
+
+
+def crate_average_gems(crate_name: str) -> float:
+    pool = CRATE_REWARDS.get(crate_name, [])
+    return sum(w * (d["min"] + d["max"]) / 2 for w, kind, d in pool if kind == "gems") / max(1, sum(w for w, *_ in pool))
+
+
+def daily_card_gems(level: int, mult: float) -> dict:
+    """{stamp: gems} of one trail card for a daily multiplier of `mult`. Until 2026-12 every second /daily paid gems. A full
+    card pays the same as those seven claims did (0 to 10% more), and the gems inside its crates count toward that."""
+    tier = get_daily_tier(level)
+    old  = len(DAILY_CARD) * (tier["gems_min"] + tier["gems_max"]) / 4 * mult
+    left = max(0, _math.ceil(old * 1.03 - sum(crate_average_gems(c) for stamp in DAILY_CARD for c in stamp)))
+    a, b = DAILY_CARD_GEM_STAMPS
+    return {a: left // 2, b: left - left // 2}
 
 
 def crate_average_money(crate_name: str, level: int) -> int:
@@ -4259,19 +4275,49 @@ STARTER_PACKS = {
 # Each entry is a dict so bot.py can access tier["money_min"] etc.
 # get_daily_tier(level) returns the correct tier dict.
 
-DAILY_TIERS: list[dict] = [
-    {"min_level":    1, "money_min":         500, "money_max":         2_000, "gems_min":   3, "gems_max":    8},
-    {"min_level":   50, "money_min":       2_000, "money_max":        10_000, "gems_min":   5, "gems_max":   12},
-    {"min_level":  100, "money_min":      10_000, "money_max":        50_000, "gems_min":   8, "gems_max":   18},
-    {"min_level":  250, "money_min":      50_000, "money_max":       200_000, "gems_min":  12, "gems_max":   25},
-    {"min_level":  500, "money_min":     200_000, "money_max":     1_000_000, "gems_min":  18, "gems_max":   40},
-    {"min_level": 1000, "money_min":   1_000_000, "money_max":    10_000_000, "gems_min":  30, "gems_max":   65},
-    {"min_level": 1200, "money_min":   3_000_000, "money_max":    20_000_000, "gems_min":  40, "gems_max":   80},
+DAILY_TIERS: list[dict] = [          # gems: what one /daily is worth on average is (gems_min + gems_max) / 4, see daily_card_gems
+    {"min_level":    1, "gems_min":   3, "gems_max":    8},
+    {"min_level":   50, "gems_min":   5, "gems_max":   12},
+    {"min_level":  100, "gems_min":   8, "gems_max":   18},
+    {"min_level":  250, "gems_min":  12, "gems_max":   25},
+    {"min_level":  500, "gems_min":  18, "gems_max":   40},
+    {"min_level": 1000, "gems_min":  30, "gems_max":   65},
+    {"min_level": 1200, "gems_min":  40, "gems_max":   80},
 ]
+
+# /daily pays the money of this many of the player's own hunts. 50 at least, because real hunts with the best coin ammo pay up
+# to 1.43x the estimate it is sized with: 50 of these are more than 30 real ones at every level.
+DAILY_HUNTS          = (50, 70)
+DAILY_HUNTS_MISSED   = 10      # more for each day you did not claim ("your traps had more time") ...
+DAILY_HUNTS_MISSED_MAX = 30    # ... but never as much as claiming would have paid
+
+# The trail card: one stamp for each claim (never "in a row"), after the last stamp it starts again. Crates per stamp:
+DAILY_CARD = [("Rare Crate",), ("Rare Crate", "Uncommon Crate"), ("Epic Crate",), ("Rare Crate", "Rare Crate"),
+              ("Epic Crate",), ("Epic Crate", "Rare Crate"), ("Legendary Crate", "Epic Crate")]
+DAILY_CARD_GEM_STAMPS = (3, 7)
+
+# The gift: three of these are shown, the player takes one. need: "camp" / "ammo" / "species" (one of the region is missing).
+# (name, bag, how many, need, what it does)
+DAILY_GIFTS = [
+    ("Fresh Tracks",  "items", 1,   "species", "your next hunt finds an animal you do not have yet"),
+    ("Scent Lure",    "items", 2,   "",        "more luck for 15 minutes each"),
+    ("Rare Bait",     "items", 1,   "",        "more luck for 20 minutes"),
+    ("Weather Vane",  "items", 1,   "",        "more XP for 30 minutes"),
+    ("Bandage",       "heal",  3,   "",        "each one heals 25 HP"),
+    ("First Aid Kit", "heal",  1,   "",        "heals 60 HP"),
+    ("Smoke Bomb",    "items", 2,   "",        "run away from a fight and lose no HP"),
+    ("Camp Rations",  "items", 1,   "camp",    "your next 15 camp animals bring 25% more"),
+    ("Basic Ammo",    "ammo",  100, "ammo",    "for the tool you use now"),
+]
+DAILY_GIFTS_RARE = [                                        # sold for gems, so they only turn up now and then
+    ("Trail Map",  "items", 1, "",     "ends a trip at once"),
+    ("Haul Wagon", "items", 1, "camp", "gives your camp 3 hours of work at once"),
+]
+DAILY_GIFT_RARE_CHANCE = 1 / 14
 
 # Daily streak payout bonus: +1% per streak day up to DAILY_STREAK_FULL_DAYS, then only
 # +0.25% per extra day, never more than +DAILY_STREAK_MAX_BONUS (a 365-day streak is +1.66x, not +3.65x).
-# The streak itself keeps counting forever — only the payout bonus tapers.
+# The "streak" is the number of days claimed: it never falls, a missed day costs nothing. Only the payout bonus tapers.
 DAILY_STREAK_FULL_DAYS   = 100
 DAILY_STREAK_SLOW_PER_DAY = 0.0025
 DAILY_STREAK_MAX_BONUS   = 1.75
@@ -4398,7 +4444,7 @@ TIPS = [
     ("Use /leaderboard to see the best hunters.", ""),
     ("Better tools can catch more than one animal in a hunt.", ""),
     ("Open /profile and press Hunt log to see your last hunts.", ""),
-    ("Use /daily every day. The more days in a row, the more you get.", ""),
+    ("Use /daily every day. It pays money, a crate and a gift you pick. Missed a day? You lose nothing.", ""),
     ("Better ammo gives more Luck, money and XP. Change it in /equip.", "ammo"),
     ("Every hunt uses ammo. Buy enough before you hunt a lot.", "ammo"),
     ("Ammo for gems gives the biggest boosts.", "ammo"),
@@ -5066,9 +5112,7 @@ QUEST_TEMPLATES = [
 # WEEKLY QUESTS  ·  same engine as dailies (generate_quest), bigger targets,
 # a 7-day window, and rewards that lean harder into gems/crates so the
 # weekly panel feels like the "big" payout, not just a scaled-up daily.
-# `maintain_streak` lives here, not in the daily pool — a streak inherently
-# takes multiple real days to build, which never made sense as a quest that
-# resets every 24h.
+# `maintain_streak` (claim /daily 5 times) lives here, not in the daily pool: it takes several days.
 # ─────────────────────────────────────────────
 QUESTS_PER_WEEK = 2
 WEEKLY_QUESTS_MAX = 6   # 3 weeks' worth before rolls stop piling up unclaimed
@@ -5094,14 +5138,14 @@ DAILY_QUEST_WEEKLY_GEMS   = 50
 WEEKLY_QUEST_TEMPLATES = [
     {
         "id":          "maintain_streak",
-        "description": "Claim your daily reward **{count}** days in a row.",
+        "description": "Claim your daily reward **{count}** times.",
         "icon":        emoji('fire'),
-        "stat":        "daily_streak_reached",
+        "stat":        "dailies_claimed_quest",
         "base_count":  5,
         "base_xp":     3000,
         "base_money":  30_000,
         "bonus_gems":  4, "bonus_chance": 0.6,
-        "max_count":   7,    # a full week — matches the quest's own window
+        "max_count":   5,    # two days of the week may be missed
     },
     {
         "id":          "weekly_hunts",
