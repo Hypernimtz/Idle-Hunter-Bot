@@ -270,5 +270,47 @@ def test_a_tool_is_praised_last_and_nothing_says_tier():
     assert all("tier" not in s.lower() for s in said) and all(f"Power {need}" in s or f"Power **{need}" in s for s in said[1:3]), said
 
 
+# ── B5: nothing they can't use yet ──
+def _as_theme(key, fn):
+    real, t = app.current_theme, next(t for t in app.ED.DAILY_THEMES.values() if t["key"] == key)
+    app.current_theme = lambda: t
+    try:
+        return fn()
+    finally:
+        app.current_theme = real
+
+
+def test_a_beginner_is_not_told_about_what_opens_later():
+    d = _setup(level=1, money=600)
+    tips = " ".join(app.tips_for(U))
+    assert "prestige" not in tips and "ammo" not in tips.lower() and "/camp" not in tips and len(app.tips_for(U)) >= 10
+    friends, goals = app.build_menu_topic_components(U, "friends"), app.build_menu_topic_components(U, "goals")
+    assert f"nav:fight:{U}" not in ids(friends) and f"nav:prestige:{U}" not in ids(goals)
+    assert "Prestige:" not in app._howto_daily(U) and "level 5" in text(app.build_fight_hub(U))
+    d.update(level=950, tool="Longbow", money=10 ** 7)
+    tips = " ".join(app.tips_for(U))
+    assert "/prestige" in tips and "ammo" in tips and "/camp" in tips
+    friends, goals = app.build_menu_topic_components(U, "friends"), app.build_menu_topic_components(U, "goals")
+    assert f"nav:fight:{U}" in ids(friends) and f"nav:prestige:{U}" in ids(goals)
+    d.update(level=3, prestige=1)
+    assert f"nav:prestige:{U}" in ids(app.build_menu_topic_components(U, "goals"))      # they know it already
+
+
+def test_the_craft_theme_waits_for_shards_and_every_day_has_a_working_menu():
+    d = _setup(level=1)
+    menu = lambda: app.build_menu_components(U, "Lea")
+    assert "Workshop" not in text(_as_theme("workshop", menu)) and "Explorer" not in text(_as_theme("explorer", menu))
+    d["shards"] = {"common": 1}
+    assert "Workshop" in text(_as_theme("workshop", menu))
+    for t in app.ED.DAILY_THEMES.values():
+        for d["level"] in (1, 60):
+            check_caps(_as_theme(t["key"], menu))
+
+
+def test_the_daily_says_when_the_new_day_starts():
+    _setup(last_daily_date=app.today_utc())
+    assert f"(new day at <t:{app.next_midnight_ts()}:t>)" in text(app.build_daily_components(U))
+
+
 if __name__ == "__main__":
     tc.main(globals())

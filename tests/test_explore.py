@@ -2566,8 +2566,8 @@ def test_a_new_day_brings_one_private_daily_theme_card():
             @staticmethod
             def is_done():
                 return True
-    real = app.send_v2_followup
-    app.send_v2_followup = fake
+    real, useful = app.send_v2_followup, app.theme_useful
+    app.send_v2_followup, app.theme_useful = fake, lambda uid: True                 # whatever today's theme is
     try:
         run(app.maybe_notify_daily_theme(It(), U))
         assert not sent and "theme_notice_day" not in d                             # not in a newcomer's very first hunts
@@ -2585,7 +2585,7 @@ def test_a_new_day_brings_one_private_daily_theme_card():
         run(app.maybe_notify_daily_theme(It(), U))
         assert len(sent) == 2
     finally:
-        app.send_v2_followup = real
+        app.send_v2_followup, app.theme_useful = real, useful
 
 
 def test_the_events_screen_explains_the_chronicle_and_drops_the_weekly_list():
@@ -3025,7 +3025,7 @@ def test_explore_catches_count_for_season_tasks_and_the_daily_card_mentions_the_
     rf = app.send_v2_followup
     app.send_v2_followup = fake
     try:
-        d["theme_notice_day"] = "2000-01-01"
+        d["theme_notice_day"], d["shards"], d["level"] = "2000-01-01", {"common": 5}, max(d["level"], 10)
         with season_live():
             run(app.maybe_notify_daily_theme(It(), U))
         assert "Season of the Newborn" in sent[0] and "season tasks" in sent[0]

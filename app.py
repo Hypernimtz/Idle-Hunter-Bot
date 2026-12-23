@@ -3070,8 +3070,18 @@ def theme_key() -> str:
     return current_theme()["key"]
 
 
-def daily_theme_line() -> str:
-    """One short line for the menu."""
+def theme_useful(uid: str) -> bool:
+    """Can this player use today's theme? Crafting needs shards and travel needs a second region."""
+    d, k = data[uid], theme_key()
+    if k == "workshop":
+        return any(d.get("shards", {}).values()) or any(d.get("crystals", {}).values()) or bool(d.get("craft_queue"))
+    return k != "explorer" or len(_ev3_unlocked_biomes(uid)) > 1
+
+
+def daily_theme_line(uid: str = "") -> str:
+    """One short line for the menu. "" when it is about something this player can't do yet."""
+    if uid and not theme_useful(uid):
+        return ""
     t = current_theme()
     return f"{ev_icon(t)} **{t['name']}**: {_THEME_SHORT[t['key']]}"
 
@@ -3101,7 +3111,7 @@ def _theme_brief(uid: str) -> tuple[str, dict]:
         return (f"Your first **{ED.TRAINING_HUNT_CAP} hunts** today give **+{ED.TRAINING_XP_BONUS:.0%} XP**. It's automatic — just hunt.\n"
                 f"-# Used: **{min(td['hunts'], ED.TRAINING_HUNT_CAP)}/{ED.TRAINING_HUNT_CAP}**", btn("Hunt", f"hunt:again:{uid}", "bow"))
     if k == "workshop":
-        return (f"Your first **{ED.WORKSHOP_CRAFT_CAP} crystals** today finish **{ED.WORKSHOP_TIME_CUT:.0%} faster**. Just craft, it works by itself.\n"
+        return (f"Your first **{ED.WORKSHOP_CRAFT_CAP} crystals** today finish **{ED.WORKSHOP_TIME_CUT:.0%} faster**. It's automatic, just craft.\n"
                 f"-# Used: **{min(td['crafts'], ED.WORKSHOP_CRAFT_CAP)}/{ED.WORKSHOP_CRAFT_CAP}**", btn("Craft", f"nav:craft:{uid}", "hammer_and_wrench"))
     if k == "tribe":
         tn = data[uid].get("tribe")
@@ -6089,6 +6099,12 @@ def add_personal_boost(user_id: str, stat: str, amount: int) -> None:
     cur = b.get(stat, 0)
     b[stat] = cur if cur >= MAX_PERSONAL_BOOST else min(MAX_PERSONAL_BOOST, cur + amount)
 
+PRESTIGE_HINT_LEVEL = 900          # from here the menu and the tips talk about Prestige (it opens at PRESTIGE_MIN_LEVEL)
+
+def prestige_in_reach(user_id: str) -> bool:
+    d = data[user_id]
+    return d.get("prestige", 0) > 0 or d.get("level", 1) >= PRESTIGE_HINT_LEVEL
+
 def prestige_cost(prestige: int) -> int:
     """◈ needed to go from `prestige` to the next one: 1B, 1.1B, 1.2B ... The only place this is worked out."""
     return PRESTIGE_MIN_MONEY + PRESTIGE_COST_STEP * max(0, int(prestige))
@@ -7647,6 +7663,14 @@ def _feature_notes(user_id: str) -> list:
     ]
 
 
+def tips_for(user_id: str) -> list:
+    """The hunt tips this player can use right now (see TIPS)."""
+    d = data[user_id]
+    can = {"": True, "no_tribe": not d.get("tribe"), "ammo": tool_needs_ammo(d.get("tool", "Bare Hands")), "prestige": prestige_in_reach(user_id),
+           "camp": not d.get("idle", {}).get("stacks", 0) and d.get("money", 0) >= IDLE_COST}
+    return [text for text, who in TIPS if can[who]]
+
+
 def next_feature_note(user_id: str, result: dict) -> tuple | None:
     """The one-time line to show after this hunt, marked as shown. Never next to a tip or a Beginner Track reward,
     never to someone who has prestiged (they know the game), and never two close together."""
@@ -8245,7 +8269,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
     if (not guided and not forced_animal and data[user_id].get("tips_enabled", True)
             and now - data[user_id].get("_last_tip_ts", 0) >= TIP_COOLDOWN_SEC
             and random.randint(1, TIP_CHANCE) == 1):
-        tip = random.choice(TIPS)
+        tip = random.choice(tips_for(user_id))
         data[user_id]["_last_tip_ts"] = now
 
     # ── Mythical-creature encounter — rolled FIRST. When a cryptid turns up, the
@@ -13632,7 +13656,8 @@ def build_menu_components(user_id: str, display_name: str) -> list:
     if rest:
         now += "\n-# Also ready: " + ", ".join(t[1] for t in rest[:4]) + "."
     news = [f"-# {event_banner_line()}"] if get_active_event() else []
-    news.append(f"-# {daily_theme_line()}")
+    if daily_theme_line(user_id):
+        news.append(f"-# {daily_theme_line(user_id)}")
     if active_sighting_line():
         news.insert(0, f"-# {active_sighting_line()}")
 
@@ -13648,7 +13673,7 @@ def build_menu_components(user_id: str, display_name: str) -> list:
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 10, "content": now},
         {"type": 1, "components": top},
-        {"type": 10, "content": "\n".join(news)},
+        *([{"type": 10, "content": "\n".join(news)}] if news else []),
         {"type": 1, "components": [_mbtn("Inventory", f"nav:inv:{user_id}", "inventory"), _mbtn("Shop", f"nav:shop:{user_id}", "shop"),
                                    _mbtn("World", f"nav:world:{user_id}", "earth")]},
         *_btn_rows([_mbtn(t["label"], f"menu:topic:{k}:{user_id}", t["icon"], 1 if dot.get(k) else 2) for k, t in _MENU_TOPICS.items()]),
@@ -13711,6 +13736,8 @@ def build_menu_topic_components(user_id: str, topic: str) -> list:
     for panel, label, icon, what in t["items"]:
         if panel == "season" and (not FEATURE_SEASON or season_phase() == "over"):
             continue
+        if (panel == "fight" and data[user_id].get("level", 1) < FD_MIN_LEVEL) or (panel == "prestige" and not prestige_in_reach(user_id)):
+            continue                                     # not yet: /fight and /prestige still say from which level
         status = _menu_topic_status(user_id, panel)
         ready = status.startswith("**") or "to claim" in status
         lines.append(f"{emoji(icon)} **{label}**: {status or what}")
@@ -16586,7 +16613,7 @@ def build_daily_components(user_id: str, claimed: bool = False,
         got = f"You got **{'◈' if reward_type == 'money' else emoji('gem')} {reward_amt:,}**.\n" if claimed else ""
         body = (f"### {emoji('daily')} {'Daily reward claimed!' if claimed else 'You already claimed today'}\n{got}"
                 f"{emoji('fire')} Streak (days in a row): {_days(streak)}, so you get **x{daily_multiplier(streak, pres):.2f}**\n"
-                f"Next reward <t:{next_midnight_ts()}:R>")
+                f"Next reward <t:{next_midnight_ts()}:R> (new day at <t:{next_midnight_ts()}:t>)")
         main = _next_thing_btn(user_id)
     else:
         tier = get_daily_tier(d["level"])
@@ -16620,7 +16647,8 @@ def _howto_daily(uid: str) -> str:
             "before bonuses. It grows as you level up.\n"
             f"- **Streak:** +1% for each day in a row up to {DAILY_STREAK_FULL_DAYS} days, then a little more (at most "
             f"+{DAILY_STREAK_MAX_BONUS:.0%}). Yours: {_days(streak)} = **+{daily_streak_bonus(streak):.0%}**.\n"
-            f"- **Prestige:** +10% for each prestige, up to {PRESTIGE_DAILY_MAX}. Yours: **+{min(pres, PRESTIGE_DAILY_MAX) * 10}%**.\n"
+            + (f"- **Prestige:** +10% for each prestige, up to {PRESTIGE_DAILY_MAX}. Yours: **+{min(pres, PRESTIGE_DAILY_MAX) * 10}%**.\n"
+               if prestige_in_reach(uid) else "") +
             f"- Together that is **x{daily_multiplier(streak, pres):.2f}**.\n"
             "- If you miss a day, your streak gets a little shorter: 1 day, then 2, then 4, and so on.")
 
@@ -19896,6 +19924,8 @@ async def maybe_notify_daily_theme(interaction: discord.Interaction, user_id: st
     if onboarding_active(user_id):
         return
     if d.get("stats", {}).get("lifetime_hunts", 0) < THEME_NOTICE_MIN_HUNTS and d.get("level", 1) < 5:
+        return
+    if not theme_useful(user_id):                        # nothing they can do with it yet
         return
     d["theme_notice_day"] = today_utc()
     mark_user_dirty(user_id)
