@@ -5368,7 +5368,7 @@ RULES = [
     ("15", "Prestige Integrity", "Prestige is an endgame milestone. Attempting to prestige using exploited money or levels will result in a prestige rollback and a warning or ban."),
     ("16", "No Threats to the Service", "Any attempts to DDoS, hack, or otherwise disrupt the bot or its infrastructure will be reported to Discord and relevant authorities. This is a zero-tolerance rule."),
     ("17", "Follow Discord ToS", "All players must comply with Discord's Terms of Service at all times. Violations of Discord ToS while using Idle Hunter may result in a report to Discord and a permanent ban from the bot."),
-    ("18", "No Admin Abuse", "If any admin abuses his/her position by accepting permanent bans with no accepted appeals (, etc. ) will be also demoted and permanently banned with no accepted appeals."),
+    ("18", "No Admin Abuse", "If any admin abuses his/her position by accepting permanent bans with no accepted appeals will be also demoted and permanently banned with no accepted appeals."),
     ("19", "Developer Decisions are Final", "The development team reserves the right to ban, reset, or modify any account at any time for any reason. Decisions made by the team are final and not subject to community vote."),
     ("20", "Rules May Change", "These rules may be updated at any time. It is your responsibility to stay informed. Continued use of Idle Hunter after a rules update constitutes acceptance of the new rules."),
     ("21", "Have Fun", "Idle Hunter is meant to be enjoyed. If something feels wrong or unfair, use the proper channels to report it. We want this to be a fun, fair experience for everyone. Happy hunting! 🏹"),
