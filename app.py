@@ -35215,7 +35215,7 @@ async def _tm_again(interaction, p: dict, uid: str) -> None:
         await send_ephemeral_v2(interaction, "I could not post the hunt here. Try another channel.", 0xE67E22)
         return
     # the old card without its button, through this press (it belongs to that message)
-    end.update(msg=old_msg, id=end["id"] + "x")
+    end.update(msg=old_msg, id=end["id"] + "x", note="")
     _tm_live[end["id"]] = {**live, "press": press, "post": None, "timer": None, "plan": None, "send": asyncio.Lock(), "fails": 0}
     try:
         await _tm_budget(p["chan"])

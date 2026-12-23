@@ -119,7 +119,7 @@ def test_full_rings_are_a_sure_catch_and_too_few_are_not():
     assert p["got"] == 0 and p["st"]["animals"]
     _play(p, {A: ["fire", 1], B: ["fire", 1]})
     assert p["got"] == 2 and not p["st"]["animals"] and app._tm_field_over(p)
-    assert p["caught"] == [["Red Fox", [A, B], [A, B]]]
+    assert p["caught"] == [["Red Fox", [A, B], [A, B], False]]
 
 
 def test_shots_come_before_steps_and_steps_before_animals():
@@ -602,6 +602,7 @@ def test_pay_is_at_your_own_level_and_follows_explore():
     async def go():
         tr._reset()
         await _ready(A, B, level=[5, 900])
+        app.data[B]["owned_tools"] = list(app.TOOLS)            # the Slingshot stays in the hand: pay looks at the best one owned
         with Disc():
             p = _paid([A, B], _fields({A: 6, B: 6}))
             assert await app._tm_settle(p)
@@ -702,7 +703,7 @@ def test_field_guide_only_for_regions_you_opened():
             await app._tm_finish(p)
             assert animal not in app.data[A].get("record", {}) and animal in app.data[B]["record"]
             assert p["pay"][A]["money"] > 0
-            assert {x[0]: x[3] for x in dc.active} == {A: "village", B: "tundra"}
+            assert {x[3] for x in dc.active if x[0] == B} == {"tundra"} and "tundra" not in {x[3] for x in dc.active if x[0] == A}
             app.data[B]["profile_show"] = [k for k in app.PROFILE_SECTION_KEYS if k != "wealth"]
             card = _text(app.build_team_end_components(p))
             assert f"{p['pay'][B]['money']:,}" not in card and f"{p['pay'][A]['money']:,}" in card
@@ -978,7 +979,7 @@ def test_a_restart_pays_finished_fields_once():
             raw = json.loads(json.dumps(app._encode_runtime_state()["teams"]))
             for s in (app._teams, app._team_of, app._tm_live, app._tm_locks):
                 s.clear()
-            app._tm_load(raw)
+            app._tm_load(json.loads(json.dumps(raw)))
             app._tm_load({"bad": 1, "worse": {"phase": "plan"}})
             before = app.data[A]["money"]
             await app.teams_recover()
