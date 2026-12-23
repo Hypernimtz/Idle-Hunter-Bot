@@ -240,6 +240,11 @@ async def init_schema():
             PRIMARY KEY (guild_id, user_id, week_tag)
         )
     """)
+    for _col in ("day TEXT DEFAULT ''", "day_n INTEGER DEFAULT 0"):     # how much of the daily limit is used
+        try:
+            await _pool.execute(f"ALTER TABLE guild_contributions ADD COLUMN {_col}")
+        except Exception:
+            pass     # already there
 
     # Referral program (Idle Hunter V2, Phase 35-39). A player has exactly one
     # referrer forever (referred_id PRIMARY KEY); the reward only fires once the
@@ -1223,23 +1228,29 @@ async def guild_goal_claim_reward_once(guild_id: str, week_tag: str) -> bool:
 
 
 async def guild_goal_contribute(guild_id: str, user_id: str, week_tag: str,
-                                amount: int) -> tuple[int, int]:
-    """Add `amount` to this guild's weekly total and the player's own tally.
-    Returns (new_guild_progress, new_user_contribution)."""
+                                amount: int, day: str = "", day_cap: int = 0) -> tuple[int, int, int]:
+    """Add `amount` to this guild's weekly total and the player's own tally. With `day_cap`, a player adds at most that
+    much per `day` (the limit is checked by the database itself, so it survives a restart).
+    Returns (new_guild_progress, new_user_contribution, what was added)."""
     if _pool is None:
-        return (0, 0)
-    await _pool.execute(
-        """INSERT INTO guild_contributions (guild_id, user_id, week_tag, contribution)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(guild_id, user_id, week_tag)
-           DO UPDATE SET contribution = contribution + excluded.contribution""",
-        (str(guild_id), str(user_id), week_tag, int(amount)),
+        return (0, 0, 0)
+    cur = await _pool.execute(
+        """INSERT INTO guild_contributions (guild_id, user_id, week_tag, contribution, day, day_n)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?4)
+           ON CONFLICT(guild_id, user_id, week_tag) DO UPDATE SET
+             contribution = contribution + excluded.contribution,
+             day_n = CASE WHEN day = excluded.day THEN day_n + excluded.day_n ELSE excluded.day_n END,
+             day = excluded.day
+           WHERE ?6 <= 0 OR day <> excluded.day OR day_n + excluded.day_n <= ?6""",
+        (str(guild_id), str(user_id), week_tag, int(amount), day, int(day_cap)),
     )
-    await _pool.execute(
-        "UPDATE guild_progress SET progress = progress + ?, updated_at = datetime('now') "
-        "WHERE guild_id = ? AND week_tag = ?",
-        (int(amount), str(guild_id), week_tag),
-    )
+    added = int(amount) if (cur.rowcount or 0) > 0 else 0
+    if added:
+        await _pool.execute(
+            "UPDATE guild_progress SET progress = progress + ?, updated_at = datetime('now') "
+            "WHERE guild_id = ? AND week_tag = ?",
+            (added, str(guild_id), week_tag),
+        )
     await _pool.commit()
     async with _pool.execute(
         "SELECT progress FROM guild_progress WHERE guild_id = ?", (str(guild_id),),
@@ -1250,7 +1261,7 @@ async def guild_goal_contribute(guild_id: str, user_id: str, week_tag: str,
         (str(guild_id), str(user_id), week_tag),
     ) as cur:
         uc = await cur.fetchone()
-    return ((gp[0] if gp else 0), (uc[0] if uc else 0))
+    return ((gp[0] if gp else 0), (uc[0] if uc else 0), added)
 
 
 async def guild_goal_contributors(guild_id: str, week_tag: str,

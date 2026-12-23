@@ -23,7 +23,8 @@ from game_data import (
     REFERRAL_QUALIFY_LEVEL, REFERRAL_QUALIFY_HUNTS, REFERRAL_QUALIFY_DAYS, REFERRAL_MIN_AGE_DAYS,
     REFERRAL_CODE_MAX_LEVEL, REFERRAL_QUALIFY_GEMS, REFERRAL_MILESTONES,
     # Multiplayer (Idle Hunter V2)
-    GUILD_GOAL_PER_MEMBER, GUILD_GOAL_MIN, GUILD_GOAL_MAX, GUILD_GOAL_CONTRIB_MIN,
+    GUILD_GOAL_PER_HUNTER, GUILD_GOAL_MIN, GUILD_GOAL_MAX, GUILD_GOAL_CONTRIB_MIN, GUILD_GOAL_CONTRIB_MIN_OLD,
+    GUILD_GOAL_DAY_CAP, GUILD_GOAL_MAX_SERVERS,
     TRIBE_EXPEDITION_MIN_MEMBERS, TRIBE_EXPEDITION_VOTE_MIN, TRIBE_EXPEDITIONS,
     TRIBE_EXPEDITION_GOAL_PER_MEMBER, TRIBE_EXPEDITION_POINTS, TRIBE_EXPEDITION_COOLDOWN_H,
     # Player HP + animal combat (Idle Hunter V2.1)
@@ -5752,16 +5753,26 @@ _GUILD_GOAL_TITLE        = "Community Hunter"
 # the member scan + rollover DB work to once per guild per week (+ restart).
 _guild_goal_seen: dict[str, dict] = {}
 
-def _guild_scale(guild) -> int:
-    """Active Idle Hunter players in this server (fallback: known players)."""
+def _goal_rule(st: dict | None) -> int:
+    """2 = counts hunts. 1 = a week that began before the change and counts animals: it ends the way it began. The rule
+    is saved with the week's row, so a restart can't mix the two."""
+    return int(((st or {}).get("data") or {}).get("rule", 1))
+
+def _goal_min(st: dict | None) -> int:
+    return GUILD_GOAL_CONTRIB_MIN if _goal_rule(st) >= 2 else GUILD_GOAL_CONTRIB_MIN_OLD
+
+def _goal_word(st: dict | None) -> str:
+    return "hunts" if _goal_rule(st) >= 2 else "animals"
+
+async def _guild_goal_size(gid: str) -> int:
+    """This week's goal, from the players who hunted in this server last week (members who only play elsewhere, or never,
+    don't make it bigger)."""
+    y, w, _ = (datetime.now(timezone.utc) - timedelta(days=7)).isocalendar()
     try:
-        hunters = get_server_user_ids(guild)
+        hunters = len(await backend.guild_goal_contributors(gid, f"{y}-W{w:02d}", 1))
     except Exception:
-        return 5
-    now = time.time()
-    active = sum(1 for uid in hunters
-                 if now - data.get(uid, {}).get("_last_hunt_ts", 0) < 7 * 86400)
-    return max(5, active or len(hunters))
+        hunters = 0
+    return max(GUILD_GOAL_MIN, min(GUILD_GOAL_MAX, hunters * GUILD_GOAL_PER_HUNTER))
 
 async def _guild_goal_finalize(gid: str, prev: dict) -> None:
     """Reward the previous week — exactly once, ever, for this (guild, week)."""
@@ -5781,7 +5792,7 @@ async def _guild_goal_finalize(gid: str, prev: dict) -> None:
         return
     try:
         contributors = await backend.guild_goal_contributors(
-            gid, prev["week_tag"], GUILD_GOAL_CONTRIB_MIN)
+            gid, prev["week_tag"], _goal_min(prev))
     except Exception:
         contributors = []
     for uid, amt in contributors:
@@ -5789,13 +5800,19 @@ async def _guild_goal_finalize(gid: str, prev: dict) -> None:
             continue
         try:
             async with user_transaction(uid):
+                # {week: [servers that paid]}: a player is paid by at most two servers for the same week
+                paid = data[uid].setdefault("sgoal_paid", {})
+                mine = paid.setdefault(prev["week_tag"], [])
+                if gid in mine or (_goal_rule(prev) >= 2 and len(mine) >= GUILD_GOAL_MAX_SERVERS):
+                    continue
+                mine.append(gid)
+                for old in sorted(paid)[:-6]:
+                    del paid[old]
                 ci = data[uid].setdefault("crate_inv", {})
                 ci[_GUILD_GOAL_REWARD_CRATE] = ci.get(_GUILD_GOAL_REWARD_CRATE, 0) + 1
-                _grant_title(uid, _GUILD_GOAL_TITLE)
-            await _dm_user(uid,
-                f"## {emoji('earth')} Server Goal Smashed!\nYour server hit its weekly hunting goal and "
-                f"you were one of the hunters who carried it. **1× {_GUILD_GOAL_REWARD_CRATE}** "
-                f"+ the *{_GUILD_GOAL_TITLE}* title are yours.")
+                new = _grant_title(uid, _GUILD_GOAL_TITLE)
+                notify_player(uid, f"{emoji('earth')} Your server reached its weekly goal, and you helped: "
+                                   f"**1× {_GUILD_GOAL_REWARD_CRATE}**" + (f" and the title **{_GUILD_GOAL_TITLE}**." if new else "."))
         except Exception as e:
             print("guild goal reward failed:", e)
     analytics(None, "guild_goal_met", guild=gid, contributors=len(contributors))
@@ -5817,16 +5834,15 @@ async def guild_goal_state(guild, *, ensure: bool = True) -> dict | None:
         return st
     if st and st.get("week_tag") != tag:
         await _guild_goal_finalize(gid, st)
-    goal = max(GUILD_GOAL_MIN, min(GUILD_GOAL_MAX,
-                                   _guild_scale(guild) * GUILD_GOAL_PER_MEMBER))
+    goal = await _guild_goal_size(gid)
     try:
-        await backend.guild_goal_set(gid, tag, 0, goal, {}, reward_sent=0)
+        await backend.guild_goal_set(gid, tag, 0, goal, {"rule": 2}, reward_sent=0)
         return await backend.guild_goal_get(gid)
     except Exception:
         return None
 
-async def _guild_goal_contribute(interaction, user_id: str, n: int) -> None:
-    """Feed a hunt's catches into the server's weekly goal. Best-effort; the
+async def _guild_goal_contribute(interaction, user_id: str, n: int, result: dict | None = None) -> None:
+    """Count one hunt that caught something (``n`` animals) for the server's weekly goal. Best-effort; the
     per-process cache keeps this off the DB except once per guild per week."""
     if not FEATURE_SERVER_GOALS or n <= 0:
         return
@@ -5840,14 +5856,17 @@ async def _guild_goal_contribute(interaction, user_id: str, n: int) -> None:
         st = await guild_goal_state(guild)          # rollover + create + member scan
         if not st:
             return
-        seen = {"tag": tag, "goal": st.get("goal", 0)}
+        seen = {"tag": tag, "goal": st.get("goal", 0), "rule": _goal_rule(st)}
         _guild_goal_seen[gid] = seen
     try:
-        gp, _uc = await backend.guild_goal_contribute(gid, str(user_id), tag, n)
+        if seen["rule"] >= 2:
+            gp, _uc, n = await backend.guild_goal_contribute(gid, str(user_id), tag, 1, today_utc(), GUILD_GOAL_DAY_CAP)
+        else:
+            gp, _uc, n = await backend.guild_goal_contribute(gid, str(user_id), tag, n)
     except Exception:
         return
     goal = seen.get("goal", 0)
-    if goal and (gp - n) < goal <= gp:
+    if goal and n and (gp - n) < goal <= gp:
         analytics(None, "guild_goal_reached", guild=gid)
 
 def build_guild_goal_line(st: dict | None) -> str:
@@ -5856,9 +5875,10 @@ def build_guild_goal_line(st: dict | None) -> str:
     prog, goal = st.get("progress", 0), st["goal"]
     pct = min(100, int(100 * prog / goal)) if goal else 0
     done = f" {emoji('check_mark')}" if prog >= goal else ""
-    return (f"{emoji('earth')} **Weekly Server Goal** — catch {goal:,} animals\n"
-            f"-# {prog:,}/{goal:,} ({pct}%){done} · "
-            f"contribute **{GUILD_GOAL_CONTRIB_MIN}+** for a {_GUILD_GOAL_REWARD_CRATE} + title\n"
+    word = _goal_word(st)
+    return (f"{emoji('earth')} **Weekly server goal:** {goal:,} {word} together\n"
+            f"-# {prog:,} of {goal:,} {word} ({pct}%){done}. "
+            f"Do **{_goal_min(st)}** or more yourself and you get a {_GUILD_GOAL_REWARD_CRATE} and a title.\n"
             f"-# {_guide_bar(prog, goal)}")
 
 async def _world_goal_line(interaction: discord.Interaction) -> str:
@@ -11959,22 +11979,17 @@ async def _referral_deliver(referred_id: str) -> None:
         def _g1():
             add_gems(uid, REFERRAL_QUALIFY_GEMS, "referral")
             _grant_title(uid, "Brought In")
-        if await _referral_grant_once(uid, f"ref:{uid}:referred", _g1):
-            try:
-                await _dm_user(uid, f"## {emoji('handshake')} Referral reward!\nYou hit Level {REFERRAL_QUALIFY_LEVEL} "
-                                    f"— you and the hunter who invited you each earned "
-                                    f"**{emoji('gem')} {REFERRAL_QUALIFY_GEMS}** and a title.")
-            except Exception:
-                pass
+            notify_player(uid, f"{emoji('handshake')} You reached level {REFERRAL_QUALIFY_LEVEL}. You and the friend who invited "
+                               f"you each get **{REFERRAL_QUALIFY_GEMS} gems**, and you get the title **Brought In**.")
+        await _referral_grant_once(uid, f"ref:{uid}:referred", _g1)
         await backend.referral_mark_paid(uid, "referred")
 
     if not rec["referrer_paid"]:
         ms = REFERRAL_MILESTONES.get(seq)          # this referral's own milestone — fixed by its sequence number
-        got: list[str] = []
 
         def _g2():
+            got: list[str] = []
             add_gems(referrer, REFERRAL_QUALIFY_GEMS, "referral")
-            notify_player(referrer, f"{emoji('handshake')} A friend you referred qualified: **{REFERRAL_QUALIFY_GEMS} gems** for you.")
             if ms:
                 if ms.get("title") and _grant_title(referrer, ms["title"]):
                     got.append(f'title "{ms["title"]}"')
@@ -11982,19 +11997,12 @@ async def _referral_deliver(referred_id: str) -> None:
                     got.append(f'the {SPECIAL_BADGES.get(ms["badge"], {}).get("label", ms["badge"])} badge')
                 if ms.get("gems"):
                     add_gems(referrer, ms["gems"], "referral milestone")
-                    notify_player(referrer, f"{emoji('handshake')} Referral milestone reached: **{ms['gems']} gems**.")
                     got.append(f"{ms['gems']} gems")
+            notify_player(referrer, f"{emoji('handshake')} A friend you invited reached level {REFERRAL_QUALIFY_LEVEL}: "
+                                    f"**{REFERRAL_QUALIFY_GEMS} gems** for you."
+                                    + (f" Friends so far: **{seq}**. Extra reward: {', '.join(got)}." if got else ""))
         if await _referral_grant_once(referrer, f"ref:{uid}:referrer", _g2):
             analytics(referrer, "referral_reward", qualified_total=seq)
-            try:
-                extra = (" You also unlocked " + " + ".join(got) + "!") if got else ""
-                await _dm_user(referrer,
-                    f"## {emoji('handshake')} One of your hunters made it!\n"
-                    f"A hunter you referred just reached Level {REFERRAL_QUALIFY_LEVEL}. "
-                    f"You earned **{emoji('gem')} {REFERRAL_QUALIFY_GEMS}**.{extra}\n"
-                    f"-# Qualified referrals: **{seq}**")
-            except Exception:
-                pass
         await backend.referral_mark_paid(uid, "referrer")
 
 
@@ -21040,7 +21048,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             if result.get("ok"):
                 await track_activity(clicker, "hunt", catches=len(result.get("catches", [])),
                                      biome=result.get("biome", ""), result=result)
-                await _guild_goal_contribute(interaction, clicker, len(result.get("catches", [])))
+                await _guild_goal_contribute(interaction, clicker, len(result.get("catches", [])), result)
             if result.get("boss_pending"):
                 panel = build_myth_encounter_components(clicker, result["creature"])
             elif result.get("tracking_pending") or result.get("tracking_encounter") or tracking_active(clicker):
@@ -21799,7 +21807,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             if result.get("ok") and result.get("catches"):
                 await track_activity(owner_id, "hunt", catches=len(result["catches"]),
                                      biome=result.get("biome", ""), result=result)
-                await _guild_goal_contribute(interaction, owner_id, len(result["catches"]))
+                await _guild_goal_contribute(interaction, owner_id, len(result["catches"]), result)
                 c0 = result["catches"][0]
                 analytics(owner_id, "onboarding_first_catch", animal=c0["animal"], value=c0["sell_value"],
                           level_ups=result.get("level_ups", 0))
@@ -21934,7 +21942,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if result and result.get("ok"):
             await track_activity(owner_id, "hunt", catches=len(result.get("catches", [])),
                                  biome=result.get("biome", ""), result=result)
-            await _guild_goal_contribute(interaction, owner_id, len(result.get("catches", [])))
+            await _guild_goal_contribute(interaction, owner_id, len(result.get("catches", [])), result)
             async with user_transaction(owner_id):
                 _ex_note_finds(owner_id, result)
         if animal_fight_active(owner_id):
@@ -22003,7 +22011,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             if result.get("ok"):
                 await track_activity(actor, "hunt", catches=len(result.get("catches", [])),
                                      biome=result.get("biome", ""), result=result)
-                await _guild_goal_contribute(interaction, actor, len(result.get("catches", [])))
+                await _guild_goal_contribute(interaction, actor, len(result.get("catches", [])), result)
             if result.get("verify"):
                 await send_v2_followup(interaction, verify_needed_components(actor), ephemeral=True)
                 return
@@ -22251,7 +22259,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 if result.get("ok"):
                     await track_activity(owner_id, "hunt", catches=len(result.get("catches", [])),
                                          biome=result.get("biome", ""), result=result)
-                    await _guild_goal_contribute(interaction, owner_id, len(result.get("catches", [])))
+                    await _guild_goal_contribute(interaction, owner_id, len(result.get("catches", [])), result)
                 if result.get("verify"):
                     await send_v2_followup(interaction, verify_needed_components(owner_id), ephemeral=True)
                     return
@@ -25783,7 +25791,7 @@ async def hunt_cmd(interaction: discord.Interaction):
     if result.get("ok"):
         await track_activity(user_id, "hunt", catches=len(result.get("catches", [])),
                              biome=result.get("biome", ""), result=result)
-        await _guild_goal_contribute(interaction, user_id, len(result.get("catches", [])))
+        await _guild_goal_contribute(interaction, user_id, len(result.get("catches", [])), result)
 
     if result.get("verify"):
         await send_v2_followup(interaction, build_verify_v2(user_id))
@@ -26941,13 +26949,16 @@ async def build_server_goal_components(user_id: str, guild) -> list:
     elif guild is None:
         body, rows = f"### {emoji('earth')} Server goal\nEvery server has its own weekly goal. Open this **in a server** to see it.", rows[1:]
     else:
-        line = build_guild_goal_line(await guild_goal_state(guild)) or "No goal yet this week. The first hunt starts it."
+        st = await guild_goal_state(guild)
+        line = build_guild_goal_line(st) or "No goal yet this week. The first hunt starts it."
         try:
             mine = dict(await backend.guild_goal_contributors(str(guild.id), _week_tag(), 1)).get(str(user_id), 0)
         except Exception:
             mine = 0
-        body = (f"### {emoji('earth')} {guild.name} — Weekly goal\n{line}\n\n"
-                f"Your catches this week: **{mine:,}**\n-# Every animal anyone here catches counts.")
+        body = (f"### {emoji('earth')} {guild.name}: weekly goal\n{line}\n\nYou this week: **{mine:,}** {_goal_word(st)}\n"
+                + (f"-# One hunt counts as 1, for everybody here. At most {GUILD_GOAL_DAY_CAP} hunts a day count for each player.\n"
+                   f"-# The reward comes when the week ends, from at most {GUILD_GOAL_MAX_SERVERS} servers."
+                   if _goal_rule(st) >= 2 else "-# Every animal anyone here catches counts."))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False,
              "components": [{"type": 10, "content": body}, *rows]}]
 

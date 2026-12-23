@@ -2585,10 +2585,14 @@ REFERRAL_MILESTONES = {
 # ─────────────────────────────────────────────
 # SERVER-WIDE WEEKLY GOALS  ·  Idle Hunter V2, Phase 33-34
 # ─────────────────────────────────────────────
-GUILD_GOAL_PER_MEMBER  = 120     # target catches per non-bot member
-GUILD_GOAL_MIN         = 1500
+# Rule 2: one hunt (or one Explore catch) = 1, whatever the tool catches, so a strong player can't fill the goal alone.
+GUILD_GOAL_PER_HUNTER  = 60      # goal: this many hunts for each player who hunted in the server last week
+GUILD_GOAL_MIN         = 100     # ... but at least this many
 GUILD_GOAL_MAX         = 250_000
-GUILD_GOAL_CONTRIB_MIN = 25      # personal catches needed to earn the reward
+GUILD_GOAL_DAY_CAP     = 30      # hunts of one person that count per day and server
+GUILD_GOAL_CONTRIB_MIN = 15      # hunts of your own here to earn the reward
+GUILD_GOAL_MAX_SERVERS = 2       # servers that can pay the same player for one week
+GUILD_GOAL_CONTRIB_MIN_OLD = 25  # rule 1 (counted animals): only for a week that began before the change
 
 
 # ─────────────────────────────────────────────

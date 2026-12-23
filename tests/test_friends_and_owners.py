@@ -219,6 +219,131 @@ def test_daily_reminder_button_switches_the_setting_and_the_dm_has_an_off_button
     assert app.setting_on(A, "daily_dm") is False
 
 
+# ── C3: the weekly server goal ────────────────────────────────
+class _Goal:
+    """A server, an interaction in it, and the messages posted there."""
+
+    def __init__(self, gid, name="Cozy Corner"):
+        self.guild = types.SimpleNamespace(id=gid, name=name, members=[])
+        self.posts = []
+
+    def hunt(self, uid, catches=1, times=1):
+        async def go():
+            results = []
+            for _ in range(times):
+                r = {"ok": True, "catches": [1] * catches}
+                await app._guild_goal_contribute(types.SimpleNamespace(guild=self.guild), uid, catches, r)
+                results.append(r.get("server_line", ""))
+            return results
+        return run(go())
+
+    def state(self):
+        return run(app.guild_goal_state(self.guild))
+
+    def end_week(self, back="2020-W10"):
+        """The running week becomes an old one; the next look at it pays and opens a new week."""
+        async def go():
+            tag = app._week_tag()
+            for table in ("guild_progress", "guild_contributions"):
+                await backend._pool.execute(f"UPDATE {table} SET week_tag=? WHERE guild_id=? AND week_tag=?", (back, str(self.guild.id), tag))
+            await backend._pool.commit()
+        run(go())
+        app._guild_goal_seen.clear()
+        return self.state()
+
+
+def test_one_hunt_counts_one_whatever_it_catches_and_30_a_day():
+    _user(A)
+    g = _Goal(91001)
+    g.hunt(A, catches=25)
+    st = g.state()
+    assert st["goal"] == 100 and st["progress"] == 1
+    g.hunt(A, catches=25, times=40)
+    app._guild_goal_seen.clear()                                    # a restart doesn't reset the daily limit
+    g.hunt(A, times=3)
+    assert g.state()["progress"] == 30
+
+    async def yesterday():
+        await backend._pool.execute("UPDATE guild_contributions SET day='2020-01-01' WHERE guild_id='91001'")
+        await backend._pool.commit()
+    run(yesterday())
+    g.hunt(A, times=3)
+    assert g.state()["progress"] == 33
+
+
+def test_goal_size_follows_the_players_who_hunted_here_last_week():
+    from datetime import datetime, timedelta, timezone
+    y, w, _ = (datetime.now(timezone.utc) - timedelta(days=7)).isocalendar()
+    got = {}
+    for gid, n in ((92001, 1), (92003, 3), (92020, 20)):
+        g = _Goal(gid)
+        run(backend.guild_goal_set(str(gid), "2020-W01", 0, 1, {}, 1))
+        for i in range(n):
+            run(backend.guild_goal_contribute(str(gid), f"p{i}", f"{y}-W{w:02d}", 5))
+        got[n] = g.state()["goal"]
+    assert got == {1: 100, 3: 180, 20: 1200}, got
+
+
+def test_a_week_that_began_under_the_old_rule_ends_under_it():
+    _user(A)
+    _user(B)
+    g = _Goal(93001)
+    run(backend.guild_goal_set("93001", app._week_tag(), 0, 50, {}, 0))          # a row from before: no rule saved
+    g.hunt(A, catches=20, times=2)
+    g.hunt(B, catches=20)
+    app._guild_goal_seen.clear()                                    # restart in the middle of the week
+    g.hunt(A, catches=5)
+    st = g.state()
+    assert st["progress"] == 65 and st["goal"] == 50 and "animals" in app.build_guild_goal_line(st)
+    st = g.end_week()
+    assert app.data[A]["crate_inv"] == {"Rare Crate": 1} and not app.data[B].get("crate_inv")     # 25 animals needed, B had 20
+    assert st["data"]["rule"] == 2 and st["goal"] == 100 and "hunts" in app.build_guild_goal_line(st)
+    g.hunt(A, catches=20)
+    assert g.state()["progress"] == 1
+
+
+def test_goal_reward_is_a_notice_not_a_dm_and_comes_from_two_servers_at_most():
+    for u in (A, B, C):
+        _user(u)
+    with _Votes() as v:                                             # (it records DMs)
+        for gid in (94001, 94002, 94003):
+            g = _Goal(gid)
+            run(backend.guild_goal_set(str(gid), app._week_tag(), 0, 20, {"rule": 2}, 0))
+            g.hunt(A, times=16)
+            g.hunt(B, times=14)
+            g.end_week("2020-W10")
+            g.state()
+        assert not v.dms
+    a = app.data[A]
+    assert a["crate_inv"] == {"Rare Crate": 2} and len(a["inbox"]) == 2 and "weekly goal" in a["inbox"][0]["t"]
+    assert not app.data[B].get("crate_inv") and not app.data[B].get("inbox")      # 14 of 15
+    _reload(A)
+    assert app.data[A]["crate_inv"] == {"Rare Crate": 2} and len(app.data[A]["inbox"]) == 2 and len(app.data[A]["sgoal_paid"]["2020-W10"]) == 2
+
+
+def test_referral_reward_is_a_notice_saved_with_the_gems():
+    _user(A, gems=0)
+    _user(B, gems=0)
+
+    async def go():
+        code = await app._referral_get_code(A)
+        ok, _m = await app._referral_bind(B, code)
+        assert ok, _m
+        real = app._referral_qualifies
+        app._referral_qualifies = lambda d: True
+        try:
+            await app._referral_check_qualified(B)
+        finally:
+            app._referral_qualifies = real
+        await app._referral_recover()
+    with _Votes() as v:
+        run(go())
+        assert not v.dms
+    for u in (A, B):
+        d = app.data[u]
+        assert len(d["inbox"]) == 1 and d["gems"] >= app.REFERRAL_QUALIFY_GEMS, (u, d.get("inbox"), d["gems"])
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 
