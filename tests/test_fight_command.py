@@ -157,7 +157,7 @@ def test_the_typed_way_still_challenges_at_once():
     cmd(A, B)
     assert next(iter(app._duels.values()))["bet"] == 0
     app._duels.clear()
-    for user, bet, why in ((B, "abc", "valid stake"), (A, "0", "yourself"), (B, "3", "lowest"), (NEW, "0", "level 5")):
+    for user, bet, why in ((B, "abc", "valid stake"), (A, "0", "yourself"), (B, "3", "lowest"), (NEW, "1K", "level 5")):
         r = cmd(A, user, bet)
         assert why in r.eph[0] and not app._duels and not r.posts, bet
     app.data.pop(NEW, None)
@@ -170,8 +170,8 @@ def test_who_cant_duel_is_told_why_and_nothing_starts():
     assert "hasn't started" in text(r.panels[-1]) and NEW not in app.data
     app.data[A]["level"] = 2
     p = app.build_fight_hub(A)
-    assert "level 5" in text(p) and f"hunt:again:{A}" in ids(p) and not any(c["type"] == 5 for c in walk(p))
-    click(A, f"fight:go:{B}:0:{A}")
+    assert "level 5" in text(p) and any(c["type"] == 5 for c in walk(p))                     # friendly duels only
+    click(A, f"fight:go:{B}:1000:{A}")
     assert not app._duels
     app.data[A]["level"] = 100
     app._fd_day(A)["n"] = app.FD_DAILY_LIMIT
