@@ -721,9 +721,7 @@ def test_gamble_max_bet_scales_with_level_and_wealth():
     assert caps[0] >= app.GAMBLE_BET_FLOOR and caps[0] < caps[1] < caps[2]
     d["level"], d["money"] = 1, 5_000_000_000                     # a billionaire can still play real money
     assert app.gamble_max_bet(uid) == int(5_000_000_000 * app.GAMBLE_BET_WEALTH_PCT)
-    async def _modal():                    # discord modals need a running loop
-        return app.SetBetModal(uid, "cf")
-    assert run(_modal()).max_bet == app.gamble_max_bet(uid)
+    assert app._bet_top(uid) == app.gamble_max_bet(uid)           # what the bet form and the Max button offer
 
 
 def test_empty_tribes_are_pruned_but_real_ones_kept():

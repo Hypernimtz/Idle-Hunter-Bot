@@ -17604,52 +17604,113 @@ def _gtop(content: str, icon: str) -> dict:
     return {"type": 9, "components": [{"type": 10, "content": content}],
             "accessory": {"type": 11, "media": {"url": url}}}
 
+# game -> (label, emoji, code in button ids, where its bet is remembered)
+GAMBLE_INFO = {
+    "coinflip":  ("Coinflip",            "coinflip",     "cf",    "_cf_bet"),
+    "slots":     ("Slots",               "slot_machine", "slots", "_slots_bet"),
+    "blackjack": ("Blackjack",           "spades_ace",   "bj",    "_bj_bet"),
+    "roulette":  ("Roulette",            "red_ball",     "rl",    "_roulette_bet"),
+    "dice":      ("Dice",                "dice",         "dice",  "_dice_bet"),
+    "highlow":   ("High-Low",            "hearts_king",  "hl",    "_hl_bet"),
+    "rps":       ("Rock Paper Scissors", "raised_fist",  "rps",   "_rps_bet"),
+}
+_BET_KEYS = {code: key for _, _, code, key in GAMBLE_INFO.values()}
+
 def build_gamble_menu(user_id: str) -> list:
-    d = data[user_id]
     content = (
         f"### {_gi('dice')}Gamble\n"
-        f"Balance: **◈ {d['money']:,}**\n\n"
-        f"-# Select a game from the dropdown below."
+        f"Balance: **◈ {data[user_id]['money']:,}**\n"
+        f"Your highest bet: **◈ {gamble_max_bet(user_id):,}**\n\n"
+        f"Choose a game. The odds are shown before you play, and they always lean a little to the house."
     )
-    game_options = [
-        {"label": "Coinflip", "emoji": emoji_partial("coinflip"),  "value": "coinflip",
-         "description": "Double or nothing on a coin toss"},
-        {"label": "Slots", "emoji": emoji_partial("slot_machine"), "value": "slots",
-         "description": "Match animals on the reels — pairs and triples win"},
-        {"label": "Blackjack", "emoji": emoji_partial("spades_ace"), "value": "blackjack",
-         "description": "Beat the dealer to 21"},
-        {"label": "Roulette", "emoji": emoji_partial("red_ball"),  "value": "roulette",
-         "description": "Bet on Red, Black or Green"},
-        {"label": "Rock Paper Scissors", "emoji": emoji_partial("raised_fist"), "value": "rps",
-         "description": "Beat the bot hand-to-hand"},
-        {"label": "Dice", "emoji": emoji_partial("dice"),  "value": "dice",
-         "description": "Roll 2 dice — bet Low, Seven or High"},
-        {"label": "High-Low", "emoji": emoji_partial("hearts_king"), "value": "highlow",
-         "description": "Guess if the next card is higher or lower"},
-    ]
+    btns = [{"type": 2, "style": 1, "label": lbl, "emoji": emoji_partial(ico), "custom_id": f"gamble:menu:{g}:{user_id}"}
+            for g, (lbl, ico, _, _) in GAMBLE_INFO.items()]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         _gtop(content, "dice"),
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [{"type": 3,
-            "custom_id": f"gamble:game_select:{user_id}",
-            "placeholder": "🎮 Choose a game...",
-            "min_values": 1, "max_values": 1, "flows": {},
-            "options": game_options,
-        }]},
+        {"type": 1, "components": btns[:3]},
+        {"type": 1, "components": btns[3:6]},
+        {"type": 1, "components": btns[6:]},
         {"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "Responsible Gambling", "emoji": emoji_partial('warning'),
+            {"type": 2, "style": 2, "label": "Responsible gambling", "emoji": emoji_partial('warning'),
              "custom_id": f"gamble:warn:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back",
+            {"type": 2, "style": 2, "label": "Menu",
              "custom_id": f"nav:menu:{user_id}"},
         ]},
     ]}]
+
+def _bet_min(code: str) -> int:
+    return _slots_min_bet() if code == "slots" else 1
+
+def _bet_top(user_id: str) -> int:
+    """The most this player can bet right now: the level's limit, or everything they have."""
+    return min(data[user_id].get("money", 0), gamble_max_bet(user_id))
+
+def _bet_ready(user_id: str, code: str) -> bool:
+    return _bet_min(code) <= data[user_id].get(_BET_KEYS[code], 0) <= _bet_top(user_id)
+
+def _set_bet(user_id: str, code: str, amount: int) -> None:
+    data[user_id][_BET_KEYS[code]] = data[user_id]["_last_bet"] = int(amount)
+    mark_user_dirty(user_id)
+
+def _bet_lines(user_id: str, code: str) -> str:
+    """The bet and the balance, plus what to do when that bet can't be played."""
+    d, bet = data[user_id], data[user_id].get(_BET_KEYS[code], 0)
+    line = f"Bet: **◈ {bet:,}** · " if bet else ""
+    line += f"Balance: **◈ {d['money']:,}**"
+    if _bet_top(user_id) < _bet_min(code):
+        return line + f"\n{emoji('warning')} You need at least **◈ {_bet_min(code):,}** to play. Go hunting to earn some."
+    if not bet:
+        return line + "\n**Choose your bet first.**"
+    if not _bet_ready(user_id, code):
+        why = ("Your balance is too low for that bet." if bet > d["money"] else
+               f"That is over your highest bet, ◈ {gamble_max_bet(user_id):,}." if bet > _bet_top(user_id) else
+               f"The lowest bet here is ◈ {_bet_min(code):,}.")
+        return line + f"\n{emoji('warning')} {why} **Choose another one.**"
+    return line
+
+def _bet_row(user_id: str, code: str) -> dict:
+    """One tap sets the bet: a tenth, half or all of the most you can bet; or type an amount."""
+    low, top = _bet_min(code), _bet_top(user_id)
+    if top < low:
+        return {"type": 1, "components": [{"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial("bow"),
+                                           "custom_id": f"hunt:again:{user_id}"}]}
+    def tidy(n: int) -> int:                   # two digits that count, so the button shows the exact bet
+        unit = 10 ** max(0, len(str(n)) - 2)
+        return n // unit * unit
+    now  = data[user_id].get(_BET_KEYS[code], 0)
+    picks = {}
+    for amount, name in ((top, "Max"), (tidy(top // 2), ""), (tidy(top // 10), "")):
+        if amount >= low:
+            picks.setdefault(amount, name)
+    btns = [{"type": 2, "style": 1 if amount == now else 2, "label": name or f"◈ {_short_num(amount)}",
+             "custom_id": f"gamble:{code}:q:{amount}:{user_id}"} for amount, name in sorted(picks.items())]
+    btns.append({"type": 2, "style": 2, "label": "Other bet", "custom_id": f"gamble:{code}:setbet:{user_id}"})
+    return {"type": 1, "components": btns}
+
+def _gamble_screen(user_id: str, code: str, icon: str, title: str, body: str, play: list, *more: dict) -> list:
+    """Every game looks the same: what happened or how it works, your bet, the play buttons, the bet buttons."""
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        _gtop(f"### {title}\n{body}\n\n{_bet_lines(user_id, code)}", icon),
+        {"type": 1, "components": play},
+        _bet_row(user_id, code),
+        {"type": 1, "components": [*more,
+            {"type": 2, "style": 2, "label": "Other games", "custom_id": f"gamble:back:{user_id}"}]},
+    ]}]
+
+def _again(label: str, picked: bool) -> str:
+    return f"Play again: {label}" if picked else label
 
 GAMBLE_GAMES = ("coinflip", "slots", "blackjack", "roulette", "rps", "dice", "highlow")
 
 def gamble_game_panel(user_id: str, game: str) -> list | None:
     """The opening panel for one gambling game (or None for an unknown name).
-    Shared by the /gamble hub dropdown and the per-game /gamble subcommands, so
-    both start every game in exactly the same state."""
+    Shared by the /gamble hub and `/gamble game:`, so
+    both start every game in exactly the same state. A game you never played starts with your last bet."""
+    if game not in GAMBLE_INFO:
+        return None
+    code, last = GAMBLE_INFO[game][2], data[user_id].get("_last_bet", 0)
+    if not data[user_id].get(_BET_KEYS[code]) and _bet_min(code) <= last <= _bet_top(user_id):
+        _set_bet(user_id, code, last)
     if game == "coinflip":
         return build_coinflip_panel(user_id)
     if game == "slots":
@@ -17704,46 +17765,25 @@ def _dice_info() -> str:
     lines = []
     for label, pred, mlt in DICE_BETS.values():
         n = sum(1 for a in range(1, 7) for b in range(1, 7) if pred(a + b))
-        lines.append(f"-# **{label}** — {n}/36 ({n / 36 * 100:.1f}%) · pays **×{mlt}** · return {n / 36 * mlt * 100:.0f}%")
+        lines.append(f"-# {label}: {n / 36 * 100:.1f}% chance, pays ×{mlt}")
     return "\n".join(lines)
 
 def build_dice_panel(user_id: str, state: str = "bet", result: dict = None) -> list:
-    d           = data[user_id]
-    current_bet = d.get("_dice_bet", 0)
-    no_bet      = current_bet == 0
-    bet_line    = f"Bet: **◈ {current_bet:,}**" if current_bet else "Bet: *not set*"
+    pick, title = None, f"{_gi('dice')}Dice"
     if state == "bet":
-        content = (
-            f"### {_gi('dice')}Dice\n{bet_line}\n\n"
-            f"Two dice are rolled. Bet on the total:\n"
-            f"{_dice_info()}"
-        )
+        body = f"Two dice are rolled. Guess the total:\n{_dice_info()}"
     else:
-        d1, d2 = result["dice"]; total = d1 + d2
-        bet    = result["bet"]; won = result["won"]
-        pick   = DICE_BETS[result["pick"]][0]
-        payout = result["payout"]
-        head   = f"{emoji('check_mark')} You won!" if won else f"{emoji('cross_mark')} You lost!"
-        money_line = (f"**+◈ {payout - bet:,}**" if won else f"**-◈ {bet:,}**")
-        content = (
-            f"### {_gi('dice')}Dice — {head}\n"
-            f"{emoji('dice')} **{d1}** + {emoji('dice')} **{d2}** = **{total}**  ·  you bet **{pick}**\n\n"
-            f"{money_line} · Balance: **◈ {d['money']:,}**\n\n{bet_line}\n\n{_dice_info()}"
-        )
-    row_bets = {"type": 1, "components": [
-        {"type": 2, "style": 1, "label": f"{DICE_BETS[k][0]} (×{DICE_BETS[k][2]})",
-         "custom_id": f"gamble:dice:{k}:{user_id}", "disabled": no_bet}
-        for k in ("low", "seven", "high")
-    ]}
-    row_util = {"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "Change Bet", "custom_id": f"gamble:dice:setbet:{user_id}"},
-        {"type": 2, "style": 2, "label": "◀ Back",     "custom_id": f"gamble:back:{user_id}"},
-    ]}
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "dice"),
-        {"type": 14, "divider": True, "spacing": 1},
-        row_bets, row_util,
-    ]}]
+        d1, d2 = result["dice"]
+        pick   = result["pick"]
+        title += f": {emoji('check_mark')} You won!" if result["won"] else f": {emoji('cross_mark')} You lost"
+        body   = (f"## {d1} + {d2} = {d1 + d2}\nYou guessed **{DICE_BETS[pick][0]}**.\n"
+                  + (f"**+◈ {result['payout'] - result['bet']:,}**" if result["won"] else f"**-◈ {result['bet']:,}**")
+                  + f"\n\n{_dice_info()}")
+    ready = _bet_ready(user_id, "dice")
+    return _gamble_screen(user_id, "dice", "dice", title, body, [
+        {"type": 2, "style": 3 if k == pick or not pick else 2, "label": _again({"low": "Low", "seven": "Seven", "high": "High"}[k], k == pick),
+         "custom_id": f"gamble:dice:{k}:{user_id}", "disabled": not ready}
+        for k in ("low", "seven", "high")])
 
 # ── HIGH-LOW ──
 _HL_RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]  # index 0..12 == value 1..13
@@ -17769,134 +17809,57 @@ def _hl_multipliers(n: int) -> tuple[float, float]:
     return m(13 - n), m(n - 1)
 
 def build_highlow_panel(user_id: str, state: str = "draw", result: dict = None) -> list:
-    d           = data[user_id]
-    current_bet = d.get("_hl_bet", 0)
-    no_bet      = current_bet == 0
-    bet_line    = f"Bet: **◈ {current_bet:,}**" if current_bet else "Bet: *not set*"
-
+    d     = data[user_id]
+    title = f"{_gi('hearts_king', '`🔼`')}High-Low"
+    ready = _bet_ready(user_id, "hl")
+    deal  = {"type": 2, "style": 3, "label": "Deal a card", "emoji": emoji_partial("card_back"),
+             "custom_id": f"gamble:hl:draw:{user_id}", "disabled": not ready}
     if state == "result":
-        n = result["n"]; m = result["m"]
-        outcome = result["outcome"]; bet = result["bet"]; payout = result["payout"]
-        guess_lbl = "Higher" if result["guess"] == "hi" else "Lower"
+        outcome, bet = result["outcome"], result["bet"]
         if outcome == "win":
-            head, money = f"{emoji('check_mark')} You won!", f"**+◈ {payout - bet:,}**"
+            title, money = title + f": {emoji('check_mark')} You won!", f"**+◈ {result['payout'] - bet:,}**"
         elif outcome == "push":
-            head, money = f"{emoji('handshake')} Push — same card", f"Bet refunded"
+            title, money = title + f": {emoji('handshake')} Same card", "You get your bet back."
         else:
-            head, money = f"{emoji('cross_mark')} You lost!", f"**-◈ {bet:,}**"
-        content = (
-            f"### {_gi('hearts_king', '`🔼`')}High-Low — {head}\n"
-            f"You guessed **{guess_lbl}**\n"
-            f"**Card → next card**\n"
-            f"## {_hl_card(n, result.get('s', '♠'))}  ➜  {_hl_card(m, result.get('ms', '♠'))}\n\n"
-            f"{money} · Balance: **◈ {d['money']:,}**\n\n{bet_line}"
-        )
-        row_bets = {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Deal again", "emoji": emoji_partial("card_back"),
-             "custom_id": f"gamble:hl:draw:{user_id}", "disabled": no_bet},
-            {"type": 2, "style": 2, "label": "Change Bet",
-             "custom_id": f"gamble:hl:setbet:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"gamble:back:{user_id}"},
-        ]}
-        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            _gtop(content, "hearts_king"),
-            {"type": 14, "divider": True, "spacing": 1},
-            row_bets,
-        ]}]
-
+            title, money = title + f": {emoji('cross_mark')} You lost", f"**-◈ {bet:,}**"
+        body = (f"## {_hl_card(result['n'], result.get('s', '♠'))}  ➜  {_hl_card(result['m'], result.get('ms', '♠'))}\n"
+                f"You guessed **{'higher' if result['guess'] == 'hi' else 'lower'}**.\n{money}")
+        return _gamble_screen(user_id, "hl", "hearts_king", title, body, [dict(deal, label="Play again")])
     n = d.get("_hl_n")
     if state == "guess" and n:
         m_hi, m_lo = _hl_multipliers(n)
-        note = "-# Same card = push (bet refunded). The likelier side pays less."
-        content = (
-            f"### {_gi('hearts_king', '`🔼`')}High-Low\n{bet_line}\n\n"
-            f"**The card is**\n## {_hl_card(n, d.get('_hl_s', '♠'))}\n"
-            f"Will the next card be higher or lower?\n{note}"
-        )
-        row = {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": f"Higher (×{m_hi})", "emoji": emoji_partial("⬆️"),
-             "custom_id": f"gamble:hl:hi:{user_id}"},
-            {"type": 2, "style": 4, "label": f"Lower (×{m_lo})", "emoji": emoji_partial("⬇️"),
-             "custom_id": f"gamble:hl:lo:{user_id}"},
-        ]}
-        row_util = {"type": 1, "components": [
-            {"type": 2, "style": 1, "label": "Re-deal", "emoji": emoji_partial("refresh"), "custom_id": f"gamble:hl:draw:{user_id}"},
-            {"type": 2, "style": 2, "label": "Change Bet", "custom_id": f"gamble:hl:setbet:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back",     "custom_id": f"gamble:back:{user_id}"},
-        ]}
+        content = (f"### {title}\n## {_hl_card(n, d.get('_hl_s', '♠'))}\n"
+                   f"Will the next card be higher or lower?\n-# The likelier side pays less. Same card: you get your bet back.\n\n"
+                   f"{_bet_lines(user_id, 'hl')}")
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
             _gtop(content, "hearts_king"),
-            {"type": 14, "divider": True, "spacing": 1},
-            row, row_util,
-        ]}]
-
-    # state == "draw" — nothing dealt yet
-    content = (
-        f"### {_gi('hearts_king', '`🔼`')}High-Low\n{bet_line}\n\n"
-        f"A card (A–K) is drawn. Guess whether the **next** card is higher or lower.\n"
-        f"-# Longer odds pay more · same card refunds your bet."
-    )
-    row = {"type": 1, "components": [
-        {"type": 2, "style": 3, "label": "Deal", "emoji": emoji_partial("card_back"), "custom_id": f"gamble:hl:draw:{user_id}",
-         "disabled": no_bet},
-        {"type": 2, "style": 2, "label": "Change Bet", "custom_id": f"gamble:hl:setbet:{user_id}"},
-        {"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"gamble:back:{user_id}"},
-    ]}
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "hearts_king"),
-        {"type": 14, "divider": True, "spacing": 1},
-        row,
-    ]}]
+            {"type": 1, "components": [
+                {"type": 2, "style": 3, "label": f"Higher (×{m_hi})", "emoji": emoji_partial("⬆️"),
+                 "custom_id": f"gamble:hl:hi:{user_id}", "disabled": not ready},
+                {"type": 2, "style": 4, "label": f"Lower (×{m_lo})", "emoji": emoji_partial("⬇️"),
+                 "custom_id": f"gamble:hl:lo:{user_id}", "disabled": not ready}]},
+            {"type": 1, "components": [
+                {"type": 2, "style": 2, "label": "New card", "custom_id": f"gamble:hl:draw:{user_id}", "disabled": not ready},
+                {"type": 2, "style": 2, "label": "Other bet", "custom_id": f"gamble:hl:setbet:{user_id}"},
+                {"type": 2, "style": 2, "label": "Other games", "custom_id": f"gamble:back:{user_id}"}]}]}]
+    return _gamble_screen(user_id, "hl", "hearts_king", title,
+        "You see one card. Guess if the next one is higher or lower.\n"
+        "-# The less likely your guess, the more it pays. Same card: you get your bet back.", [deal])
 
 def build_coinflip_panel(user_id: str, state: str = "pick", result: dict = None) -> list:
-    d           = data[user_id]
-    current_bet = d.get("_cf_bet", 0)
-    last_pick   = d.get("_cf_last_pick")
-    no_bet      = current_bet == 0
-    bet_line    = f"Bet: **◈ {current_bet:,}**" if current_bet else "Bet: *not set*"
-    last_line   = (f"-# Last guess: **{'Heads' if last_pick == 'heads' else 'Tails'}**"
-                   if last_pick else "-# Last guess: **None**")
-
+    pick, title = None, f"{_gi('coinflip')}Coinflip"
+    odds = f"-# {COINFLIP_WIN_CHANCE * 100:g}% chance to win, pays ×{COINFLIP_PAYOUT:g}"
     if state == "pick":
-        content = (
-            f"### {_gi('coinflip')}Coinflip\n{last_line}\n{bet_line}\n\n"
-            f"Pick heads or tails — a win pays **{COINFLIP_PAYOUT:g}×** your bet.\n"
-            f"-# Win chance **{COINFLIP_WIN_CHANCE * 100:g}%**\n"
-            f"-# Set a bet first, then pick your side."
-        )
+        body = f"Heads or tails? Guess right and you win.\n{odds}"
     else:
-        won = result["won"]; bet = result["bet"]
-        flip = result["flip"]; pick = result["pick"]
-        flip_lbl = "Heads" if flip == "heads" else "Tails"
-        pick_lbl = "Heads" if pick == "heads" else "Tails"
-        if won:
-            content = (
-                f"### {_gi('coinflip')}Coinflip — {emoji('check_mark')} You won!\n"
-                f"**{flip_lbl}!** You picked **{pick_lbl}** — correct!\n\n"
-                f"**+◈ {result.get('payout', bet * 2) - bet:,}** · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-        else:
-            content = (
-                f"### {_gi('coinflip')}Coinflip — {emoji('cross_mark')} You lost!\n"
-                f"**{flip_lbl}!** You picked **{pick_lbl}** — wrong!\n\n"
-                f"**-◈ {bet:,}** · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "coinflip"),
-        {"type": 14, "divider": True, "spacing": 1},
-        {"type": 1, "components": [
-            {"type": 2, "style": 1, "label": "Heads",
-             "custom_id": f"gamble:cf:heads:{user_id}", "disabled": no_bet},
-            {"type": 2, "style": 1, "label": "Tails",
-             "custom_id": f"gamble:cf:tails:{user_id}", "disabled": no_bet},
-            {"type": 2, "style": 2, "label": "Change Bet",
-             "custom_id": f"gamble:cf:setbet:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back",
-             "custom_id": f"gamble:back:{user_id}"},
-        ]},
-    ]}]
+        won, bet, pick = result["won"], result["bet"], result["pick"]
+        title += f": {emoji('check_mark')} You won!" if won else f": {emoji('cross_mark')} You lost"
+        body   = (f"It's **{result['flip'].title()}**. You picked **{pick.title()}**.\n"
+                  + (f"**+◈ {result.get('payout', bet * 2) - bet:,}**" if won else f"**-◈ {bet:,}**") + f"\n{odds}")
+    ready = _bet_ready(user_id, "cf")
+    return _gamble_screen(user_id, "cf", "coinflip", title, body, [
+        {"type": 2, "style": 3 if k == pick or not pick else 2, "label": _again(k.title(), k == pick),
+         "custom_id": f"gamble:cf:{k}:{user_id}", "disabled": not ready} for k in ("heads", "tails")])
 
 def _slots_biome(user_id: str) -> str:
     """Which slots table the player has selected. Kept separate from the real
@@ -17962,16 +17925,16 @@ def _pct(p: float) -> str:
 def build_slots_chances_panel(user_id: str) -> list:
     o = _slots_odds()
     lines = [
-        f"{emoji('plus')} **Pair** (2 alike) — {_pct(o['pair_p'])} chance · pays **×{SLOT_PAIR_MULT}**",
-        f"{emoji('sparkles')} **Triple** (3 alike) — {_pct(o['triple_p'])} chance combined:",
+        f"{emoji('plus')} **Pair** (2 alike): {_pct(o['pair_p'])} chance, pays **×{SLOT_PAIR_MULT}**",
+        f"{emoji('sparkles')} **Triple** (3 alike): {_pct(o['triple_p'])} chance in total",
     ]
     for name, p, m in o["triples"]:
-        lines.append(f"-# {animal_emoji(name)}{animal_emoji(name)}{animal_emoji(name)} {name} — {_pct(p)} · ×{m}")
+        lines.append(f"-# {animal_emoji(name)}{animal_emoji(name)}{animal_emoji(name)} {name}: {_pct(p)}, ×{m}")
     content = (
-        f"### {_gi('slot_machine')}Slots — Matching Odds\n"
+        f"### {_gi('slot_machine')}Slots: the odds\n"
         + "\n".join(lines)
-        + f"\n\n-# Three reels of animals. Rarer animals appear less often and pay more. "
-          f"Long-run return ≈ {o['rtp'] * 100:.0f}% of your bets."
+        + f"\n\n-# Rarer animals show up less often and pay more. "
+          f"Over many spins you get back about {o['rtp'] * 100:.0f}% of what you bet."
     )
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         _gtop(content, "slot_machine"),
@@ -17983,225 +17946,84 @@ def build_slots_chances_panel(user_id: str) -> list:
     ]}]
 
 def build_slots_panel(user_id: str, state: str = "bet", result: dict = None) -> list:
-    d           = data[user_id]
-    current_bet = d.get("_slots_bet", 0)
-    no_bet      = current_bet == 0
-    bet_line = f"Bet: **◈ {current_bet:,}**" if current_bet else "Bet: *not set — use Change Bet*"
-    o = _slots_odds()
-    info = (f"-# Pair {_pct(o['pair_p'])} → ×{SLOT_PAIR_MULT} · "
-            f"Triple {_pct(o['triple_p'])} → up to ×{max(m for _, _, m in SLOT_REELS)}")
+    o     = _slots_odds()
+    title = f"{_gi('slot_machine')}Slots"
+    odds  = (f"-# Pair: {_pct(o['pair_p'])} chance, pays ×{SLOT_PAIR_MULT}\n"
+             f"-# Triple: {_pct(o['triple_p'])} chance, pays up to ×{max(m for _, _, m in SLOT_REELS)}")
     if state == "bet":
-        content = (
-            f"### {_gi('slot_machine')}Slots Machine\n"
-            f"Match animals on the reels — a pair or a triple wins.\n"
-            f"{info}\n\n"
-            f"Min bet: **◈ {_slots_min_bet():,}**  No max\n\n{bet_line}"
-        )
+        body = f"Three reels of animals. Two or three alike win.\n{odds}\n-# Lowest bet: ◈ {_slots_min_bet():,}"
     else:
-        reels = result["reels"]; bet = result["bet"]
-        payout = result["payout"]; kind = result["kind"]
-        reel_str = "  ".join(animal_emoji(r) for r in reels)
-        if kind == "triple":
-            outcome = f"{emoji('sparkles')} **Triple! +◈ {payout - bet:,}**"
-        elif kind == "pair":
-            outcome = f"{emoji('check_mark')} **Pair! +◈ {payout - bet:,}**"
-        else:
-            outcome = f"{emoji('cross_mark')} **No match. -◈ {bet:,}**"
-        content = (
-            f"### {_gi('slot_machine')}Slots Machine\n## {reel_str}\n\n"
-            f"{outcome}\nBalance: **◈ {d['money']:,}**\n\n"
-            f"{info}\n{bet_line}"
-        )
+        bet, payout, kind = result["bet"], result["payout"], result["kind"]
+        gain = payout - bet
+        title += f": {emoji('check_mark')} You won!" if kind != "none" else f": {emoji('cross_mark')} No match"
+        body = ("## " + "  ".join(animal_emoji(r) for r in result["reels"]) + "\n"
+                + {"triple": f"{emoji('sparkles')} Triple! ", "pair": "A pair! "}.get(kind, "")
+                + (f"**+◈ {gain:,}**" if gain >= 0 else f"**-◈ {-gain:,}**") + f"\n{odds}")
+    return _gamble_screen(user_id, "slots", "slot_machine", title, body, [
+        {"type": 2, "style": 3, "label": "Spin" if state == "bet" else "Play again", "emoji": emoji_partial("slot_machine"),
+         "custom_id": f"gamble:slots:spin:{user_id}", "disabled": not _bet_ready(user_id, "slots")}],
+        {"type": 2, "style": 2, "label": "All odds", "custom_id": f"gamble:slots:chances:{user_id}"})
+
+def build_roulette_panel(user_id: str, state: str = "bet", result: dict = None) -> list:
+    pick, title = None, f"{_gi('red_ball')}Roulette"
+    ico  = {"red": "red_ball", "black": "circle_black", "green": "green_ball"}
+    odds = "\n".join(f"-# {k.title()}: {ROULETTE_BET_TYPES[k][1]}% chance, pays ×{ROULETTE_BET_TYPES[k][2]}" for k in ROULETTE_COLORS)
+    if state == "bet":
+        body = f"Guess the color the ball lands on.\n{odds}"
+    else:
+        color, pick, bet = result["color"], result["pick"], result["bet"]
+        title += f": {emoji('check_mark')} You won!" if result["won"] else f": {emoji('cross_mark')} You lost"
+        body   = (f"It's {emoji(ico[color])} **{color.title()}**. You picked **{pick.title()}**.\n"
+                  + (f"**+◈ {result['payout'] - bet:,}**" if result["won"] else f"**-◈ {bet:,}**") + f"\n{odds}")
+    ready = _bet_ready(user_id, "rl")
+    return _gamble_screen(user_id, "rl", "red_ball", title, body, [
+        {"type": 2, "style": 3 if k == pick else 1 if not pick else 2, "label": _again(k.title(), k == pick), "emoji": emoji_partial(ico[k]),
+         "custom_id": f"gamble:rl:{k}:{user_id}", "disabled": not ready} for k in ROULETTE_COLORS])
+
+def build_blackjack_panel(user_id: str) -> list:
+    st    = _bj_state.get(user_id)
+    icon  = "badge_blackjack_dealer_gold"
+    title = f"{_gi(icon, '`🃏`')}Blackjack"
+    deal  = {"type": 2, "style": 3, "label": "Deal the cards", "emoji": emoji_partial("card_back"),
+             "custom_id": f"gamble:bj:deal:{user_id}", "disabled": not _bet_ready(user_id, "bj")}
+    if not st:
+        return _gamble_screen(user_id, "bj", icon, title,
+            "Get closer to 21 than the dealer. Go over 21 and you lose your bet.\n"
+            "-# A win pays ×2, 21 with your first two cards pays ×2.5.\n-# The dealer stops at 17.", [deal])
+    mine = f"**Your hand: {_bj_hand_value(st['player'])}**\n## {_bj_hand_str(st['player'])}\n"
+    if st.get("done"):
+        net  = st.get("net", 0)
+        body = (mine + f"**Dealer: {_bj_hand_value(st['dealer'])}**\n## {_bj_hand_str(st['dealer'])}\n"
+                + (f"**+◈ {net:,}**" if net > 0 else f"**-◈ {-net:,}**" if net < 0 else "You get your bet back."))
+        return _gamble_screen(user_id, "bj", icon, f"{title}: {st.get('outcome', '')}", body, [dict(deal, label="Play again")])
+    hid = st.get("hid", "")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "slot_machine"),
-        {"type": 14, "divider": True, "spacing": 1},
+        _gtop(f"### {title}\n{mine}**Dealer**\n## {_bj_hand_str(st['dealer'], hide_second=True)}\n"
+              f"Bet: **◈ {st['bet']:,}** · Balance: **◈ {data[user_id]['money']:,}**\n"
+              f"-# Hit: take a card. Stand: stop and let the dealer play.", icon),
         {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Roll!", "emoji": emoji_partial("slot_machine"),
-             "custom_id": f"gamble:slots:spin:{user_id}", "disabled": no_bet},
-            {"type": 2, "style": 2, "label": "Change Bet",
-             "custom_id": f"gamble:slots:setbet:{user_id}"},
-            {"type": 2, "style": 1, "label": "Odds",
-             "custom_id": f"gamble:slots:chances:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back",
-             "custom_id": f"gamble:back:{user_id}"},
+            {"type": 2, "style": 3, "label": "Hit",   "custom_id": f"gamble:bj:hit:{hid}:{user_id}"},
+            {"type": 2, "style": 1, "label": "Stand", "custom_id": f"gamble:bj:stand:{hid}:{user_id}"},
         ]},
     ]}]
 
-def build_roulette_panel(user_id: str, state: str = "bet", result: dict = None) -> list:
-    d           = data[user_id]
-    current_bet = d.get("_roulette_bet", 0)
-    last_pick   = d.get("_roulette_pick")
-    no_bet      = current_bet == 0
-    bet_line    = f"Bet: **◈ {current_bet:,}**" if current_bet else "Bet: *not set*"
-    last_line   = (f"-# Last bet: **{ROULETTE_BET_TYPES[last_pick][0]}**"
-                   if last_pick else "-# Last bet: **None**")
-    _rl_style = {"red": 4, "black": 2, "green": 3}
-    row_colors = {"type": 1, "components": [
-        {"type": 2, "style": _rl_style[k],
-         "label": f"{ROULETTE_BET_TYPES[k][0]} (×{ROULETTE_BET_TYPES[k][2]})",
-         "custom_id": f"gamble:rl:{k}:{user_id}", "disabled": no_bet}
-        for k in ROULETTE_COLORS
-    ]}
-    row_util = {"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "Change Bet", "custom_id": f"gamble:rl:setbet:{user_id}"},
-        {"type": 2, "style": 2, "label": "◀ Back",     "custom_id": f"gamble:back:{user_id}"},
-    ]}
-    _odds = "  ·  ".join(
-        f"{ROULETTE_BET_TYPES[k][0]} {ROULETTE_BET_TYPES[k][1]}% → ×{ROULETTE_BET_TYPES[k][2]}"
-        for k in ROULETTE_COLORS
-    )
-    if state == "bet":
-        content = (
-            f"### {_gi('red_ball')}Roulette\n{last_line}\n{bet_line}\n\n"
-            f"Pick where the ball lands:\n"
-            f"-# {_odds}"
-        )
-    else:
-        color = result["color"]; pick = result["pick"]
-        bet = result["bet"]; won = result["won"]; payout = result["payout"]
-        color_ico = {"red": emoji('red_ball'), "black": emoji('circle_black'), "green": emoji('green_ball')}.get(color, emoji('circle_white'))
-        pick_lbl  = ROULETTE_BET_TYPES.get(pick, (pick,))[0]
-        if won:
-            content = (
-                f"### {_gi('red_ball')}Roulette — {emoji('check_mark')} You won!\n"
-                f"Result: **{color_ico} {color.title()}** — You bet **{pick_lbl}**\n\n"
-                f"**+◈ {payout - bet:,}** · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-        else:
-            content = (
-                f"### {_gi('red_ball')}Roulette — {emoji('cross_mark')} You lost!\n"
-                f"Result: **{color_ico} {color.title()}** — You bet **{pick_lbl}**\n\n"
-                f"**-◈ {bet:,}** · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "red_ball"),
-        {"type": 14, "divider": True, "spacing": 1},
-        row_colors, row_util,
-    ]}]
-
-def build_blackjack_panel(user_id: str) -> list:
-    st = _bj_state.get(user_id)
-    d  = data[user_id]
-    _std = d.get("_bj_bet", 0)
-    bj_bet_line = f"Bet: **\u25c8 {_std:,}**" if _std else "Bet: *not set \u2014 use Change Bet*"
-    if not st:
-        content = (
-            f"### {_gi('badge_blackjack_dealer_gold', '`🃏`')}Blackjack\nBalance: **◈ {d['money']:,}**\n\n"
-            f"Get closer to 21 than the dealer without busting.\n"
-            f"**Bust = lose your entire bet.**\n\n"
-            f"{bj_bet_line}\n"
-            f"-# Dealer stands on 17 · Blackjack pays ×2.5"
-        )
-        return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-            _gtop(content, "badge_blackjack_dealer_gold"),
-            {"type": 14, "divider": True, "spacing": 1},
-            {"type": 1, "components": [
-                {"type": 2, "style": 3, "label": "Deal" if _std else "Place Bet & Deal", "emoji": emoji_partial("card_back"),
-                 "custom_id": f"gamble:bj:deal:{user_id}"},
-                {"type": 2, "style": 2, "label": "Change Bet",
-                 "custom_id": f"gamble:bj:setbet:{user_id}"},
-                {"type": 2, "style": 2, "label": "◀ Back",
-                 "custom_id": f"gamble:back:{user_id}"},
-            ]},
-        ]}]
-    player_val = _bj_hand_value(st["player"])
-    dealer_val = _bj_hand_value(st["dealer"])
-    bet        = st["bet"]
-    done       = st.get("done", False)
-    if not done:
-        content = (
-            f"### {_gi('badge_blackjack_dealer_gold', '`🃏`')}Blackjack · Bet: **◈ {bet:,}**\n\n"
-            f"**Your hand** — **{player_val}**\n## {_bj_hand_str(st['player'])}\n"
-            f"**Dealer**\n## {_bj_hand_str(st['dealer'], hide_second=True)}\n"
-            f"-# Balance: **◈ {d['money']:,}**"
-        )
-        _hid = st.get("hid", "")
-        action_row = {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": "Hit",   "custom_id": f"gamble:bj:hit:{_hid}:{user_id}"},
-            {"type": 2, "style": 1, "label": "Stand", "custom_id": f"gamble:bj:stand:{_hid}:{user_id}"},
-        ]}
-    else:
-        outcome = st.get("outcome", "")
-        net     = st.get("net", 0)
-        sign    = "+" if net >= 0 else ""
-        content = (
-            f"### {_gi('badge_blackjack_dealer_gold', '`🃏`')}Blackjack · {outcome}\n\n"
-            f"**Your hand** — **{player_val}**\n## {_bj_hand_str(st['player'])}\n"
-            f"**Dealer** — **{dealer_val}**\n## {_bj_hand_str(st['dealer'])}\n\n"
-            f"**{sign}◈ {net:,}** · Balance: **◈ {d['money']:,}**"
-        )
-        action_row = {"type": 1, "components": [
-            {"type": 2, "style": 3, "label": f"Play Again (\u25c8 {_std:,})" if _std else "Play Again", "emoji": emoji_partial("card_back"),
-             "custom_id": f"gamble:bj:deal:{user_id}"},
-            {"type": 2, "style": 2, "label": "Change Bet",
-             "custom_id": f"gamble:bj:setbet:{user_id}"},
-            {"type": 2, "style": 2, "label": "◀ Back",
-             "custom_id": f"gamble:back:{user_id}"},
-        ]}
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "badge_blackjack_dealer_gold"),
-        {"type": 14, "divider": True, "spacing": 1},
-        action_row,
-    ]}]
-
 def build_rps_panel(user_id: str, state: str = "pick", result: dict = None) -> list:
-    d           = data[user_id]
-    current_bet = d.get("_rps_bet", 0)
-    last_pick   = d.get("_rps_last_pick")
-    no_bet      = current_bet == 0
-    bet_line    = f"Bet: **◈ {current_bet:,}**" if current_bet else "Bet: *not set*"
-    last_line   = (f"-# Last pick: **{RPS_CHOICES.get(last_pick,'?')} {last_pick.title()}**"
-                   if last_pick else "-# Last pick: **None**")
-    row_picks = {"type": 1, "components": [
-        {"type": 2, "style": 1, "label": "Rock", "emoji": emoji_partial("raised_fist"),
-         "custom_id": f"gamble:rps:rock:{user_id}",     "disabled": no_bet},
-        {"type": 2, "style": 1, "label": "Paper", "emoji": emoji_partial("raised_hand_with_fingers_splayed"),
-         "custom_id": f"gamble:rps:paper:{user_id}",    "disabled": no_bet},
-        {"type": 2, "style": 1, "label": "Scissors", "emoji": emoji_partial("victory_hand"),
-         "custom_id": f"gamble:rps:scissors:{user_id}", "disabled": no_bet},
-    ]}
-    row_util = {"type": 1, "components": [
-        {"type": 2, "style": 2, "label": "Change Bet", "custom_id": f"gamble:rps:setbet:{user_id}"},
-        {"type": 2, "style": 2, "label": "◀ Back",     "custom_id": f"gamble:back:{user_id}"},
-    ]}
+    pick, title = None, f"{_gi('raised_fist', '`✊`')}Rock Paper Scissors"
+    odds = f"-# Win {RPS_ODDS[0]}% (pays ×{RPS_PAYOUT:g}), tie {RPS_ODDS[1]}% (bet back), loss {RPS_ODDS[2]}%"
     if state == "pick":
-        content = (
-            f"### {_gi('raised_fist', '`✊`')}Rock Paper Scissors\n{last_line}\n{bet_line}\n\n"
-            f"Beat the bot to win **{RPS_PAYOUT:g}×** your bet!\n"
-            f"-# Win **{RPS_ODDS[0]}%** · Tie **{RPS_ODDS[1]}%** (bet refunded) · Loss **{RPS_ODDS[2]}%**"
-        )
+        body = f"Beat the bot to win.\n{odds}"
     else:
-        pick = result["pick"]; bot_pick = result["bot_pick"]
-        bet  = result["bet"];  outcome  = result["outcome"]
-        p_ico = RPS_CHOICES.get(pick, "?"); b_ico = RPS_CHOICES.get(bot_pick, "?")
-        if outcome == "win":
-            content = (
-                f"### {_gi('raised_fist', '`✊`')}RPS — {emoji('check_mark')} You won!\n"
-                f"You: **{p_ico} {pick.title()}** vs Bot: **{b_ico} {bot_pick.title()}**\n\n"
-                f"**+◈ {result.get('payout', bet * 2) - bet:,}** · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-        elif outcome == "tie":
-            content = (
-                f"### {_gi('raised_fist', '`✊`')}RPS — {emoji('handshake')} Tie!\n"
-                f"You: **{p_ico} {pick.title()}** vs Bot: **{b_ico} {bot_pick.title()}**\n\n"
-                f"Bet refunded · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-        else:
-            content = (
-                f"### {_gi('raised_fist', '`✊`')}RPS — {emoji('cross_mark')} You lost!\n"
-                f"You: **{p_ico} {pick.title()}** vs Bot: **{b_ico} {bot_pick.title()}**\n\n"
-                f"**-◈ {bet:,}** · Balance: **◈ {d['money']:,}**\n\n"
-                f"{last_line}\n{bet_line}"
-            )
-    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        _gtop(content, "raised_fist"),
-        {"type": 14, "divider": True, "spacing": 1},
-        row_picks, row_util,
-    ]}]
+        pick, bot_pick, bet, outcome = result["pick"], result["bot_pick"], result["bet"], result["outcome"]
+        title += {"win": f": {emoji('check_mark')} You won!", "tie": f": {emoji('handshake')} Tie"}.get(
+            outcome, f": {emoji('cross_mark')} You lost")
+        body = (f"You: {RPS_CHOICES[pick]} **{pick.title()}** · Bot: {RPS_CHOICES[bot_pick]} **{bot_pick.title()}**\n"
+                + {"win": f"**+◈ {result.get('payout', bet * 2) - bet:,}**", "tie": "You get your bet back."}.get(outcome, f"**-◈ {bet:,}**")
+                + f"\n{odds}")
+    ready = _bet_ready(user_id, "rps")
+    return _gamble_screen(user_id, "rps", "raised_fist", title, body, [
+        {"type": 2, "style": 3 if k == pick or not pick else 2, "label": _again(k.title(), k == pick), "emoji": emoji_partial(e),
+         "custom_id": f"gamble:rps:{k}:{user_id}", "disabled": not ready}
+        for k, e in (("rock", "raised_fist"), ("paper", "raised_hand_with_fingers_splayed"), ("scissors", "victory_hand"))])
 
 # ─────────────────────────────────────────────
 # HELP PANEL
@@ -20831,7 +20653,7 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
         return True
     if a == "gw":
         return True       # the click's own ephemeral answer, or a modal
-    if a == "gamble" and c in ("setbet", "deal"):
+    if a == "gamble" and (c == "setbet" or c == "deal" and not (data.get(parts[-1]) or {}).get("_bj_bet")):
         return True
     if a == "suggestion" and b in ("agree", "neutral", "disagree"):
         return True
@@ -23871,7 +23693,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         init_user(owner_id)
 
         no_cd_subs  = {"back", "game_select", "menu", "warn"}
-        no_cd_subs2 = {"setbet", "chances"}   # (bj "setbet" is action=parts[2] too)   # views / config, not a wager
+        no_cd_subs2 = {"setbet", "chances", "q"}   # (bj "setbet" is action=parts[2] too)   # views / config, not a wager
         _sub2      = parts[2] if len(parts) > 2 else ""
         _is_wager  = parts[1] not in no_cd_subs and _sub2 not in no_cd_subs2
         if _is_wager:
@@ -23891,8 +23713,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 mark_user_dirty(owner_id)
 
         # A bet stored before a level reset (or a cap change) must not slip past the cap.
-        _bet_keys = {"cf": "_cf_bet", "rl": "_roulette_bet", "rps": "_rps_bet",
-                     "dice": "_dice_bet", "hl": "_hl_bet", "slots": "_slots_bet", "bj": "_bj_bet"}
+        _bet_keys = _BET_KEYS
         # (Blackjack's hit / stand play on with a stake that passed the cap when it was dealt.)
         if _is_wager and parts[1] in _bet_keys and not (parts[1] == "bj" and _sub2 != "deal"):
             _cap = gamble_max_bet(owner_id)
@@ -23903,6 +23724,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
         if parts[1] == "back":
             await smart_update_v2(interaction, build_gamble_menu(owner_id))
+            return
+
+        if _sub2 == "q" and parts[1] in _BET_KEYS:                        # a bet amount button: gamble:<game>:q:<amount>:<uid>
+            await _gamble_new_bet(interaction, owner_id, parts[1], int(parts[3]))
             return
 
         if parts[1] == "warn":
@@ -23958,7 +23783,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if parts[1] == "slots":
             sub = parts[2]
             if sub == "setbet":
-                await interaction.response.send_modal(SetBetModal(owner_id, "slots", _slots_min_bet()))
+                await interaction.response.send_modal(SetBetModal(owner_id, "slots"))
                 return
             if sub == "chances":
                 await smart_update_v2(interaction, build_slots_chances_panel(owner_id))
@@ -24161,7 +23986,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     await send_ephemeral_v2(interaction,
                         f"{emoji('cross_mark')} Finish your current hand first.", 0xE74C3C)
                     return
-                await interaction.response.send_modal(BlackjackBetModal(owner_id))
+                await interaction.response.send_modal(SetBetModal(owner_id, "bj"))
                 return
             if action == "deal":
                 cur = _bj_state.get(owner_id)
@@ -24170,7 +23995,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     return
                 bet = data[owner_id].get("_bj_bet", 0)
                 if not bet:
-                    await interaction.response.send_modal(BlackjackBetModal(owner_id))   # first time: ask once
+                    await interaction.response.send_modal(SetBetModal(owner_id, "bj"))   # first time: ask once
                     return
                 await _bj_deal(interaction, owner_id, bet)
                 return
@@ -24208,7 +24033,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                             )
                         elif p_val == d_val:
                             add_money(owner_id, bet, "blackjack: tie")
-                            st.update({"done": True, "outcome": f"{emoji('handshake')} Push!", "net": 0})
+                            st.update({"done": True, "outcome": f"{emoji('handshake')} Same total", "net": 0})
                         else:
                             st.update({"done": True, "outcome": f"{emoji('cross_mark')} Dealer wins.", "net": -bet})
             await smart_update_v2(interaction, build_blackjack_panel(owner_id))
@@ -24646,51 +24471,40 @@ class _V2Modal(discord.ui.Modal):
             pass
 
 
-class SetBetModal(_V2Modal, title="Set Your Bet"):
-    bet_input = discord.ui.TextInput(
-        label="Bet amount (◈)",
-        placeholder="e.g. 1000, 50K, 1M",
-        required=True,
-        max_length=20,
-    )
+async def _gamble_new_bet(interaction: discord.Interaction, user_id: str, code: str, amount: int | None) -> None:
+    """Remember a new bet and show the game with it. The game itself checks the bet again when it is played."""
+    cur, low, cap = _bj_state.get(user_id), _bet_min(code), gamble_max_bet(user_id)
+    if code == "bj" and cur and not cur.get("done"):
+        why = f"{emoji('cross_mark')} Finish your current hand first."
+    elif not amount or amount <= 0:
+        why = f"{emoji('cross_mark')} That's not an amount. Try `5000`, `50K` or `1M`."
+    elif amount < low:
+        why = f"{emoji('cross_mark')} The lowest bet here is ◈ {low:,}."
+    elif amount > cap:
+        why = _bet_cap_msg(cap, data[user_id].get("level", 1))
+    elif amount > data[user_id]["money"]:
+        why = f"{emoji('cross_mark')} You only have ◈ {data[user_id]['money']:,}."
+    else:
+        _set_bet(user_id, code, amount)
+        why = ""
+    if why:
+        await send_ephemeral_v2(interaction, why, 0xE74C3C)
+        return
+    await smart_update_v2(interaction, gamble_game_panel(user_id, next(g for g, i in GAMBLE_INFO.items() if i[2] == code)))
 
-    def __init__(self, user_id: str, game: str, min_bet: int = 1, max_bet: int = 0):
+
+class SetBetModal(_V2Modal, title="Choose your bet"):
+    def __init__(self, user_id: str, game: str):
         super().__init__()
-        self.user_id = str(user_id)
-        self.game    = game
-        self.min_bet = min_bet
-        # Every table is capped by the player's level (slots tables can be lower).
-        self.max_bet = gamble_max_bet(self.user_id)
-        self.bet_input.placeholder = (f"Min: ◈{min_bet:,} · " if min_bet else "") + f"Max: ◈{self.max_bet:,}"
+        self.user_id, self.game = str(user_id), game
+        self.bet_input = discord.ui.TextInput(label=f"From ◈ {_bet_min(game):,} to ◈ {max(_bet_min(game), _bet_top(self.user_id)):,}"[:45],
+                                              placeholder="e.g. 5000, 50K, 1M", max_length=20)
+        self.add_item(self.bet_input)
 
     async def on_submit(self, interaction: discord.Interaction):
         if not await _modal_gate(interaction, self.user_id):
             return
-        parsed = parse_amount(self.bet_input.value)
-        if not parsed or parsed <= 0:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Invalid amount.", 0xE74C3C)
-            return
-        if parsed > data[self.user_id]["money"]:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Not enough ◈.", 0xE74C3C)
-            return
-        if self.min_bet and parsed < self.min_bet:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Minimum bet is ◈ {self.min_bet:,}.", 0xE74C3C)
-            return
-        if self.max_bet and parsed > self.max_bet:
-            await send_ephemeral_v2(interaction, _bet_cap_msg(self.max_bet, data[self.user_id].get("level", 1)), 0xE74C3C)
-            return
-        key_map = {"cf": "_cf_bet", "slots": "_slots_bet", "rl": "_roulette_bet",
-                   "rps": "_rps_bet", "dice": "_dice_bet", "hl": "_hl_bet"}
-        data[self.user_id][key_map[self.game]] = parsed
-        builders = {
-            "cf":    lambda: build_coinflip_panel(self.user_id),
-            "slots": lambda: build_slots_panel(self.user_id),
-            "rl":    lambda: build_roulette_panel(self.user_id),
-            "rps":   lambda: build_rps_panel(self.user_id),
-            "dice":  lambda: build_dice_panel(self.user_id),
-            "hl":    lambda: build_highlow_panel(self.user_id),
-        }
-        await smart_update_v2(interaction, builders[self.game]())
+        await _gamble_new_bet(interaction, self.user_id, self.game, parse_amount(self.bet_input.value))
 
 class CrateBuyModal(_V2Modal, title="Buy Crates"):
     qty_input = discord.ui.TextInput(
@@ -25103,7 +24917,7 @@ class BanAppealModal(_V2Modal, title="Submit a Ban Appeal"):
 
 async def _bj_deal(interaction: discord.Interaction, user_id: str, bet: int) -> None:
     """Deal a blackjack hand for `bet` (already validated as a positive int).
-    Shared by the Deal / Play Again buttons, which reuse the stored standard bet."""
+    Shared by the Deal and Play again buttons, which reuse the remembered bet."""
     cur = _bj_state.get(user_id)
     if cur and not cur.get("done"):
         await send_ephemeral_v2(interaction,
@@ -25150,7 +24964,7 @@ async def _bj_deal(interaction: discord.Interaction, user_id: str, bet: int) -> 
             if st and st.get("hid") == hid and not st.get("done"):
                 if p_bj and d_bj:
                     add_money(user_id, bet, "blackjack: push (both 21)")
-                    st.update({"done": True, "outcome": f"{emoji('handshake')} Push — both blackjack", "net": 0})
+                    st.update({"done": True, "outcome": f"{emoji('handshake')} Both have blackjack", "net": 0})
                 elif p_bj:
                     payout = gamble_cap_payout(user_id, bet, int(bet * 2.5))
                     add_money(user_id, payout, "blackjack: 21")
@@ -25162,40 +24976,6 @@ async def _bj_deal(interaction: discord.Interaction, user_id: str, bet: int) -> 
                     st.update({"done": True, "outcome": f"{emoji('cross_mark')} Dealer blackjack", "net": -bet})
 
     await smart_update_v2(interaction, build_blackjack_panel(user_id))
-
-class BlackjackBetModal(_V2Modal, title="Blackjack — Set Your Bet"):
-    bet_input = discord.ui.TextInput(
-        label="Bet amount (◈)",
-        placeholder="e.g. 1000, 50K, 1M",
-        required=True,
-        max_length=20,
-    )
-
-    def __init__(self, user_id: str):
-        super().__init__()
-        self.user_id = str(user_id)
-        self.bet_input.placeholder = "e.g. 1000, 50K, 1M"
-
-    async def on_submit(self, interaction: discord.Interaction):
-        if not await _modal_gate(interaction, self.user_id):
-            return
-        parsed = parse_amount(self.bet_input.value)
-        if not parsed or parsed <= 0:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Invalid amount.", 0xE74C3C)
-            return
-
-        cur = _bj_state.get(self.user_id)
-        if cur and not cur.get("done"):
-            await send_ephemeral_v2(interaction,
-                f"{emoji('cross_mark')} Finish your current hand first.", 0xE74C3C)
-            return
-        _cap = gamble_max_bet(self.user_id)
-        if parsed > _cap:
-            await send_ephemeral_v2(interaction, _bet_cap_msg(_cap, data[self.user_id].get("level", 1)), 0xE74C3C)
-            return
-        # Standard bet: remembered, so Deal / Play Again never ask again.
-        data[self.user_id]["_bj_bet"] = parsed
-        await smart_update_v2(interaction, build_blackjack_panel(self.user_id))
 
 _VERDICT_LABELS = {"agree": f"{emoji('check_mark')} Agreed", "neutral": "`➖` Neutral", "disagree": f"{emoji('cross_mark')} Disagreed"}
 _VERDICT_COLORS = {"agree": 0x2ECC71,   "neutral": 0x95A5A6,    "disagree": 0xE74C3C}
@@ -28979,41 +28759,16 @@ async def lottery_cmd(interaction: discord.Interaction):
     await send_v2_followup(interaction, build_lottery_components(user_id))
     await check_everything(interaction, user_id)
 
-# /gamble is a group so every game is its own searchable command: people type
-# "blackjack" or "coinflip" into Discord's command picker, not "gamble".
-gamble_group = app_commands.Group(
-    name="gamble",
-    description="Casino games — blackjack, coinflip, slots, roulette and more",
-    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
-    allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
-)
-
-@gamble_group.command(name="menu", description="Pick a casino game from the gamble hub")
-async def gamble_menu_cmd(interaction: discord.Interaction):
+@bot.tree.command(name="gamble", description="Play blackjack, coinflip, slots, roulette and more")
+@app_commands.describe(game="Go straight to a game")
+@app_commands.choices(game=[app_commands.Choice(name=i[0], value=g) for g, i in GAMBLE_INFO.items()])
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+async def gamble_cmd(interaction: discord.Interaction, game: str = ""):
     user_id = await _common_init(interaction)
     if not user_id: return
-    await send_v2_followup(interaction, build_gamble_menu(user_id))
+    await send_v2_followup(interaction, gamble_game_panel(user_id, game) or build_gamble_menu(user_id))
     await check_everything(interaction, user_id)
-
-def _register_gamble_game(game: str, blurb: str) -> None:
-    async def _cmd(interaction: discord.Interaction):
-        user_id = await _common_init(interaction)
-        if not user_id: return
-        await send_v2_followup(interaction, gamble_game_panel(user_id, game))
-        await check_everything(interaction, user_id)
-    _cmd.__name__ = f"gamble_{game}_cmd"
-    gamble_group.command(name=game, description=blurb)(_cmd)
-
-for _g, _b in (("blackjack", "Play blackjack — beat the dealer to 21"),
-               ("coinflip",  "Flip a coin — double or nothing"),
-               ("slots",     "Spin the slot machine — match animals on the reels"),
-               ("roulette",  "Play roulette — bet on Red, Black or Green"),
-               ("rps",       "Play rock paper scissors against the bot"),
-               ("dice",      "Roll two dice — bet Low, Seven or High"),
-               ("highlow",   "Play high-low — guess if the next card is higher or lower")):
-    _register_gamble_game(_g, _b)
-
-bot.tree.add_command(gamble_group)
 
 @bot.tree.command(name="suggest", description="Make a suggestion for Idle Hunter")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)

@@ -27,7 +27,7 @@ import app                         # noqa: E402
 import game_data as gd             # noqa: E402
 
 run = tt.run
-U = "g1"
+U = "300000000000000611"
 
 
 def test_coinflip_and_rps_have_a_house_edge():
@@ -65,10 +65,19 @@ def test_profit_per_wager_is_capped():
 def test_all_in_on_green_is_no_longer_possible():
     tt._reset()
     tt._mk_user(U, money=1_000_000_000)
-    async def modal():
-        return app.SetBetModal(U, "rl")
-    m = run(modal())
-    assert m.max_bet < 1_000_000_000 and m.max_bet == app.gamble_max_bet(U)
+    import test_races as tr
+    cap = app.gamble_max_bet(U)
+    assert cap < 1_000_000_000
+    async def modal(text):
+        m = app.SetBetModal(U, "rl")
+        m.bet_input._value = text
+        await m.on_submit(tr.FakeInteraction(U, "x"))
+    with tr.Harness() as h:
+        run(modal("1B"))
+        run(modal(str(cap + 1)))
+        assert len(h.ephemerals) == 2 and not app.data[U].get("_roulette_bet")
+        run(modal(str(cap)))
+    assert app.data[U]["_roulette_bet"] == cap
 
 
 def test_small_accounts_keep_a_playable_floor():

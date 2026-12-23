@@ -361,7 +361,7 @@ def test_blackjack_standard_bet_is_stored_and_reused():
     app._bj_state.pop(uid, None)
     with Harness():
         async def go():
-            m = app.BlackjackBetModal(uid)
+            m = app.SetBetModal(uid, "bj")
             m.bet_input._value = "500"
             await m.on_submit(FakeInteraction(uid, "x"))
         run(go())

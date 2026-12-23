@@ -44,14 +44,14 @@ Invite the bot to your server or install it as a user app, then run any command 
 | `/equip` | Equip your tools, ammo, and vehicle |
 | `/idle` | Manage your idle workers |
 | `/daily` | Claim your daily reward |
-| `/tribe` | View or manage your tribe |
+| `/tribe` | Your tribe: invite, manage, expedition, server goal; or create or find one |
 | `/prestige` | Reset for a permanent boost multiplier |
 | `/inventory` | Your bag: caught animals, what they're worth, Sell All |
 | `/showcmd` | Bot admins: post any command's help card in the current chat |
 | `/balance` | See your money and gems (or another player's) |
 | `/profile` | View your profile and statistics |
 | `/leaderboard` | View global rankings |
-| `/gamble blackjack` · `coinflip` · `slots` · `roulette` · `rps` · `dice` · `highlow` · `menu` | Every casino game is its own command |
+| `/gamble` | Coinflip, slots, blackjack, roulette, dice, high-low and rock paper scissors. `game:` opens one directly |
 | `/lottery` | Buy tickets for the daily draw |
 | `/gift` | Send money or gems to another player |
 | `/record` | View your catch record book |
