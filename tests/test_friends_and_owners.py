@@ -628,7 +628,7 @@ def test_friendly_duel_from_level_1_but_stakes_from_level_5():
     assert app._fd_check_challenge(A, B, 0) == "" and app._fd_check_challenge(B, A, 0) == ""
     assert "level 5" in app._fd_check_challenge(A, B, 1000) and "level 5" in app._fd_check_challenge(B, A, 1000)
     hub = _blob(app.build_fight_hub(A))
-    assert f"fight:hub:pick:{A}" in hub and "from level 5" in hub
+    assert f"fight:hub:pick:{A}" in hub and "Until level 5 your duels are practice" in hub
     for a, b in ((A, B), (B, A)):
         t = _blob(app.build_fight_stake(a, b))
         assert f"fight:go:{b}:0:{a}" in t and "fight:custom" not in t and t.count("fight:go") == 1 and "◈" not in t
