@@ -130,6 +130,29 @@ def test_low_level_players_only_get_reachable_rarities_crates_and_tools():
         assert gd.BIOME_TOOL_TIER[q["requires"]["biome"]] <= 2
 
 
+def test_newcomers_only_get_daily_quests_they_can_do_that_day():
+    blocked = {"perfect_catch", "catch_rarity", "use_ammo", "open_crate_any", "open_crate_tier", "drop_crate",
+               "collect_idle", "earn_xp", "use_tool_tier"}
+    assert gd.STARTER_QUEST_IDS <= {t["id"] for t in gd.QUEST_TEMPLATES} and not gd.STARTER_QUEST_IDS & blocked
+    seen = set()
+    for i in range(150):
+        lvl = 1 + i % 9
+        qs = gd.roll_daily_quests(lvl, [], 2, explore=bool(i % 2))
+        assert len({q["template"] for q in qs}) == gd.QUESTS_PER_DAY
+        for q in qs:
+            seen.add(q["template"])
+            if q["requires"].get("animal"):
+                assert gd.ANIMAL_DATA[q["requires"]["animal"]]["rarity"] == "common", q
+            assert q["requires"].get("biome", "village") == "village"
+            assert q["requires"].get("mode") != "explore" or i % 2
+    assert seen == gd.STARTER_QUEST_IDS
+    # a queue full of unclaimed starter quests still gets three new ones
+    assert len(gd.roll_daily_quests(3, sorted(gd.STARTER_QUEST_IDS)[:7], 2, explore=False)) == gd.QUESTS_PER_DAY
+    # from level 10 the whole pool is back
+    later = {q["template"] for _ in range(300) for q in gd.roll_daily_quests(10, [], 2, explore=False)}
+    assert later & blocked
+
+
 def test_meta_and_daily_claim_targets_are_reachable():
     for lvl in (1, 50, 200, 500, 1000):
         by_id = {t["id"]: gd.generate_quest(t, lvl, tool_tier=19) for t in gd.QUEST_TEMPLATES}

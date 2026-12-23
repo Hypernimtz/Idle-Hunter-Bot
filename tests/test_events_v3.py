@@ -517,6 +517,12 @@ def test_explorer_monday_halves_travel_and_nothing_else():
         app.current_theme = real
 
 
+def test_event_tokens_have_a_proper_plural():
+    names = {app._token_name(s) for s in app.ED.EVENT_SPECS.values()}
+    assert "firewood" in names and "clues" in names and "firewoods" not in names
+    assert app._token_name({"token": ("Clues", "clue")}, 1) == "clue"
+
+
 def test_training_tuesday_bonus_stops_after_forty_hunts():
     _reset()
     real = _theme(1)

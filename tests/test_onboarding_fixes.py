@@ -330,6 +330,160 @@ def test_rookie_goals_and_hunters_path_are_one_track():
     assert app.hunters_path_current_step(U) == 1
 
 
+def test_the_track_never_waits_on_a_level_and_reordering_kept_every_reward():
+    keys = [s["key"] for s in gd.HUNTERS_PATH_STEPS]
+    assert keys[-3:] == ["travel", "catch_new_region", "myth_lead"] and len(set(keys)) == 12
+    # the old order, with someone who had finished everything up to "travel" (also travel itself) and been paid for it
+    old = ["buy_tool", "hunt_with_tool", "claim_daily", "complete_quest", "discover_5", "open_crate", "travel"]
+    d = tt._mk_user(U, level=11, money=0)
+    d["hunters_path"] = {"completed": False, "rewarded": list(old)}
+    d["owned_tools"], d["last_daily_date"], d["guide_seen"] = ["Bare Hands", "Slingshot"], "2026-12-01", ["village", "forest"]
+    d["record"] = {a: 1 for a in gd.BIOME_ANIMALS["village"][:5]}
+    d["stats"].update(tools_used=["Slingshot"], first_quest_claim_ts=1, crates_opened=1)
+    d["stats"].pop("first_rare_ts", None)
+    d["gems"] = 0
+    out = app.hunters_path_maybe_complete(U)
+    assert out["newly_done"] == [] and d["gems"] == 0 and d["money"] == 0            # nothing paid twice
+    assert app.hunters_path_myths_allowed(U)                                         # they had Mythicals already: still do
+    o = app.beginner_objective(U)
+    assert o["step"]["key"] == "start_camp" and o["index"] == 7                      # still "7/12", not a step back
+    assert "5,000" in o["hint"] and o["go"] == f"hunt:again:{U}"                     # can't pay for it yet: hunt
+    d["money"] = 5000
+    assert app.beginner_objective(U)["go"] == f"nav:idle:{U}"
+    d["idle"].update(active=True, stacks=1, started_at=app.time.time(), haul=[])
+    d["stats"]["first_rare_ts"] = 5                                                  # two steps at once, each paid once
+    out = app.hunters_path_maybe_complete(U)
+    assert [s["key"] for s, _ in out["newly_done"]] == ["start_camp", "first_rare"] and d["gems"] == 25
+    assert not app.hunters_path_maybe_complete(U)["newly_done"] and d["gems"] == 25
+    o = app.beginner_objective(U)
+    assert o["step"]["key"] == "check_camp" and "15 minutes" in o["hint"] and o["go"] == f"hunt:again:{U}"
+    d["idle"]["haul"] = ["Red Fox"]
+    assert app.beginner_objective(U)["go"] == f"nav:idle:{U}"
+
+
+def test_the_first_trip_of_an_account_takes_two_minutes_and_only_that_one():
+    d = tt._mk_user(U, level=30, money=0)
+    d.update(biome="village", travel=None, guide_seen=["village"], prestige=0)
+    d.pop("first_trip_used", None)
+    full = app.travel_time_min("village", "forest")
+    assert full > 2
+    assert "~2 min" in _text(app._travel_confirm_components(U, "forest")) and "first trip" in _text(app._travel_confirm_components(U, "forest"))
+    opts = {o["value"]: o["description"] for o in app._biome_select_row(U)["components"][0]["options"]}
+    assert "~2 min away" in opts["forest"]
+    assert app.start_travel(U, "forest")["mins"] == 2
+    assert app.start_travel(U, "woods")["mins"] == 2                                  # changed their mind on the way
+    d["travel"]["arrive_ts"] = 1
+    assert app.travel_tick(U) == "woods"
+    back = app.travel_time_min("woods", "village")
+    assert app.trip_minutes(U, "village") == back and "first trip" not in _text(app._travel_confirm_components(U, "village"))
+    app.apply_account_reset(U, prestige=True)
+    assert not app.first_trip(U) and app.start_travel(U, "forest")["mins"] == full
+    for old in ({"prestige": 1}, {"guide_seen": ["village", "forest"]}):              # had theirs before this existed
+        d = tt._mk_user(U, level=30, money=0)
+        d.update({"biome": "village", "travel": None, "prestige": 0, "guide_seen": ["village"], **old})
+        d.pop("first_trip_used", None)
+        assert not app.first_trip(U), old
+
+
+def test_explore_mode_is_offered_once_after_ten_hunts():
+    d = tt._mk_user(U, level=3, money=0)
+    d.update(prestige=0, explore_mode=False, hunters_path={"completed": True}, onboarding={"completed": True})
+    d.pop("explore", None)
+    d.pop("feature_notes", None)
+    d["stats"]["lifetime_hunts"] = 9
+    assert app.next_feature_note(U, {}) is None
+    d["stats"]["lifetime_hunts"] = 10
+    assert app.next_feature_note(U, {"tip": "x"}) is None                            # one line at a time
+    assert app.next_feature_note(U, {"hunters_path_result": {"newly_done": [1]}}) is None
+    sent, real = [], app.send_v2_followup
+
+    async def fake(interaction, comps, *, ephemeral=False):
+        sent.append((comps, ephemeral))
+
+    class Inter:
+        class user:
+            id = U
+    app.send_v2_followup = fake
+    try:
+        for _ in range(5):
+            run(app.maybe_send_hunt_tip(Inter, {"ok": True}))
+            d["feature_notes"] = {k: 1 for k in d["feature_notes"]}                  # the ten-minute gap has passed
+    finally:
+        app.send_v2_followup = real
+    assert len(sent) == 1 and sent[0][1] and _ids(sent[0][0]) == [f"explore:on:{U}"]
+    assert "\n" not in _text(sent[0][0]).strip()                                     # one line
+    for skip in ({"explore_mode": True}, {"prestige": 1}, {"stats": {"lifetime_hunts": 5000}}):
+        d.update({"prestige": 0, "explore_mode": False, "stats": {"lifetime_hunts": 50}, "feature_notes": {}, **skip})
+        assert app.next_feature_note(U, {}) is None, skip
+
+
+def test_help_opens_on_start_here_and_every_command_is_still_reachable():
+    d = tt._mk_user(U, level=2, money=0)
+    d["hunters_path"] = {"completed": False, "rewarded": []}
+    start = app.build_help_start_components(U)
+    assert "Start here" in _text(start) and "Everything else" in _text(start) and "`/" not in _text(start)
+    ids = _ids(start)
+    assert ids[:4] == [f"hunt:again:{U}", f"nav:daily:{U}", f"nav:quests:{U}", f"nav:hpath:{U}"] and f"help:all:{U}" in ids
+    d["hunters_path"] = {"completed": True}
+    assert f"nav:hpath:{U}" not in _ids(app.build_help_start_components(U))
+    everything = [n for n, _ in app._help_commands()]
+    assert len(app.HELP_CATEGORIES) == 6
+    for i, (name, _, cmds) in enumerate(app.HELP_CATEGORIES):
+        txt = _text(app.build_help_start_components(U, i))
+        for c in cmds:
+            assert c in everything, c                                                # no typo, no command that's gone
+            assert f"`/{c}`" in txt
+        assert sum(len(b.get("content", "")) for b in app.build_help_start_components(U, i)[0]["components"]) < 900
+    pages = "".join(_text(app.build_help_components(U, p)) for p in range(20))
+    assert all(f"`/{n}`" in pages for n in everything)
+    first = _text(app.build_help_components(U, 0))
+    assert "`/bot" not in first and "`/inspect" not in first                         # staff commands come last
+    with tr.Harness() as h:
+        for cid, vals in ((f"help:cat:{U}", ["3"]), (f"help:all:{U}", []), (f"help:next:{U}", []), (f"help:start:{U}", [])):
+            run(app._dispatch_component(tr.FakeInteraction(U, cid, vals)))
+        seen = [_text(p) for p in h.panels]
+    assert "Tribe & friends" in seen[0] and "Page 1/" in seen[1] and "Page 2/" in seen[2] and "Start here" in seen[3]
+
+
+def test_camp_trophies_and_parties_are_introduced_once_and_one_at_a_time():
+    d = tt._mk_user(U, level=1, money=0)
+
+    def reset(**kw):
+        d.update({"prestige": 0, "explore_mode": False, "level": 1, "stats": {"lifetime_hunts": 500}, "feature_notes": {},
+                  "myth_items": {}, "hunters_path": {"completed": True}, "onboarding": {"completed": True}, **kw})
+        d["idle"]["stacks"] = 0
+    reset()
+    got = []
+    for lvl in range(1, 60):
+        d["level"] = lvl
+        n = app.next_feature_note(U, {})
+        if n:
+            got.append((n[0], lvl))
+            assert "\n" not in n[2] and len(n[2]) < 190 and "nav:" in n[4]
+            assert app.next_feature_note(U, {}) is None                              # the next one waits
+            d["feature_notes"] = {k: 1 for k in d["feature_notes"]}
+    assert got == [("camp", 5), ("trophies", 15), ("party", 20)]
+    reset(level=22, stats={"lifetime_hunts": 50})                                    # several fit at once: still only one now
+    assert app.next_feature_note(U, {}) and len(d["feature_notes"]) == 1 and app.next_feature_note(U, {}) is None
+    reset(level=300)
+    assert app.next_feature_note(U, {}) is None                                      # an old hand isn't told the basics
+    reset(level=6)
+    d["idle"]["stacks"] = 1
+    assert app.next_feature_note(U, {}) is None                                      # already has a camp
+
+
+def test_the_first_tools_are_described_in_plain_words():
+    assert set(gd.ROLE_PLAIN) == set(gd.ROLE_INFO)
+    for n, info in gd.TOOLS.items():
+        words = gd.tool_shop_blurb(n)
+        if info["tier"] <= gd.ROLE_PLAIN_MAX_TIER:
+            assert "%" not in words and "spook" not in words and len(words) < 70, n
+        else:
+            assert words == gd.tool_role_info(n)["blurb"]
+    tt._mk_user(U, level=3, money=0)
+    assert gd.tool_shop_blurb("Slingshot") in _text(app.build_shop_components(U, "tools"))
+
+
 def test_the_menu_shows_a_single_objective_and_the_full_list_is_behind_a_button():
     d = tt._mk_user(U, level=1, money=0)
     d["hunters_path"] = {"completed": False, "rewarded": []}

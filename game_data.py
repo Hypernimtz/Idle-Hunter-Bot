@@ -1858,6 +1858,23 @@ ROLE_INFO = {
 }
 
 
+# What the shop says about the first tools, for people who don't know "spook" or "ambush" yet. Same perks as "blurb".
+ROLE_PLAIN = {
+    "quiet":    "Animals you track run away less. Weaker in fights.",
+    "power":    "Hits much harder in fights. Noisy when you track.",
+    "capture":  "Finds quest animals and new species more often. Weaker in fights.",
+    "hauler":   "Finds more crates. Weaker in fights.",
+    "slayer":   "Meets more Mythical creatures and hits them much harder.",
+    "balanced": "Good at everything, best at nothing.",
+}
+ROLE_PLAIN_MAX_TIER = 7
+
+
+def tool_shop_blurb(tool_name: str) -> str:
+    role = tool_role(tool_name)
+    return ROLE_PLAIN[role] if TOOLS[tool_name]["tier"] <= ROLE_PLAIN_MAX_TIER else ROLE_INFO[role]["blurb"]
+
+
 def tool_role(tool_name: str) -> str:
     return TOOL_ROLES.get(tool_name, "balanced")
 
@@ -5178,6 +5195,8 @@ def generate_quest(quest_id_or_template: dict, level: int, seed: int | None = No
         # Pick an animal from any unlocked biome
         all_unlocked = [a for k in _quest_reachable_biomes(level, tool_tier)
                           for a in BIOME_ANIMALS.get(k, [])]
+        if level < STARTER_QUEST_LEVEL:                # a newcomer is only sent after common animals
+            all_unlocked = [a for a in all_unlocked if ANIMAL_DATA[a]["rarity"] == "common"] or all_unlocked
         resolved["animal"] = rng.choice(all_unlocked) if all_unlocked else "Deer"
  
     if req.get("rarity"):
@@ -5233,6 +5252,13 @@ def generate_quest(quest_id_or_template: dict, level: int, seed: int | None = No
     }
  
  
+# Below this level the daily quests only ask for things a newcomer can do the same day: no crates, ammo, camp,
+# rare catches or Perfect Catches. "Complete 2 other quests" can stay, because the other two can always be done.
+STARTER_QUEST_LEVEL = 10
+STARTER_QUEST_IDS = {"hunt_any", "hunt_biome", "catch_any", "catch_explore", "catch_specific", "sell_animals",
+                     "level_up", "claim_daily", "complete_quests"}
+
+
 def roll_daily_quests(level: int, existing_templates: list[str], tool_tier: int | None = None, explore: bool = True) -> list[dict]:
     """
     Generate QUESTS_PER_DAY new quest dicts, avoiding template repeats
@@ -5243,9 +5269,11 @@ def roll_daily_quests(level: int, existing_templates: list[str], tool_tier: int 
     import random as _r, time as _t
  
     usable = [t for t in QUEST_TEMPLATES if explore or t.get("requires", {}).get("mode") != "explore"]   # no Explore quests for players with Explore off
+    if level < STARTER_QUEST_LEVEL:
+        usable = [t for t in usable if t["id"] in STARTER_QUEST_IDS]
     pool = [t for t in usable if t["id"] not in existing_templates]
-    if not pool:
-        pool = list(usable)   # fallback: allow repeats if all used
+    if len(pool) < QUESTS_PER_DAY:
+        pool = list(usable)   # fallback: allow repeats if (nearly) all used
  
     chosen = _r.sample(pool, min(QUESTS_PER_DAY, len(pool)))
     seed_base = int(_t.time())
@@ -5944,6 +5972,8 @@ ONBOARDING_TOOL         = "Slingshot"           # the 500-coin first upgrade
 # Payouts (rebalanced together with the old Rookie Chest, not on top of it):
 # ~70 gems spread over the steps + a completion bonus of 80 gems, a Rare Crate
 # and two titles = 150 gems total (the two old lists paid ~235 between them).
+# Everything before "travel" can be done below level 10 (new regions open there), so the track never waits on a level.
+# Rewards are remembered by "key" (hunters_path["rewarded"]), so the order can change without losing or repeating one.
 HUNTERS_PATH_STEPS = [
     {"key": "buy_tool",         "label": "Buy your first real tool",
      "emoji": "equipment", "panel": "shop_tools",
@@ -5969,6 +5999,18 @@ HUNTERS_PATH_STEPS = [
      "emoji": "crate_sample", "panel": "hunt",
      "hint": "Keep hunting — animals sometimes drop a crate.",
      "reward": {"gems": 10}},
+    {"key": "start_camp",       "label": "Station a Hunting Camp",
+     "emoji": "idle_camp", "panel": "idle",
+     "hint": "Station a hunter — they catch animals while you're away.",
+     "reward": {"gems": 10}},
+    {"key": "first_rare",       "label": "Land a Rare or Epic catch",
+     "emoji": "sparkles", "panel": "hunt",
+     "hint": "Keep hunting — a rarer catch pays out a lot more.",
+     "reward": {"gems": 15}},
+    {"key": "check_camp",       "label": "Check in on your camp",
+     "emoji": "stats", "panel": "idle",
+     "hint": "Come back in a while and collect what your camp caught.",
+     "reward": {"money": 1000}},
     {"key": "travel",           "label": "Travel to a new region",
      "emoji": "world_map", "panel": "world",
      "hint": "Pick a new region on the map. The trip takes a few minutes.",
@@ -5977,18 +6019,6 @@ HUNTERS_PATH_STEPS = [
      "emoji": "animal_fallback", "panel": "hunt",
      "hint": "Hunt in your new region — its animals aren't found in the Village.",
      "reward": {"crate": "Uncommon Crate"}},
-    {"key": "start_camp",       "label": "Station a Hunting Camp",
-     "emoji": "idle_camp", "panel": "idle",
-     "hint": "Station a hunter — they catch animals while you're away.",
-     "reward": {"gems": 10}},
-    {"key": "check_camp",       "label": "Check in on your camp",
-     "emoji": "stats", "panel": "idle",
-     "hint": "Come back in a while and collect what your camp caught.",
-     "reward": {"money": 1000}},
-    {"key": "first_rare",       "label": "Land a Rare or Epic catch",
-     "emoji": "sparkles", "panel": "hunt",
-     "hint": "Keep hunting — a rarer catch pays out a lot more.",
-     "reward": {"gems": 15}},
     {"key": "myth_lead",        "label": "Find your first Mythical lead",
      "emoji": "skull", "panel": "hunt",
      "hint": "Keep hunting — cryptid sightings start showing up from here.",
@@ -6005,10 +6035,10 @@ BEGINNER_CHALLENGE_ANIMAL = "Western Coyote"
 BEGINNER_CHALLENGE_STEP   = 2      # unlocked once the player has hunted with their new tool (step index)
 BEGINNER_CHALLENGE_REWARD = {"money": 500, "heal_item": "First Aid Kit", "title": "Rookie Hunter"}
 # Mythics stay suppressed only through the earlier stretch of the Path
-# (current_step below this index), so the final "myth_lead" step is actually
+# (until this step is done), so the final "myth_lead" step is actually
 # reachable instead of permanently gated — see hunters_path_myths_allowed()
-# in app.py. current_step reaches 7 only once step 6 ("travel") is DONE.
-HUNTERS_PATH_MYTH_UNLOCK_STEP = 7
+# in app.py.
+HUNTERS_PATH_MYTH_UNLOCK_STEP = "travel"
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -6025,12 +6055,15 @@ SEASON_PASS = {
     "levels": 50, "xp_per_level": 250, "per_page": 10,
 }
 # need: "ammo" (your tool uses ammo) · "camp" (you have hunters) · "explore" (Explore Mode is on)
+# need="grown": not given to a newcomer (below level 10, never prestiged), who can't expect to finish it.
+# new_target: what a newcomer is asked for instead, for the same Season XP. days: only given while that many days of the
+# week are left (you can't claim 5 dailies from a Friday).
 SEASON_DAILY_TASKS = [
     dict(id="d_hunts",   stat="hunts_done",             target=20, xp=60, desc="Go on **20** hunts"),
     dict(id="d_catch",   stat="animals_caught",         target=40, xp=60, desc="Catch **40** animals"),
     dict(id="d_sell",    stat="animals_sold_quest",     target=30, xp=50, desc="Sell **30** animals"),
-    dict(id="d_perfect", stat="perfect_catches",        target=2,  xp=70, desc="Land **2** Perfect Catches"),
-    dict(id="d_crates",  stat="crates_opened_quest",    target=3,  xp=60, desc="Open **3** crates"),
+    dict(id="d_perfect", stat="perfect_catches",        target=2,  xp=70, desc="Land **2** Perfect Catches", need="grown"),
+    dict(id="d_crates",  stat="crates_opened_quest",    target=3,  xp=60, desc="Open **3** crates", need="grown"),
     dict(id="d_daily",   stat="dailies_claimed_quest",  target=1,  xp=40, desc="Claim your **/daily** reward"),
     dict(id="d_ammo",    stat="ammo_used_quest",        target=25, xp=40, desc="Use **25** rounds of ammo", need="ammo"),
     dict(id="d_camp",    stat="idle_collections_quest", target=1,  xp=40, desc="Collect your **camp haul**", need="camp"),
@@ -6038,14 +6071,14 @@ SEASON_DAILY_TASKS = [
     dict(id="d_explore", stat="explore_catches",        target=5,  xp=80, desc="Catch **5** animals on the **Explore map**", need="explore"),
 ]
 SEASON_WEEKLY_TASKS = [
-    dict(id="w_hunts",   stat="hunts_done",             target=150, xp=250, desc="Go on **150** hunts"),
-    dict(id="w_catch",   stat="animals_caught",         target=300, xp=250, desc="Catch **300** animals"),
-    dict(id="w_sell",    stat="animals_sold_quest",     target=200, xp=200, desc="Sell **200** animals"),
-    dict(id="w_perfect", stat="perfect_catches",        target=12,  xp=300, desc="Land **12** Perfect Catches"),
-    dict(id="w_crates",  stat="crates_opened_quest",    target=15,  xp=250, desc="Open **15** crates"),
-    dict(id="w_daily",   stat="dailies_claimed_quest",  target=5,   xp=200, desc="Claim your **/daily** reward **5** times"),
-    dict(id="w_quests",  stat="quests_completed_today", target=8,   xp=250, desc="Claim **8** daily quests"),
-    dict(id="w_myth",    stat="rarity_caught",          target=1,   xp=400, desc="Defeat a **Mythical** creature", req={"rarity": "mythic"}),
+    dict(id="w_hunts",   stat="hunts_done",             target=150, xp=250, desc="Go on **150** hunts", new_target=50),
+    dict(id="w_catch",   stat="animals_caught",         target=300, xp=250, desc="Catch **300** animals", new_target=60),
+    dict(id="w_sell",    stat="animals_sold_quest",     target=200, xp=200, desc="Sell **200** animals", new_target=50),
+    dict(id="w_perfect", stat="perfect_catches",        target=12,  xp=300, desc="Land **12** Perfect Catches", need="grown"),
+    dict(id="w_crates",  stat="crates_opened_quest",    target=15,  xp=250, desc="Open **15** crates", need="grown"),
+    dict(id="w_daily",   stat="dailies_claimed_quest",  target=5,   xp=200, desc="Claim your **/daily** reward **5** times", days=5),
+    dict(id="w_quests",  stat="quests_completed_today", target=8,   xp=250, desc="Claim **8** daily quests", days=3),
+    dict(id="w_myth",    stat="rarity_caught",          target=1,   xp=400, desc="Defeat a **Mythical** creature", req={"rarity": "mythic"}, need="grown"),
     dict(id="w_explore", stat="explore_catches",        target=25,  xp=300, desc="Catch **25** animals on the **Explore map**", need="explore"),
 ]
 
