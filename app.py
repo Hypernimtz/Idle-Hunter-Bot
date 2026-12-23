@@ -33669,7 +33669,7 @@ async def fight_cmd(interaction: discord.Interaction, user: discord.Member | Non
 # A hunt is plain data (_teams, saved in runtime_state.json); tokens, timers and pictures live in _tm_live and are never
 # saved. Lock order: team lock -> user locks (sorted) -> tribe lock. Never take a team lock inside a user transaction.
 
-from game_data import TEAM_FIELD_SEEDS
+from game_data import RARITY_PICK_WEIGHT, TEAM_FIELD_SEEDS
 FEATURE_TEAM_HUNT = _flag("FEATURE_TEAM_HUNT")
 TEAM_MAX          = 4
 TEAM_MAX_PEOPLE   = 8               # different people in one trip, counting those who left again
@@ -33824,6 +33824,12 @@ def _tm_enter(p: dict, uid: str, name: str = "") -> None:
     h["away"] = False
     if p["dog"] and len(_tm_active(p)) > 1:
         p["dog"] = None
+
+
+def _tm_enter_new(p: dict, uid: str, name: str) -> None:
+    """A seat for someone before the first field is laid out."""
+    p["st"] = p.get("st") or {"seed": TEAM_FIELD_SEEDS[p["region"]][0], "biome": p["region"], "animals": []}
+    _tm_enter(p, uid, name)
 
 
 def _tm_sit(p: dict, uid: str) -> None:
