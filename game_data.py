@@ -1047,6 +1047,11 @@ def get_tool_tier(tool_name: str) -> int:
 def can_hunt_biome(tool_name: str, biome: str) -> bool:
     return get_tool_tier(tool_name) >= BIOME_TOOL_TIER.get(biome, 1)
 
+# The tools that open the last two regions can also be earned: from your first prestige on, for money instead of gems.
+TOOL_MONEY_PRICE    = {"Celestial Lance": 1_000_000_000, "Dragon Cannon": 2_000_000_000}
+TOOL_MONEY_PRESTIGE = 1
+
+
 def get_all_tools_sorted():
     return sorted(TOOLS.items(), key=lambda x: x[1]["tier"])
 
@@ -3728,6 +3733,24 @@ ACTIVE_HUNT_XP_MULT   = 1.5
 LEVEL_UP_CASH_X       = 8      # catches' worth of ◈ per level gained
 
 
+# The camp lodge: something endless to spend ◈ on. Purely for show (camp screen + profile); it survives a prestige.
+LODGE_BASE_PRICE   = 50_000_000
+LODGE_PRICE_GROWTH = 1.2
+LODGE_MIN_LEVEL    = 500      # hidden until then (or until your first prestige), so new players don't see it
+LODGE_STAGES = [(1, "🛖 Lean-to"), (5, "🏡 Log Cabin"), (10, "🏠 Hunting Lodge"), (15, "🏘️ Stone Lodge"), (20, "🏛️ Grand Hall"),
+                (30, "🏯 Mountain Keep"), (40, "🏰 Hunter's Castle"), (50, "👑 Royal Lodge")]
+
+
+def lodge_price(level: int) -> int:
+    """◈ to raise a lodge from `level` to the next one."""
+    p = LODGE_BASE_PRICE * LODGE_PRICE_GROWTH ** level
+    return int(round(p, 2 - len(str(int(p)))))
+
+
+def lodge_name(level: int) -> str:
+    return next((n for need, n in reversed(LODGE_STAGES) if level >= need), "")
+
+
 def level_up_cash(level_before: int, level_after: int) -> int:
     """◈ paid for going from ``level_before`` to ``level_after``."""
     return sum(LEVEL_UP_CASH_X * crate_value_scale(lvl) for lvl in range(level_before + 1, level_after + 1))
@@ -3806,6 +3829,13 @@ def pick_biome_animal(biome: str) -> str:
     weights = [RARITY_PICK_WEIGHT.get(ANIMAL_DATA.get(a, {}).get("rarity", "common"), 1.0) or 0.01
                for a in roster]
     return _random.choices(roster, weights=weights, k=1)[0]
+
+
+def biome_catch_value(biome: str) -> float:
+    """Average ◈ value of one ordinary catch in `biome`, with the real rarity weights."""
+    vals = [(ANIMAL_DATA[a]["value"], RARITY_PICK_WEIGHT.get(ANIMAL_DATA[a].get("rarity", "common"), 1.0) or 0.01)
+            for a in BIOME_ANIMALS.get(biome, []) if a in ANIMAL_DATA]
+    return sum(v * w for v, w in vals) / sum(w for _, w in vals) if vals else 1.0
 
 
 def roll_crate_rarity(biome: str) -> str:
@@ -3898,7 +3928,9 @@ def shop_boost_price(item_name: str, bought: int) -> int:
 # Tribe XP is separate from player XP and only earned by post-join activity.
 # Never awarded for gambling / purchases / trades / deposits.
 TRIBE_XP_HUNT           = 1        # per successful hunt
-TRIBE_XP_HUNT_CAP_DAY   = 100      # per member per day
+TRIBE_XP_HUNT_CAP_DAY   = 100      # per member per day at the full rate
+TRIBE_XP_HUNT_SLOW_EVERY   = 10    # past that, 1 XP for every this many hunts ...
+TRIBE_XP_HUNT_SLOW_CAP_DAY = 50    # ... for up to this much more a day
 TRIBE_XP_DAILY          = 25       # claiming the daily reward — once/member/day
 TRIBE_XP_TASK           = 50       # claiming a /quests daily quest
 TRIBE_XP_TASK_CAP_DAY   = 2        # per member per day
@@ -4512,6 +4544,7 @@ ACHIEVEMENTS: dict[str, list | dict] = {
     ],
 
     # ── Animals Caught ────────────────────────────────────────────
+    # From 20,000 on, no tier pays more than about a third of what a prestige costs by the time a player gets there.
     "animals_caught": [
         (       100, [("money",               5_000)]),
         (       250, [("money",              15_000)]),
@@ -4523,14 +4556,14 @@ ACHIEVEMENTS: dict[str, list | dict] = {
         (     5_000, [("money",          10_000_000)]),
         (     7_500, [("money",          50_000_000)]),
         (    10_000, [("money",         100_000_000)]),
-        (    20_000, [("money",         500_000_000)]),
-        (    35_000, [("money",       1_000_000_000)]),
-        (    50_000, [("money",       5_000_000_000)]),
-        (    75_000, [("money",      20_000_000_000)]),
-        (   100_000, [("money",      50_000_000_000)]),
-        (   300_000, [("money",     100_000_000_000)]),
-        (   650_000, [("money",     500_000_000_000)]),
-        ( 1_000_000, [("money",   1_000_000_000_000)]),
+        (    20_000, [("money",         300_000_000)]),
+        (    35_000, [("money",         350_000_000)]),
+        (    50_000, [("money",         400_000_000)]),
+        (    75_000, [("money",         450_000_000)]),
+        (   100_000, [("money",         550_000_000)]),
+        (   300_000, [("money",       1_000_000_000)]),
+        (   650_000, [("money",       1_500_000_000)]),
+        ( 1_000_000, [("money",       2_000_000_000)]),
         (10_000_000, [("gems",                2_500)]),
     ],
 
@@ -4542,8 +4575,8 @@ ACHIEVEMENTS: dict[str, list | dict] = {
         (     1_000, [("money",             500_000)]),
         (     5_000, [("money",          40_000_000)]),
         (    10_000, [("money",         100_000_000)]),
-        (    50_000, [("money",       1_000_000_000)]),
-        (   100_000, [("money",      10_000_000_000)]),
+        (    50_000, [("money",         400_000_000)]),   # ammo is used as fast as animals are caught: same limit
+        (   100_000, [("money",         550_000_000)]),
     ],
 
     # ── Buy All Tools ─────────────────────────────────────────────
@@ -4596,8 +4629,13 @@ ACHIEVEMENT_TITLES: dict[str, dict[str, str]] = {
         "1000":      "Still Hunting...",
         "5000":      "HUNT HUNT",
         "10000":     "Can't Stop (Hunting)",
+        "20000":     "One More Hunt",
+        "35000":     "Hunting In My Sleep",
         "50000":     "HUNT HUNT HUNT",
+        "75000":     "The Animals Know My Name",
         "100000":    "Never Touch Grass",
+        "300000":    "One With The Wild",
+        "650000":    "Walking Legend",
         "1000000":   "Legendary Hunter",
         "10000000":  "God of Hunters",
     },
@@ -4606,6 +4644,7 @@ ACHIEVEMENT_TITLES: dict[str, dict[str, str]] = {
         "100":    "I See Shells on the Ground",
         "1000":   "This Place is Covered in Shells",
         "10000":  "Moving HQ, too much shells",
+        "50000":  "Raining Brass",
         "100000": "Shells Are the New Dirt",
     },
 
@@ -5066,6 +5105,23 @@ _QUEST_RARITY_POOL = ["uncommon", "rare", "epic", "legendary"]
 # base_money / QUEST_MONEY_DIVISOR = how many catches of the player's best biome a quest pays
 # (hunt_any: 5,000 / 2,000 = 2.5 catches for 10 hunts).
 QUEST_MONEY_DIVISOR = 2000
+
+# Daily quests: a full day of them (QUESTS_PER_DAY) pays about 5 minutes of the player's own Quick Hunt income, fixed when
+# the quest is made. (6 here because the income estimate leaves ammo out, and the clamp below trims a little.)
+# base_money still says which quests pay more than others, within these limits.
+QUEST_DAY_INCOME_MIN = 6
+QUEST_WEIGHT_RANGE   = (0.6, 1.6)
+_QUEST_BASE_MONEY_AVG = sum(t.get("base_money", 0) for t in QUEST_TEMPLATES) / len(QUEST_TEMPLATES)
+
+
+def daily_quest_money(template_id: str, income_per_min: float) -> int:
+    """◈ one daily quest pays a player who earns `income_per_min` by hunting."""
+    base = next((t.get("base_money", 0) for t in QUEST_TEMPLATES if t["id"] == template_id), 0)
+    if base <= 0:
+        return 0
+    lo, hi = QUEST_WEIGHT_RANGE
+    return _round_nice(income_per_min * QUEST_DAY_INCOME_MIN / QUESTS_PER_DAY * max(lo, min(hi, base / _QUEST_BASE_MONEY_AVG)))
+
 
 # A rare+ crate tier is only quested if at least this % of drops at the player's best biome are it
 # (Common/Uncommon are always fair game).
@@ -6053,6 +6109,11 @@ SEASON_PASS = {
     "start": "2026-11-08", "end": "2027-11-07",        # UTC dates, both inclusive (a year for now: edit these two to reschedule)
     "grace_days": 14,                                   # rewards can still be claimed this long after the season ends
     "levels": 50, "xp_per_level": 250, "per_page": 10,
+    "badge": "season_newborn",
+    # After the last level every lap_xp Season XP is one lap: a star on the season badge, and a title at a few of them.
+    # Never money, crates or gems. All tasks give ~290 XP a day, so a lap is about two and a half weeks.
+    "lap_xp": 5_000,
+    "lap_titles": {3: "Restless Newborn", 8: "Lap Hunter", 15: "Season Legend"},
 }
 # need: "ammo" (your tool uses ammo) · "camp" (you have hunters) · "explore" (Explore Mode is on)
 # need="grown": not given to a newcomer (below level 10, never prestiged), who can't expect to finish it.

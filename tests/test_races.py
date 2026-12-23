@@ -199,6 +199,22 @@ def test_double_click_prestige_once():
     assert d["prestige"] == 1, d["prestige"]
 
 
+def test_each_prestige_costs_a_tenth_of_a_billion_more():
+    _reset()
+    assert [app.prestige_cost(p) for p in (0, 1, 2, 9, 19, 49)] == [10 ** 8 * n for n in (10, 11, 12, 19, 29, 59)]
+    uid = "1035"
+    d = _mk_user(uid, level=app.PRESTIGE_MIN_LEVEL, money=app.prestige_cost(5) - 1, prestige=5)
+    shown = str(app.build_prestige_components(uid))
+    assert "1,500,000,000" in shown and "1,600,000,000" in shown and "prestige:confirm" not in shown
+    with Harness():
+        run(app._dispatch_component_inner(FakeInteraction(uid, f"prestige:confirm:{uid}")))
+        assert d["prestige"] == 5
+        d["money"] += 1
+        assert "prestige:confirm" in str(app.build_prestige_components(uid))
+        run(app._dispatch_component_inner(FakeInteraction(uid, f"prestige:confirm:{uid}")))
+    assert d["prestige"] == 6 and app.get_prestige_boost(uid) == 120       # the bonus per prestige is unchanged
+
+
 def test_double_click_hire_hunter_once():
     _reset()
     uid = "1003"
@@ -222,6 +238,30 @@ def test_double_click_storage_upgrade_once():
         run(_double_click(uid, f"idle:upgrade:{uid}"))
     assert d["idle"]["capacity_upgrades"] == 1
     assert d["money"] == 0
+
+
+def test_camp_lodge_is_a_pure_money_sink_that_survives_a_prestige():
+    _reset()
+    uid = "1034"
+    d = _mk_user(uid, level=1000, money=game_data.lodge_price(0) + game_data.lodge_price(1) + game_data.lodge_price(2))
+    before = app.get_total_boosts(uid)
+    with Harness():
+        run(app._dispatch_component_inner(FakeInteraction(uid, f"idle:lodge:{uid}")))
+        assert d.get("lodge", 0) == 0                                  # opening the screen buys nothing
+        run(_double_click(uid, f"idle:lodge_buy:0:{uid}"))
+    assert d["lodge"] == 1 and d["money"] == game_data.lodge_price(1) + game_data.lodge_price(2)
+    assert app.get_total_boosts(uid) == before
+    assert "Lodge Lv" in str(app.build_idle_components(uid)) and "Lodge Lv" in str(app.build_profile_components(uid, "Vet"))
+    d["money"] = 0
+    with Harness():
+        run(app._dispatch_component_inner(FakeInteraction(uid, f"idle:lodge_buy:1:{uid}")))
+    assert d["lodge"] == 1
+    app.apply_account_reset(uid, prestige=True)
+    assert d["lodge"] == 1
+    prices = [game_data.lodge_price(n) for n in range(60)]
+    assert prices == sorted(prices) and prices[0] == 50_000_000
+    d["level"], d["prestige"], d["lodge"] = 5, 0, 0
+    assert "idle:lodge" not in str(app.build_idle_components(uid))      # not shown to new players
 
 
 def test_double_click_buy_tool_once():
