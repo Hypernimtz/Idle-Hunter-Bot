@@ -23,6 +23,7 @@ async def _noop(*a, **k):
 
 
 app._save_runtime_now = _noop
+app.bot.get_guild = lambda gid: object() if gid == 77 else None      # the one server the bot is in
 
 
 def _setup(**k):
@@ -176,6 +177,8 @@ def test_who_cant_duel_is_told_why_and_nothing_starts():
     app._fd_day(A)["n"] = 0
     r = click(A, f"fight:go:{B}:0:{A}", guild=None)                  # the hub opened from /menu in a private chat
     assert "server" in text(r.panels[-1]) and not app._duels
+    click(A, f"fight:go:{B}:0:{A}", guild=78)                        # a server that doesn't have the bot
+    assert not app._duels
     app.data[B]["money"] = 10
     p = app.build_fight_stake(A, B)
     assert [i for i in ids(p) if i.startswith("fight:go")] == [f"fight:go:{B}:0:{A}"]

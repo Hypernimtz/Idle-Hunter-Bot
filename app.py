@@ -33490,8 +33490,8 @@ def build_fight_rules(user_id: str) -> list:
 
 async def _fight_send(interaction: discord.Interaction, a: str, b: str, stake: int) -> str:
     """Post the challenge as its own message in this channel. '' when it's up, else the reason it isn't."""
-    if not interaction.guild_id:
-        return "Duels only work in a server, so the other hunter can see the challenge."
+    if not interaction.guild_id or not bot.get_guild(interaction.guild_id):      # the card is edited by the bot itself
+        return "Duels only work in a server that has Idle Hunter in it."
     why = _fd_check_challenge(a, b, stake)
     if why:
         return why
