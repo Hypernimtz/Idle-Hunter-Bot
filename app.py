@@ -11627,6 +11627,32 @@ def next_upgrade_tool(user_id: str) -> str | None:
     return min((t for t, v in TOOLS.items() if best < v["tier"] < 100), key=lambda t: TOOLS[t]["tier"], default=None)
 
 
+TOOL_WORTH = 0.10             # an upgrade is worth naming from +10% money a hunt, or when it opens a region you have the level for
+
+
+def next_worth_tool(user_id: str) -> str | None:
+    """The next tool that really changes something (TOOL_WORTH). None when nothing above your best one does."""
+    best = max([t for t in data[user_id].get("owned_tools", []) if t in TOOLS] + ["Bare Hands"], key=get_tool_tier)
+    level, tier = data[user_id].get("level", 1), best_tool_tier(user_id)
+    shut = min((BIOME_TOOL_TIER.get(b, 1) for b, lvl in BIOME_LEVELS if level >= lvl and BIOME_TOOL_TIER.get(b, 1) > tier), default=10 ** 6)
+    now = max(1, tool_hunt_money(user_id, best))
+    for t in sorted((t for t, v in TOOLS.items() if tier < v["tier"] < 100), key=get_tool_tier):
+        if get_tool_tier(t) >= shut or tool_hunt_money(user_id, t) >= now * (1 + TOOL_WORTH):
+            return t
+    return None
+
+
+def _tool_page(user_id: str) -> int:
+    """The page of the shop's tools: the one the player turned to, else the one with the next tool worth buying."""
+    if user_id in _tool_shop_page:
+        return _tool_shop_page[user_id]
+    names, t = [n for n, _ in get_all_tools_sorted()], next_worth_tool(user_id) or next_upgrade_tool(user_id)
+    return names.index(t) // SHOP_PER_PAGE if t in names else 0
+
+
+BUY_LINE_HUNTS = 10           # "You can buy X now" comes back after this many hunts
+
+
 def quest_claim_line(user_id: str) -> str:
     """"Quest complete - claim your reward" while a finished quest is waiting, else ""."""
     d = data[user_id]
@@ -11694,14 +11720,21 @@ def next_goal_line(user_id: str) -> str:
     if claim:
         return claim
     up = ""
-    t = next_upgrade_tool(user_id)
+    t = next_worth_tool(user_id)
     if t:
         v = TOOLS[t]
         have = d.get("gems", 0) if v["currency"] == "gems" else d.get("money", 0)
         if have >= v["price"]:
             need_lv = tool_min_level(t)
-            return (f"⬆️ You can buy **{t}** now. Open `/shop`, Tools" if d.get("level", 1) >= need_lv
-                    else f"⬆️ Next upgrade: **{t}**, opens at level **{need_lv:,}**")
+            if d.get("level", 1) < need_lv:
+                return f"⬆️ Next upgrade: **{t}**, opens at level **{need_lv:,}**"
+            hunts, last = d.get("stats", {}).get("lifetime_hunts", 0), d.get("_buy_line") or ["", 0]
+            if last[0] == t and 0 < hunts - last[1] < BUY_LINE_HUNTS:            # said a moment ago
+                return region_goal_line(user_id) if explore_enabled(user_id) else ""
+            if last != [t, hunts]:
+                d["_buy_line"] = [t, hunts]
+                mark_user_dirty(user_id)
+            return f"⬆️ You can buy **{t}** now. Open `/shop`, Tools"
         pct = int(min(99, have * 100 / max(1, v["price"])))
         up = f"⬆️ Next upgrade: **{t}**, you have {pct}% of the price"
         if pct >= 50:
@@ -11727,6 +11760,18 @@ def quick_equip_ammo(user_id: str) -> tuple[bool, str]:
     data[user_id]["equipped_ammo"] = opts[0]
     mark_user_dirty(user_id)
     return True, f"{AMMO[opts[0]].get('emoji', '')} Loaded **{opts[0]}** ({get_ammo_count(user_id, opts[0]):,} left)."
+
+
+def buy_ammo_label(user_id: str) -> str:
+    """"Buy Ammo: 50 for ◈ 14,250": what one press of quick_buy_ammo costs right now. Just "Buy Ammo" when it can buy nothing."""
+    d = data[user_id]
+    names = [n for n in get_ammo_for_tool(_ex_tool(user_id)) if AMMO[n].get("currency", "money") == "money"]
+    if not names:
+        return "Buy Ammo"
+    a = AMMO[min(names, key=lambda n: AMMO[n]["price"])]
+    room = AMMO_MAX_STACK - d.get("ammo_inv", {}).get(min(names, key=lambda n: AMMO[n]["price"]), 0)
+    qty = min(EXPLORE_QUICK_AMMO, room, d.get("money", 0) // max(1, ev_price(a["price"], currency="money")))
+    return f"Buy Ammo: {qty:,} for ◈ {ev_price(a['price'] * qty, currency='money'):,}" if qty > 0 else "Buy Ammo"
 
 
 def quick_buy_ammo(user_id: str) -> tuple[bool, str]:
@@ -11945,7 +11990,7 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
     ammo_row = []
     if ammo_why:                         # right under the Fire button they unlock
         ammo_row = [{"type": 1, "components": ([_b("Equip Ammo", "ammo_equip", 1)] if _ex_owned_ammo(user_id) else [])
-                     + [_b("Buy Ammo", "ammo_buy", 3)]}]
+                     + [_b(buy_ammo_label(user_id), "ammo_buy", 3)]}]
     realm_row = []
     if halloween_open(user_id):
         sure = bool(st.get("confirm_new") and st.get("confirm_realm"))
@@ -15042,7 +15087,7 @@ def _menu_goal(user_id: str) -> tuple:
                 + (f"\n-# Reward: {obj['reward']}" if obj["reward"] else "")
                 + f"\n-# You finished {obj['index']} of {obj['total']} beginner goals.",
                 _mbtn(obj["go_label"], obj["go"], "bow" if obj["go"].startswith("hunt:") else "", 3))
-    t = next_upgrade_tool(user_id)
+    t = next_worth_tool(user_id)
     if t:
         v, d = TOOLS[t], data[user_id]
         have, sym = (d.get("money", 0), "◈") if v["currency"] == "money" else (d.get("gems", 0), emoji("gem"))
@@ -17043,7 +17088,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
         owned      = d.get("owned_tools", ["Bare Hands"])
         equipped_t = d.get("tool", "Bare Hands")
         all_tools  = get_all_tools_sorted()
-        page       = _tool_shop_page.get(user_id, 0)
+        page       = _tool_page(user_id)
         per_page   = SHOP_PER_PAGE
         total_pages = max(1, (len(all_tools) + per_page - 1) // per_page)
         page       = max(0, min(page, total_pages - 1))
@@ -21615,6 +21660,7 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
     elif panel == "quests":
         await smart_update_v2(interaction, build_quests_components(user_id))
     elif panel == "shop_tools":
+        _tool_shop_page.pop(user_id, None)                 # opens at the next tool worth buying
         await smart_update_v2(interaction, build_shop_components(user_id, "tools"))
     elif panel == "use":
         await smart_update_v2(interaction, build_use_components(user_id))
@@ -24522,6 +24568,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
         if parts[1] == "tab_dd":
             tab = values[0] if values else "boosts"
+            _tool_shop_page.pop(owner_id, None)            # Tools opens at the next one worth buying
             await smart_update_v2(interaction, build_shop_components(owner_id, tab))
             return
 
@@ -24612,12 +24659,12 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         if parts[1] == "tool_prev":
-            _tool_shop_page[owner_id] = max(0, _tool_shop_page.get(owner_id, 0) - 1)
+            _tool_shop_page[owner_id] = max(0, _tool_page(owner_id) - 1)
             await smart_update_v2(interaction, build_shop_components(owner_id, "tools"))
             return
 
         if parts[1] == "tool_next":
-            _tool_shop_page[owner_id] = _tool_shop_page.get(owner_id, 0) + 1
+            _tool_shop_page[owner_id] = min(_tool_page(owner_id) + 1, (len(get_all_tools_sorted()) - 1) // SHOP_PER_PAGE)
             await smart_update_v2(interaction, build_shop_components(owner_id, "tools"))
             return
 
@@ -27540,7 +27587,7 @@ async def send_ammo_help(interaction, user_id: str, msg: str) -> None:
     row = []
     if _ex_owned_ammo(user_id):
         row.append({"type": 2, "style": 1, "label": "Equip Ammo", "custom_id": f"qammo:equip:{user_id}"})
-    row.append({"type": 2, "style": 3, "label": "Buy Ammo", "custom_id": f"qammo:buy:{user_id}"})
+    row.append({"type": 2, "style": 3, "label": buy_ammo_label(user_id), "custom_id": f"qammo:buy:{user_id}"})
     row.append({"type": 2, "style": 2, "label": f"Use {ammo_free_tool(user_id)}"[:80], "custom_id": f"qammo:swap:{user_id}"})
     await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
         {"type": 10, "content": msg}, {"type": 1, "components": row}]}], ephemeral=True)
@@ -28546,6 +28593,7 @@ async def events_cmd(interaction: discord.Interaction):
 async def shop_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id: return
+    _tool_shop_page.pop(user_id, None)
     await send_v2_followup(interaction, build_shop_components(user_id, shop_first_tab(user_id)))
     await check_everything(interaction, user_id)
 

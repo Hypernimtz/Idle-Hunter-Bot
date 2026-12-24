@@ -292,6 +292,48 @@ def test_after_the_mythicals_comes_the_crown_or_a_friend():
         app.crown_here = real
 
 
+# ── 6. shop ──────────────────────────────────────────────────
+def test_tools_opens_at_the_next_tool_worth_buying():
+    names = [n for n, _ in gd.get_all_tools_sorted()]
+    _user(62, "Crossbow", biome="small_desert")
+    t = app.next_worth_tool(U)
+    assert app.tool_hunt_money(U, t) >= 1.1 * app.tool_hunt_money(U, "Crossbow") or gd.BIOME_TOOL_TIER["small_desert"] > gd.TOOLS["Crossbow"]["tier"]
+    app._tool_shop_page[U] = 0
+    panel = _press(f"shop:tab_dd:{U}", values=["tools"])[0][1]
+    assert f"Page {names.index(t) // app.SHOP_PER_PAGE + 1}/" in json.dumps(panel) and f"**{t}**" in _text(panel)
+    before = names.index(t) // app.SHOP_PER_PAGE
+    _press(f"shop:tool_next:{U}")
+    assert app._tool_page(U) == before + 1
+
+
+def test_you_can_buy_is_only_for_real_upgrades_and_not_every_hunt():
+    for tool in [n for n, _ in gd.get_all_tools_sorted() if n != "Nuke Launcher"][:-1]:
+        d = _user(1000, tool, biome="village", money=10 ** 15, gems=10 ** 9)
+        d["quests"], d["weekly_quests"] = [], []
+        t = app.next_worth_tool(U)
+        if t:
+            opens = any(gd.BIOME_TOOL_TIER[b] > gd.TOOLS[tool]["tier"] for b, _ in gd.BIOME_LEVELS)
+            assert opens or app.tool_hunt_money(U, t) >= 1.1 * app.tool_hunt_money(U, tool), (tool, t)
+    d = _user(12, "Slingshot", money=10 ** 9)
+    d["quests"], d["weekly_quests"] = [], []
+    said = []
+    for n in range(1, 21):
+        d["stats"]["lifetime_hunts"] = n
+        said.append("You can buy" in app.next_goal_line(U))
+        assert said[-1] == ("You can buy" in app.next_goal_line(U))       # drawn again: the same
+    assert said.count(True) == 2 and said[0] and said[10]
+
+
+def test_buy_ammo_says_what_it_costs():
+    d = _user(60, "Longbow", money=1_000_000, ammo_inv={})
+    label = app.buy_ammo_label(U)
+    ok, text = app.quick_buy_ammo(U)
+    cost = 1_000_000 - d["money"]
+    assert ok and cost > 0 and label == f"Buy Ammo: 50 for ◈ {cost:,}"
+    d["money"] = 0
+    assert app.buy_ammo_label(U) == "Buy Ammo"
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())
