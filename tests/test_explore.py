@@ -3047,11 +3047,11 @@ def test_the_map_shows_level_money_bag_value_and_shots_left():
     with terrain(), still_world():
         app._ex_state(U)
         panel = json.dumps(app.build_explore_components(U, image=False), ensure_ascii=False)
-        assert "Level **12**" in panel and "◈ 12,345" in panel
-        assert f"Bag **{app.ui_money(app.inv_sell_value(U))}** (2)" in panel
-        assert f"**37** {d['equipped_ammo']}" in panel and "Sell All" not in panel
+        assert "Level 12 " in panel and "◈ 12,345" in panel
+        assert f"Bag: 2, {app.ui_money(app.inv_sell_value(U))}" in panel
+        assert f"37 {d['equipped_ammo']}" in panel and "Sell All" not in panel
     d = _fresh(level=3, tool="Bare Hands")
-    assert "🔸" not in app._ex_wallet_line(U, "Bare Hands")               # nothing to run out of
+    assert "ammo" not in app._ex_wallet_line(U, "Bare Hands") and "×" not in app._ex_wallet_line(U, "Bare Hands")               # nothing to run out of
 
 
 def test_no_free_heal_or_ammo_shopping_in_the_middle_of_a_fight():

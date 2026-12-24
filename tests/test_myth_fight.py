@@ -268,7 +268,7 @@ def test_a_fight_started_before_the_rework_carries_on_fairly():
 def test_the_panel_names_the_move_and_the_hint_goes_away_once_learned():
     d = _mk("p1", tell="heavy")
     flat = lambda: json.dumps(app.build_myth_fight_components("p1"), ensure_ascii=False)
-    assert "Very hard hit" in flat() and "**Dodge**" in flat() and "STRONG" in flat()
+    assert "Very hard hit" in flat() and "**Dodge**" in flat() and "Strong" in flat()
     for _ in range(app.FIGHT_HINTS_UNTIL):
         d["_boss"]["tell"] = {"m": "heavy"}
         _turn("p1", "dodge")
@@ -311,7 +311,7 @@ def test_fight_and_outcome_panels_show_the_creature_art_top_right():
     secs = list(_find(app.build_myth_fight_components("art1"), lambda c: c.get("type") == 9))
     assert secs and secs[0]["accessory"]["type"] == 11
     head = secs[0]["components"][0]["content"]
-    assert "BIGFOOT" in head and "ITS HP" in head and "<:" not in head.splitlines()[0]   # art replaces the inline emoji
+    assert "BIGFOOT" in head and "Its HP" in head and "<:" not in head.splitlines()[0]   # art replaces the inline emoji
     for kind in ("kill", "death", "escape"):
         out = {"kind": kind, "creature": "Bigfoot", "bounty": 1, "gems": 1, "xp": 1, "balance": 1, "loss": 1,
                "php": 50, "level_ups": 0, "level": 5, "clean": True, "drop": "", "hp": 40}
