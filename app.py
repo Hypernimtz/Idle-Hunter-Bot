@@ -1918,33 +1918,79 @@ def region_found(user_id: str, biome: str, new: list) -> str:
     return biome if seen >= total else ""
 
 
+REGION_NEXT_LEVELS = 15        # a region that opens within this many levels (or a fifth of yours) is worth naming
+
+
 def region_next(user_id: str, biome: str) -> tuple:
     """Where to go after ``biome``: (one line of text, the region to travel to or ""). The next region by level that still
-    has animals the player never caught."""
+    has animals the player never caught, but only when it opens soon; an easier region only when it is one or two steps
+    back, never a beginner region for a veteran. ("", "") = no region is worth the trip, see `close_goal`."""
     d = data[user_id]
-    order = [b for b, _lvl in BIOME_LEVELS]
-    todo = [b for b in order if b != biome and _guide_species_seen(user_id, b)[0] < len(_region_species(b))]
-    later = [b for b in todo if biome in order and order.index(b) > order.index(biome)]
+    level, order = d.get("level", 1), [b for b, _lvl in BIOME_LEVELS]
+    todo = [b for b in order if b != biome and len(animals_found(user_id).intersection(_region_species(b))) < len(_region_species(b))]
     if not todo:
         return "You have now found the animals of every region.", ""
-    nxt = (later or todo)[0]
-    name, lvl = f"**{BIOME_NAMES.get(nxt, nxt)}**", biome_level(nxt)
-    if d.get("level", 1) < lvl:
-        return f"Next: {name} opens at level {lvl:,}. You are level {d.get('level', 1):,}. Keep hunting to get there.", ""
-    tier = BIOME_TOOL_TIER.get(nxt, 1)
-    need = f" You need a tier {tier} tool to hunt there." if best_tool_tier(user_id) < tier else ""
-    return f"Next: travel to {name}. New animals live there.{need}", nxt
+    at = order.index(biome) if biome in order else 0
+    nxt = next((b for b in todo if order.index(b) > at), "")
+    if not nxt or level < biome_level(nxt) - max(REGION_NEXT_LEVELS, level // 5):
+        nxt = next((b for b in reversed(todo) if at - 2 <= order.index(b) < at), "")
+    if not nxt:
+        return "", ""
+    name, lvl, tier = f"**{BIOME_NAMES.get(nxt, nxt)}**", biome_level(nxt), BIOME_TOOL_TIER.get(nxt, 1)
+    if level < lvl:
+        return f"Next: {name} opens at level {lvl:,}. You are level {level:,}. Keep hunting to get there.", ""
+    if best_tool_tier(user_id) < tier:
+        return f"Next: {name}. You need a tool with Power {tier} to hunt there. Look in `/shop`, Tools.", ""
+    return f"Next: travel to {name}. New animals live there.", nxt
+
+
+def myths_beaten_here(user_id: str, biome: str) -> tuple[int, int]:
+    here = BIOME_MYTHS.get(biome, [])
+    return len(_myths_discovered(user_id).intersection(here)), len(here)
+
+
+def myth_how_line(user_id: str, biome: str) -> str:
+    """How to meet a Mythical, with this player's own chance."""
+    if not hunters_path_myths_allowed(user_id):
+        return "**How to meet one:** they come later. First finish more steps of your Beginner Track."
+    luck = max(0, get_total_boosts(user_id)["luck"])
+    chance = min(MYTH_ENCOUNTER_MAX, (MYTH_ENCOUNTER_BASE + MYTH_ENCOUNTER_LUCK * luck / (luck + 200)) * _gear(user_id)["myth_enc"])
+    return (f"**How to meet one:** use **Quick Hunt** in the region where it lives. One comes by chance, for you in about "
+            f"1 of {round(1 / chance):,} hunts. More Luck helps. They never come on the Explore map.")
+
+
+def close_goal(user_id: str, biome: str) -> tuple:
+    """Something to do right here after a finished region: (text, button or None). First the Mythicals, then today's crown, then friends."""
+    have, total = myths_beaten_here(user_id, biome)
+    if have < total and hunters_path_myths_allowed(user_id):
+        return (f"Next: the Mythicals. You beat **{have} of {total}** here. They are big and hard to beat, and they come by chance.",
+                _mbtn("Mythicals", f"collection:mythicals:{user_id}", "ghost", 1))
+    gid = crown_here()
+    if gid and not ((h := crown_of(gid, biome)) and h[0] == user_id):
+        return (f"Next: win the 👑 crown of the {BIOME_NAMES.get(biome, biome)}. The rarest animal caught here today holds it.", None)
+    return "Next: press **Hunt together** and hunt with a friend.", (_team_btns([]) or [None])[0]
 
 
 def region_found_line(user_id: str, biome: str) -> str:
-    return (f"{emoji('party_popper')} **You found all {len(_region_species(biome))} animals of the {BIOME_NAMES.get(biome, biome)}!**\n"
-            f"{region_next(user_id, biome)[0]}") if biome else ""
+    if not biome:
+        return ""
+    text, go = region_next(user_id, biome)
+    if not go and not text.startswith("Next:"):
+        text = " ".join(filter(None, (text, close_goal(user_id, biome)[0])))
+    return f"{emoji('party_popper')} **You found all {len(_region_species(biome))} animals of the {BIOME_NAMES.get(biome, biome)}!**\n{text}"
 
 
 def _region_go_btns(user_id: str, biome: str) -> list:
-    """[the button that opens the trip to the next region] after `region_found`, when it is already open."""
-    nxt = region_next(user_id, biome)[1] if biome and not is_traveling(user_id) else ""
-    return [_mbtn(f"Go to {BIOME_NAMES.get(nxt, nxt)}", f"world:go:{nxt}:{user_id}", "plane", 1)] if nxt else []
+    """[the button for what `region_found_line` says to do next]: the trip to the next region when it is open, or the goal here."""
+    if not biome or is_traveling(user_id):
+        return []
+    text, nxt = region_next(user_id, biome)
+    if nxt:
+        return [_mbtn(f"Go to {BIOME_NAMES.get(nxt, nxt)}", f"world:go:{nxt}:{user_id}", "plane", 1)]
+    if "/shop" in text:
+        return [_mbtn("Tools", f"nav:shop_tools:{user_id}", "shop", 1)]
+    btn = None if text.startswith("Next:") else close_goal(user_id, biome)[1]
+    return [btn] if btn and btn["custom_id"] != "team:go" else []        # Hunt together is on the card already
 
 
 def explore_keepsake_line(user_id: str) -> str:
@@ -15707,7 +15753,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         rows = [c for c in comps if c.get("type") == 1]
         comps = [c for c in comps if c.get("type") != 1]
         every = {b["custom_id"].rsplit(":", 1)[0]: b for r in rows for b in r["components"]}
-        now = [b for k, b in every.items() if k.startswith(("hunt:claim", "crate:", "world:go", "share:"))][:2]
+        now = [b for k, b in every.items() if k.startswith(("hunt:claim", "crate:", "world:go", "collection:", "nav:shop", "share:"))][:2]
         explore = [dict(every["explore:on"], style=1)] if "explore:on" in every else []
         team = _team_btns([]) or _play_too_btns(user_id)
         if now and _ix_public.get():           # friends can see this card: their button stays longest
@@ -16678,7 +16724,9 @@ def build_collection_mythicals_components(user_id: str, biome: str = None) -> li
     mi = data[user_id].get("myth_items", {}) or {}
     beaten = [c for c in creatures if mr.get(c, {}).get("kills", 0) > 0]
     lines = [f"### {emoji('ghost')} {BIOME_NAMES[biome]} mythical creatures",
-             f"**{len(beaten)}/{len(creatures)}** beaten"]
+             f"**{len(beaten)} of {len(creatures)}** beaten here · **{len(_myths_discovered(user_id))} of {len(MYTHIC_CREATURES)}** in the whole world"]
+    if creatures:
+        lines.append(myth_how_line(user_id, biome))
     for name in creatures:
         drop = MYTHIC_CREATURES.get(name, {}).get("drop", "")
         if name in beaten:

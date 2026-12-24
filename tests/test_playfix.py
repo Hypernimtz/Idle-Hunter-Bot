@@ -248,6 +248,50 @@ def test_the_tribe_day_is_only_for_players_with_a_tribe():
         app.theme_key = real
 
 
+# ── 5. after a finished region ───────────────────────────────
+def _finish(biome, level, tool, **over):
+    order = [b for b, _ in gd.BIOME_LEVELS]
+    found = [x for b in order[:order.index(biome) + 1] for x in app._region_species(b)]
+    return _user(level, tool, biome=biome, record=_caught(*found), **over)
+
+
+def test_after_a_region_nobody_is_sent_far_away():
+    last = gd.BIOME_LEVELS[-1][0]
+    d = _finish(last, 940, "Cosmic RPG")
+    for a in app._region_species("village")[:3]:
+        del d["record"][a]                                      # a veteran who never finished the first region
+    assert app.region_next(U, last) == ("", "")
+    line, btn = app.region_found_line(U, last), app._region_go_btns(U, last)
+    n = len(gd.BIOME_MYTHS[last])
+    assert "Village" not in line.split("\n")[1] and f"**0 of {n}** here" in line and btn[0]["custom_id"] == f"collection:mythicals:{U}"
+    page = _text(app.build_collection_mythicals_components(U, last))
+    assert f"**0 of {n}** beaten here" in page and "How to meet one" in page and re.search(r"1 of \d+ hunts", page)
+
+    _finish("small_desert", 62, "Cosmic RPG")
+    assert "Sunken Coast" not in app.region_found_line(U, "small_desert") and "Mythicals" in app.region_found_line(U, "small_desert")
+    _finish("small_desert", 90, "Cosmic RPG")
+    assert "opens at level 100" in app.region_found_line(U, "small_desert")
+    _finish("village", 12, "Cosmic RPG")
+    assert app.region_next(U, "village")[1] == "forest" and app._region_go_btns(U, "village")[0]["custom_id"] == f"world:go:forest:{U}"
+
+
+def test_a_region_you_have_no_tool_for_leads_to_the_shop():
+    _finish("village", 12, "Bare Hands")
+    assert "Power 2" in app.region_found_line(U, "village") and list(_btns(app._region_go_btns(U, "village"))) == [f"nav:shop_tools:{U}"]
+
+
+def test_after_the_mythicals_comes_the_crown_or_a_friend():
+    _finish("small_desert", 62, "Cosmic RPG", myth_record={c: {"kills": 1} for c in gd.BIOME_MYTHS["small_desert"]})
+    real = app.crown_here
+    try:
+        app.crown_here = lambda: ""
+        assert "Hunt together" in app.region_found_line(U, "small_desert") and not app._region_go_btns(U, "small_desert")
+        app.crown_here = lambda: "77"
+        assert "crown" in app.region_found_line(U, "small_desert")
+    finally:
+        app.crown_here = real
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())

@@ -278,7 +278,7 @@ def test_the_last_animal_of_a_region_is_celebrated_once_with_the_next_step():
 def test_an_open_next_region_gets_a_travel_button():
     tr._reset()
     d, last = _almost_all(A)
-    d["level"], d["quests"] = 12, [_quest("q1")]
+    d["level"], d["quests"], d["owned_tools"] = 12, [_quest("q1")], ["Bare Hands", "Longbow"]
     res = app.run_hunt(A, forced_animal=last)
     b = _buttons(app.build_hunt_components(A, res))
     assert b[f"world:go:forest:{A}"]["label"] == "Go to Forest"
@@ -293,7 +293,7 @@ def test_an_open_next_region_gets_a_travel_button():
 def test_a_fight_or_a_shot_can_find_the_last_animal_too():
     tr._reset()
     d, last = _almost_all(A)
-    d["level"], d["fight"] = 12, {"eid": "x", "animal": last, "hp": 0}
+    d["level"], d["fight"], d["owned_tools"] = 12, {"eid": "x", "animal": last, "hp": 0}, ["Bare Hands", "Longbow"]
     out = app._animal_fight_win(A, last, "village")
     comps = app.build_animal_fight_outcome_components(A, out)
     assert "You found all" in json.dumps(comps) and f"world:go:forest:{A}" in _buttons(comps)
