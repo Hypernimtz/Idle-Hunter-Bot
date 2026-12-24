@@ -22933,6 +22933,7 @@ async def report_error_to_owner(where: str, error: BaseException, interaction=No
             # DiscordServerError = a 5xx from Discord itself: nothing in the bot to fix.
             logger.warning("network / Discord outage in %s (%s) — not reported", where, type(err).__name__)
             return
+        _adm_user_error(where, err, interaction)          # for /bot, How it goes and /inspect, What happened
         sig = f"{where}|{type(err).__name__}|{str(err)[:120]}"
         now = time.time()
         if now - _owner_err_last.get(sig, 0) < 600:
@@ -33781,6 +33782,7 @@ def build_admin_panel(admin_id: str, section: str = "home", note: str = "") -> l
             f"-# 👥 {len(data):,} users · 🏕️ {len(tribe_data):,} tribe{'s' if len(tribe_data) != 1 else ''} · 🔨 {banned:,} banned\n\n"
             "Pick a section above to change a player (it asks for their ID), or use a button."})
         blocks.append(_admin_row(
+            _admin_btn("How it goes", f"admin:nav:today:{a}", 3, emoji_key="chart_with_upwards_trend"),
             _admin_btn("Switches", f"admin:nav:switches:{a}", 1, emoji_key="wrench"),
         ))
         blocks.append(_admin_row(
@@ -34960,6 +34962,287 @@ async def adm_switch(name: str, on: bool, admin_id: str, why: str) -> str:
     return f"{emoji('check_mark')} **{label}** is {'on' if on else 'off'} now. {more}".strip()
 
 
+# ── ERRORS AND HANGS ──────────────────────────
+# The last errors in words, for "How it goes" and "What happened". Kept in memory and in bot_errors.log, so what came before
+# a crash can still be read after it. Tokens never get in.
+ADM_ERROR_FILE = "bot_errors.log"
+_ADM_ERROR_KEEP = 400
+_adm_errors: deque = deque(maxlen=_ADM_ERROR_KEEP)      # {"ts", "where", "text", "user"}; "where" == "start": the bot started
+_adm_stalls: deque = deque(maxlen=200)                  # (ts, seconds the bot was stuck)
+_adm_last_exc: list = [None, None]                      # the exception noted last, and its entry
+_ADM_SECRETS = [v for k, v in os.environ.items() if re.search(r"TOKEN|SECRET|PASSW|API_?KEY", k, re.I) and len(v) >= 8]
+
+
+def _adm_scrub(text: str) -> str:
+    for s in _ADM_SECRETS:
+        text = text.replace(s, "***")
+    return re.sub(r"\b(webhooks|interactions)/(\d+)/[\w.-]+", r"\1/\2/***", text)
+
+
+def _adm_trim_errors() -> None:
+    """Read what is left from the last run, and keep the file short."""
+    try:
+        with open(ADM_ERROR_FILE, encoding="utf-8") as f:
+            lines = f.readlines()
+        for line in lines[-_ADM_ERROR_KEEP:]:
+            try:
+                e = json.loads(line)
+                _adm_errors.append({"ts": int(e["ts"]), "where": str(e["where"]), "text": str(e.get("text", "")), "user": str(e.get("user", ""))})
+            except (ValueError, KeyError, TypeError):
+                continue
+        if len(lines) > 4 * _ADM_ERROR_KEEP:
+            _write_text(ADM_ERROR_FILE, "".join(lines[-_ADM_ERROR_KEEP:]))
+    except OSError:
+        pass
+
+
+def _adm_error(where: str, text: str = "", user: str = "", exc: BaseException | None = None) -> None:
+    """Note one error. Never raises. The same exception logged twice is one error; the second time may add who had it."""
+    try:
+        if exc is not None and exc is _adm_last_exc[0]:
+            _adm_last_exc[1]["user"] = _adm_last_exc[1]["user"] or str(user)
+            return
+        if exc is not None:
+            at = exc.__traceback__
+            while at is not None and at.tb_next is not None:
+                at = at.tb_next
+            text = f"{type(exc).__name__}: {str(exc)[:200]}" + (f" ({at.tb_frame.f_code.co_name}, line {at.tb_lineno})" if at else "")
+        e = {"ts": int(time.time()), "where": _adm_scrub(str(where))[:120], "text": _adm_scrub(str(text))[:300], "user": str(user)}
+        _adm_errors.append(e)
+        _adm_last_exc[:] = [exc, e]
+        try:
+            asyncio.get_running_loop().call_later(1, lambda: _append_line_bg(ADM_ERROR_FILE, json.dumps(e)))      # by then the user is in it
+        except RuntimeError:
+            _append_line(ADM_ERROR_FILE, json.dumps(e))
+    except Exception:
+        pass
+
+
+def _adm_user_error(where: str, error: BaseException, interaction) -> None:
+    """report_error_to_owner knows which player had it."""
+    _adm_error(where, exc=getattr(error, "original", None) or error, user=str(getattr(getattr(interaction, "user", None), "id", "") or ""))
+
+
+class _AdmLogFilter(logging.Filter):
+    """Sees every logger.error / logger.exception and lets it through unchanged."""
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno >= logging.ERROR:
+            exc = record.exc_info[1] if isinstance(record.exc_info, tuple) else None
+            _adm_error(record.getMessage(), "", exc=getattr(exc, "original", None) or exc)
+        return True
+
+for _lg in (logger, backend.logger):
+    _lg.addFilter(_AdmLogFilter())
+
+_print = print
+_ADM_BAD_LINE = re.compile(r"\b(error|failed|failure|crashed)\b", re.I)
+
+
+def print(*args, **kw):                    # noqa: A001
+    """The background loops of this file report trouble with print(). It still prints; the line is noted as well."""
+    _print(*args, **kw)
+    line = " ".join(str(a) for a in args)
+    if m := re.search(r"Event loop stalled ~([\d.]+)s", line):
+        _adm_stalls.append((time.time(), float(m[1])))
+    elif _ADM_BAD_LINE.search(line) and " DM error" not in line:             # closed DMs are normal
+        exc = next((a for a in args if isinstance(a, BaseException)), None)
+        _adm_error(line.split(":")[0].strip(), line, exc=exc)
+
+_adm_trim_errors()
+
+
+def _adm_errors_since(secs: float) -> list[dict]:
+    return [e for e in _adm_errors if e["where"] != "start" and e["ts"] > time.time() - secs]
+
+
+def _adm_error_groups(errors: list[dict]) -> list[tuple[dict, int, int]]:
+    """The same error again and again is one line: (newest, how often, how many players)."""
+    groups: dict[tuple, list] = {}
+    for e in errors:
+        groups.setdefault((e["where"], re.sub(r"\d+", "#", e["text"])), []).append(e)
+    return sorted(((g[-1], len(g), len({e["user"] for e in g} - {""})) for g in groups.values()), key=lambda r: -r[0]["ts"])
+
+
+# ── HOW IT GOES ───────────────────────────────
+
+def _code_version() -> str:
+    """'abc1234' of the running code, read from the .git folder ('' if there is none)."""
+    root = os.path.dirname(os.path.abspath(__file__))
+    try:
+        git = os.path.join(root, ".git")
+        if os.path.isfile(git):                                    # a worktree: the folder is somewhere else
+            git = open(git, encoding="utf-8").read().split(":", 1)[1].strip()
+        head = open(os.path.join(git, "HEAD"), encoding="utf-8").read().strip()
+        if not head.startswith("ref: "):
+            return head[:7]
+        common = os.path.join(git, "commondir")
+        if os.path.exists(common):
+            git = os.path.normpath(os.path.join(git, open(common, encoding="utf-8").read().strip()))
+        ref = os.path.join(git, *head[5:].split("/"))
+        if os.path.exists(ref):
+            return open(ref, encoding="utf-8").read().strip()[:7]
+        for line in open(os.path.join(git, "packed-refs"), encoding="utf-8"):
+            if line.strip().endswith(" " + head[5:]):
+                return line[:7]
+    except (OSError, IndexError, ValueError):
+        pass
+    return ""
+
+_CODE_VERSION = _code_version()            # read when the bot starts: a later "git pull" is not running yet
+
+
+def _machine_numbers() -> dict:
+    """What the computer says (blocking file reads: run it in a thread). Something it can't tell is left out."""
+    out = {}
+    try:
+        import shutil as _sh
+        out["disk"] = _sh.disk_usage(os.path.dirname(os.path.abspath(backend._db_path))).free
+        out["db"] = os.path.getsize(backend._db_path)
+    except OSError:
+        pass
+    try:
+        with open("/proc/self/status") as f:
+            out["mem"] = next(int(l.split()[1]) * 1024 for l in f if l.startswith("VmRSS"))
+        with open("/proc/meminfo") as f:
+            out["free"] = next(int(l.split()[1]) * 1024 for l in f if l.startswith("MemAvailable"))
+    except (OSError, StopIteration, ValueError):
+        pass
+    try:
+        with open("/sys/class/thermal/thermal_zone0/temp") as f:
+            out["temp"] = int(f.read()) / 1000
+    except (OSError, ValueError):
+        pass
+    try:
+        out["backup"] = max(p.stat().st_mtime for p in backend._backup_dir().glob("idle_hunter-*.db"))
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def _gb(n: float) -> str:
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+
+
+def _adm_health_lines(m: dict) -> list[str]:
+    good, bad = emoji("green_ball"), emoji("red_ball")
+    now, hour, day = time.time(), _adm_errors_since(3600), _adm_errors_since(86400)
+    hangs = [s for t, s in _adm_stalls if t > now - 3600]
+    off = [(a, b) for a, b in _outages if b > now - 86400]
+    ms = _gateway_latency_ms()
+    lines = [f"{bad if hour else good} **Errors:** {len(hour)} in the last hour, {len(day)} in 24 hours",
+             f"{bad if hangs and max(hangs) >= 3 else good} **Speed:** " + (f"{ms} ms to Discord, " if ms is not None else "")
+             + (f"stuck {len(hangs)} time{'s' if len(hangs) != 1 else ''} in the last hour, longest {max(hangs):.1f} s" if hangs else "never stuck in the last hour")]
+    if off:
+        lines.append(f"{bad} **Offline:** {len(off)} time{'s' if len(off) != 1 else ''} in 24 hours, {_fmt_dur(sum(b - a for a, b in off))} together")
+    box = [f"{_gb(m['mem'])} memory used by the bot" + (f", {_gb(m['free'])} free" if "free" in m else "")] if "mem" in m else []
+    box += [f"{_gb(m['disk'])} disk free"] if "disk" in m else []
+    box += [f"database {_gb(m['db'])}"] if "db" in m else []
+    box += [f"{m['temp']:.0f} °C"] if "temp" in m else []
+    if box:
+        hot = m.get("temp", 0) >= 80 or m.get("disk", 1e12) < 1e9 or m.get("free", 1e12) < 80e6
+        lines.append(f"{bad if hot else good} **Computer:** " + ", ".join(box))
+    if "backup" in m:
+        lines.append(f"{bad if now - m['backup'] > BACKUP_STALE_H * 3600 else good} **Last backup:** <t:{int(m['backup'])}:R>")
+    else:
+        lines.append(f"{bad} **Last backup:** none found")
+    return lines
+
+
+_adm_day_cache: dict = {"ts": 0.0}
+_adm_day_lock = asyncio.Lock()
+
+
+async def _adm_day() -> dict:
+    """The counts of the page, at most once a minute."""
+    async with _adm_day_lock:
+        if time.time() - _adm_day_cache["ts"] > 60 or time.time() < _adm_day_cache["ts"]:
+            testers, now = [u for u, d in data.items() if d.get("is_tester")], time.time()
+            n = await backend.admin_read(lambda c: backend.admin_numbers(c, now, testers))
+            _adm_day_cache.update(ts=now, n=n, m=await asyncio.to_thread(_machine_numbers))
+        return _adm_day_cache
+
+
+def _pct(part: int, of: int) -> str:
+    return f"{part * 100 // of}%" if of else "nobody yet"
+
+
+async def build_admin_today(admin_id: str) -> list:
+    a, got = admin_id, await _adm_day()
+    n = got.get("n")
+    if n:
+        def row(key: str, short: bool = False) -> str:
+            f = _short_num if short else (lambda x: f"{x:,}")
+            now_, then, whole = n[key]
+            return f"**{f(now_)}** ({f(then)} / {f(whole)})"
+        (new7, back7), (new14, back14) = n["next_day"]
+        yes, again = n["again"]
+        guilds = n["guilds"]
+        body = (f"**Today** since 00:00 UTC. In brackets: yesterday until this time / the whole day.\n"
+                f"👥 Players: {row('active')}\n"
+                f"🆕 New players: {row('new')}\n"
+                f"{emoji('bow')} Hunts: {row('hunts')}\n"
+                f"◈ New: {row('money_in', True)}\n"
+                f"◈ Spent: {row('money_out', True)}\n"
+                f"{emoji('gem')} New: {row('gems_in')}\n"
+                f"{emoji('gem')} Spent: {row('gems_out')}\n\n"
+                f"**Do they come back?**\n"
+                f"Yesterday's players who are here again today: **{again:,}** of {yes:,} ({_pct(again, yes)})\n"
+                f"New players who came back the next day, last 7 days: **{back7:,}** of {new7:,} ({_pct(back7, new7)}), "
+                f"the week before: {_pct(back14, new14)}\n"
+                f"Servers: **{len(bot.guilds):,}**, in 7 days +{guilds.get('guild_added', 0)} and -{guilds.get('guild_removed', 0)}\n\n")
+    else:
+        body = "The database is not open, so there are no numbers.\n\n"
+    off = [_sw_info(f)[1] for f, r in _flag_saved.items() if f in _flag_normal and not r["on"]]
+    ver = (UPDATE[-1].get("version") if UPDATE else None) or "?"
+    body += ("**Is the bot well?**\n" + "\n".join(_adm_health_lines(got.get("m") or {}))
+             + (f"\n{emoji('red_ball')} **Switched off:** {_clip(', '.join(off), 200)}" if off else "")
+             + (f"\n{emoji('warning')} Counting is switched off, so the numbers above stand still." if not FEATURE_ANALYTICS else "")
+             + f"\n-# Running since <t:{int(_boot_ts)}:R> · code {_CODE_VERSION or '?'} · update v{ver} · counted <t:{int(got['ts'])}:R>. Testers are left out.")
+    return _adm_panel(f"## {emoji('chart_with_upwards_trend')} How it goes\n{body}", [
+        _admin_row(_admin_btn("Errors", f"admin:errors:0:{a}", 1, "warning"), _admin_btn("New systems", f"admin:usage:0:{a}", 1, "sparkles"),
+                   _admin_btn("Money sources", f"insp:eco:money:{a}", 1, "money_bag"), _admin_btn("New players", f"admin:modal:funnel:{a}", 1)),
+        _admin_row(_admin_btn("Refresh", f"admin:nav:today:{a}", emoji_key="refresh"), _admin_btn("Switches", f"admin:nav:switches:{a}", emoji_key="wrench"),
+                   _admin_btn("◀ Overview", f"admin:home:{a}"))])
+
+
+def build_admin_errors(admin_id: str) -> list:
+    a, groups = admin_id, _adm_error_groups(_adm_errors_since(7 * 86400))
+    lines = []
+    for e, n, people in groups[:12]:
+        lines.append(f"<t:{e['ts']}:R> **{n}x**" + (f", {people} player{'s' if people != 1 else ''}" if people else "")
+                     + f": `{_clip(e['where'].replace('`', chr(39)), 70)}`\n-# {_clip(e['text'].replace('`', chr(39)), 170) or 'no more text'}")
+    starts = [f"<t:{e['ts']}:R>" for e in _adm_errors if e["where"] == "start"][-5:]
+    return _adm_panel(f"## {emoji('warning')} Errors, last 7 days\n" + ("\n".join(lines) or "None. 🎉")
+                      + (f"\n-# and {len(groups) - 12} more kinds" if len(groups) > 12 else "")
+                      + (f"\n\n**The bot started:** {', '.join(reversed(starts))}" if starts else ""), [
+        _admin_row(_admin_btn("Refresh", f"admin:errors:0:{a}", emoji_key="refresh"), _admin_btn("Switch something off", f"admin:nav:switches:{a}", 4),
+                   _admin_btn("◀ How it goes", f"admin:nav:today:{a}"))])
+
+
+# What counts as using a system: (name, analytics event). A new system that logs an event gets a line here.
+_ADM_USAGE = [
+    ("Team Hunt started", "team_start"), ("The one that got away: went after it", "got_away_go"), ("Crown won", "crown_taken"),
+    ("Helped at a camp", "stop_by"), ("Show Off", "share_posted"), ("Daily claimed", "daily_claimed"), ("Voted", "vote_claimed"),
+    ("Season reward claimed", "season_claim"), ("Season task done", "season_task"), ("Bought on the market", "market_buy"),
+    ("Trail Standoff", "duel_done"), ("Put money in a tribe", "tribe_deposit"), ("Dangerous animal met", "animal_encounter"),
+    ("Mythical tracked", "myth_tracking_started"), ("Mythical beaten", "myth_killed"), ("Region finished", "region_explored"),
+    ("Friend's code used", "referral_entered"), ("Tutorial started", "onboarding_started"), ("Tutorial finished", "onboarding_completed"),
+]
+
+
+async def build_admin_usage(admin_id: str) -> list:
+    a, now = admin_id, time.time()
+    testers = {u for u, d in data.items() if d.get("is_tester")}
+    use = await backend.admin_read(lambda c: backend.admin_usage(c, now, [e for _n, e in _ADM_USAGE], testers)) or {}
+    walks = [now - float((d.get("explore") or {}).get("seen", 0) or 0) for u, d in data.items() if u not in testers]
+    lines = [f"**Explore map:** {sum(s < 86400 for s in walks):,} · {sum(s < 7 * 86400 for s in walks):,}"]
+    for name, ev in _ADM_USAGE:
+        day, times, week, times7 = use.get(ev, (0, 0, 0, 0))
+        lines.append(f"**{name}:** {day:,} · {week:,}" + (f" ({times7:,} times)" if times7 > week else ""))
+    return _adm_panel(f"## {emoji('sparkles')} Who uses what\nPlayers in the last 24 hours · in the last 7 days\n\n" + "\n".join(lines), [
+        _admin_row(_admin_btn("Refresh", f"admin:usage:0:{a}", emoji_key="refresh"), _admin_btn("◀ How it goes", f"admin:nav:today:{a}"))])
+
+
 # ── the form behind every tool here, and the buttons ──
 
 # what -> (title, [(label, placeholder, required, max length, long text)])
@@ -35005,9 +35288,9 @@ async def _adm_component(interaction: discord.Interaction, parts: list[str], val
     kind, arg, a = parts[1] if len(parts) > 1 else "", parts[2] if len(parts) > 3 else "", parts[-1]
     if kind == "navsel" or kind == "nav":
         arg = (values[0] if values else "") if kind == "navsel" else arg
-        kind = {"switches": "swpage"}.get(arg, "")
+        kind = {"switches": "swpage", "today": "today"}.get(arg, "")
         arg = "hunt"
-    if kind not in ("swpage", "swpick", "aform"):
+    if kind not in ("swpage", "swpick", "aform", "today", "errors", "usage"):
         return False
     if not _adm_ok(interaction, a):
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Admins only.", 0xE74C3C)
@@ -35016,12 +35299,19 @@ async def _adm_component(interaction: discord.Interaction, parts: list[str], val
         await interaction.response.send_modal(AdminToolModal(a, what, rest))
     elif kind == "swpick" and values and values[0] in _flag_normal:
         await smart_update_v2(interaction, build_admin_switch_card(a, values[0]))
+    elif kind == "today":
+        await smart_update_v2(interaction, await build_admin_today(a))
+    elif kind == "errors":
+        await smart_update_v2(interaction, build_admin_errors(a))
+    elif kind == "usage":
+        await smart_update_v2(interaction, await build_admin_usage(a))
     else:
         await smart_update_v2(interaction, build_admin_switches(a, arg))
     return True
 
-_ADMIN_SECTIONS.insert(1, ("switches", "wrench", "Switches", "Switch a broken system off, and on again"))
-_ADMIN_SECTION_LABEL["switches"] = f"{emoji('wrench')} Switches"
+_ADMIN_SECTIONS[1:1] = [("today", "chart_with_upwards_trend", "How it goes", "Players, money, errors and speed today"),
+                        ("switches", "wrench", "Switches", "Switch a broken system off, and on again")]
+_ADMIN_SECTION_LABEL.update(today=f"{emoji('chart_with_upwards_trend')} How it goes", switches=f"{emoji('wrench')} Switches")
 
 # ─────────────────────────────────────────────
 # AUTOSAVE & TASKS
@@ -38746,6 +39036,7 @@ async def on_ready():
     if not loop_lag_monitor.is_running():       loop_lag_monitor.start()
     if FEATURE_WORLD_CONDITIONS and not world_condition_task.is_running():
         world_condition_task.start()
+    _adm_error("start")                # /bot, Errors shows when the bot started
     for _v2task in _V2_BACKGROUND_TASKS:
         try:
             if not _v2task.is_running():

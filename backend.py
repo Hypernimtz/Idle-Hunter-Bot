@@ -2997,3 +2997,78 @@ def tribe_from_store(store: dict[str, dict], name: str) -> Tribe:
 
 def tribe_to_store(store: dict[str, dict], name: str, tribe: Tribe) -> None:
     store[name] = tribe.to_dict()
+
+
+# ─────────────────────────────────────────────
+# ADMIN TOOLS  (/bot, How it goes · /inspect, What happened)
+# ─────────────────────────────────────────────
+
+async def admin_read(work):
+    """Run ``work(conn)`` on a SEPARATE read-only connection in a worker thread: counting never holds up the bot or a save."""
+    await flush_economy_buffer()
+    await flush_item_buffer()
+    await flush_analytics_buffer()
+    if _pool is None:
+        return None
+    path = Path(_db_path).resolve().as_posix()
+
+    def go():
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+        try:
+            return work(conn)
+        finally:
+            conn.close()
+    return await asyncio.to_thread(go)
+
+
+def _utc(ts: float) -> str:
+    """The way created_at is written."""
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def admin_numbers(conn, now: float, exclude=()) -> dict:
+    """{"active" / "new" / "hunts" / "money_in" / "money_out" / "gems_in" / "gems_out": [today so far, yesterday until this
+    time, all of yesterday]}, "again": (of yesterday's players, here today), "next_day": [(new players, came back the next
+    day) in the last 7 complete days, the 7 before], "guilds": {event: n in 7 days}. ``exclude``: testers."""
+    skip, day = {str(u) for u in exclude}, now - now % 86400
+    spans = [(_utc(day), _utc(now + 60)), (_utc(day - 86400), _utc(now - 86400)), (_utc(day - 86400), _utc(day))]
+
+    def people(event, lo, hi):
+        return {u for u, in conn.execute("SELECT DISTINCT user_id FROM analytics_events WHERE event = ? AND created_at >= ? "
+                                         "AND created_at < ?", (event, lo, hi)) if u and u not in skip}
+    active = [people("daily_active", *s) for s in spans]
+    out = {"active": [len(a) for a in active], "new": [len(people("user_created", *s)) for s in spans],
+           "hunts": [conn.execute("SELECT COUNT(*) FROM analytics_events WHERE event = 'hunt' AND created_at >= ? AND created_at < ?",
+                                  s).fetchone()[0] for s in spans],
+           "again": (len(active[2]), len(active[2] & active[0])), "next_day": []}
+    for first, last in ((8, 1), (15, 8)):                 # they joined on one of these days, so the day after is over
+        joined = people("user_created", _utc(day - first * 86400), _utc(day - last * 86400))
+        back = people("day_1_return", _utc(day - first * 86400), _utc(day - (last - 1) * 86400))
+        out["next_day"].append((len(joined), len(joined & back)))
+    for cur in ("money", "gems"):
+        for way, sign in (("in", ">"), ("out", "<")):
+            out[f"{cur}_{way}"] = [conn.execute(
+                f"SELECT COALESCE(SUM(ABS(delta)), 0) FROM economy_log WHERE currency = ? AND created_at >= ? AND created_at < ? "
+                f"AND delta {sign} 0 AND source NOT LIKE 'admin %' AND user_id NOT IN ({','.join('?' * len(skip))})",
+                (cur, *s, *skip)).fetchone()[0] for s in spans]
+    out["guilds"] = dict(conn.execute("SELECT event, COUNT(*) FROM analytics_events WHERE event IN ('guild_added', 'guild_removed') "
+                                      "AND created_at >= ? GROUP BY event", (_utc(now - 7 * 86400),)).fetchall())
+    return out
+
+
+def admin_usage(conn, now: float, events, exclude=()) -> dict:
+    """{event: [people in 24 h, times in 24 h, people in 7 days, times in 7 days]}"""
+    skip, out, day_ago = {str(u) for u in exclude}, {}, _utc(now - 86400)
+    for ev in events:
+        n, people, day = [0, 0], set(), set()
+        for uid, at in conn.execute("SELECT user_id, created_at FROM analytics_events WHERE event = ? AND created_at >= ?",
+                                    (ev, _utc(now - 7 * 86400))):
+            if uid in skip:
+                continue
+            n[1] += 1
+            people.add(uid)
+            if at >= day_ago:
+                n[0] += 1
+                day.add(uid)
+        out[ev] = [len(day - {None}), n[0], len(people - {None}), n[1]]
+    return out

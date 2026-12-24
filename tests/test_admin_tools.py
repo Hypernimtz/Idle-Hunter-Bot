@@ -244,10 +244,135 @@ def test_the_vote_reminder_setting_comes_and_goes():
     assert has() == 1 and app.SETTINGS == order
 
 
+# ── how it goes, errors, who uses what ────────────────────────
+
+NOW = 1_800_000_000 // 86400 * 86400 + 10 * 3600             # 10:00 UTC on some day
+
+
+def _ev(uid, event, days, hour=5):
+    """An event so many days ago, at this hour."""
+    run(backend._pool.execute("INSERT INTO analytics_events (user_id, event, metadata, created_at) VALUES (?, ?, '', ?)",
+                              (uid, event, backend._utc(NOW - 10 * 3600 - days * 86400 + hour * 3600))))
+
+
+def _eco(uid, cur, delta, source, days, hour=5, detail=""):
+    at = NOW - 10 * 3600 - days * 86400 + hour * 3600
+    run(backend._pool.execute("INSERT INTO economy_log (user_id, currency, delta, source, detail, created_at, balance_after) VALUES (?, ?, ?, ?, ?, ?, 0)",
+                              (uid, cur, delta, source, detail, backend._utc(at))))
+
+
+def _small_world():
+    for u, days in {"1": (0, 1, 2), "2": (1,), "3": (0,), "4": (1,), "test": (0, 1)}.items():
+        for d in days:
+            _ev(u, "daily_active", d)
+    _ev("5", "daily_active", 1, 20)                                       # yesterday evening: not part of "until this time"
+    _ev("3", "user_created", 0)
+    for u, joined, back in (("6", 3, 2), ("7", 3, None), ("8", 4, 2), ("9", 10, 9), ("test", 3, 2)):
+        _ev(u, "user_created", joined)
+        if back is not None:
+            _ev(u, "day_1_return", back)
+    for d in (0, 0, 0, 1):
+        _ev("1", "hunt", d)
+    _eco("1", "money", 500, "hunt sale", 0)
+    _eco("1", "money", -200, "tool", 0)
+    _eco("2", "money", 70, "hunt sale", 1, 20)
+    _eco("1", "money", 9999, "admin give", 0)
+    _eco("test", "money", 9999, "hunt sale", 0)
+    _eco("1", "gems", 5, "vote", 1)
+    _ev(None, "guild_added", 2)
+    run(backend._pool.commit())
+
+
+def test_the_numbers_are_right_on_a_small_database():
+    _reset()
+    _small_world()
+    n = run(backend.admin_read(lambda c: backend.admin_numbers(c, NOW, ["test"])))
+    assert n["active"] == [2, 3, 4] and n["new"] == [1, 0, 0] and n["hunts"] == [3, 1, 1]
+    assert n["money_in"] == [500, 0, 70] and n["money_out"] == [200, 0, 0]
+    assert n["gems_in"] == [0, 5, 5] and n["gems_out"] == [0, 0, 0]
+    assert n["again"] == (4, 1)
+    assert n["next_day"] == [(3, 2), (1, 1)] and n["guilds"] == {"guild_added": 1}
+    u = run(backend.admin_read(lambda c: backend.admin_usage(c, NOW, ["hunt", "daily_active", "nothing"], ["test"])))
+    assert u["hunt"] == [1, 3, 1, 4] and u["nothing"] == [0, 0, 0, 0]
+    assert u["daily_active"] == [3, 3, 5, 7], u["daily_active"]             # 24 hours, so yesterday evening counts
+
+
+def test_the_page_opens_and_counts_at_most_once_a_minute():
+    _reset()
+    app._adm_day_cache.clear()
+    app._adm_day_cache["ts"] = 0
+    app._adm_errors.clear()
+    run(backend._pool.execute("INSERT INTO economy_log (user_id, currency, delta, source, balance_after) VALUES (?, 'money', 1234567, 'hunt sale', 0)", (OTHER,)))
+    run(backend._pool.commit())
+    calls, old = [], backend.admin_numbers
+    backend.admin_numbers = lambda *a: calls.append(1) or old(*a)
+    try:
+        with Desk() as d:
+            t = d.press(f"admin:nav:today:{ADMIN}")
+            _check(d.h.panels[-1])
+            assert "1.2M" in t and "Do they come back?" in t and "0 in the last hour" in t
+            d.press(f"admin:nav:today:{ADMIN}")
+            assert len(calls) == 1
+            assert "Nobody" not in d.press(f"admin:usage:0:{ADMIN}")
+            _check(d.h.panels[-1])
+            run(app.adm_switch("FEATURE_CROWN", False, ADMIN, "x"))
+            assert "Switched off:** Crowns" in d.press(f"admin:nav:today:{ADMIN}")
+    finally:
+        backend.admin_numbers = old
+
+
+def test_errors_are_kept_without_secrets_and_the_same_one_is_one_line():
+    _reset()
+    app._adm_errors.clear()
+    app._ADM_SECRETS.append("sup3r-s3cret-token")
+
+    async def go():
+        for i in range(3):
+            try:
+                raise KeyError(f"sup3r-s3cret-token {i}")
+            except KeyError as e:
+                app.logger.exception("Button failed: hunt:go")
+                app._adm_user_error("hunt:go", e, tr.FakeInteraction(OTHER, "x"))
+        app.logger.error("POST https://discord.com/api/v10/webhooks/123/abcDEF-geh_im failed")
+        app.print("world_condition_task error:", ValueError("boom"))
+        app.print("⏱️ Event loop stalled ~2.5s at 10:00:00Z")
+        app.print("everything is fine")
+        await asyncio.sleep(1.2)
+    try:
+        run(go())
+        assert len(app._adm_errors) == 5, list(app._adm_errors)
+        assert {e["user"] for e in app._adm_errors if "hunt:go" in e["where"]} == {OTHER}
+        g = app._adm_error_groups(app._adm_errors_since(60))
+        assert sorted(n for _e, n, _p in g) == [1, 1, 3]
+        with Desk() as d:
+            t = d.press(f"admin:errors:0:{ADMIN}")
+            _check(d.h.panels[-1])
+        assert "**3x**, 1 player:" in t and "boom" in t and "KeyError" in t
+        log = open(app.ADM_ERROR_FILE, encoding="utf-8").read()
+        for text in (t, log, str(app._adm_errors)):
+            assert "sup3r" not in text and "geh_im" not in text
+        assert app._adm_stalls[-1][1] == 2.5
+        app._adm_errors.clear()
+        app._adm_trim_errors()                                            # after a restart they are still there
+        assert len(app._adm_errors) == 5
+    finally:
+        app._ADM_SECRETS.remove("sup3r-s3cret-token")
+        app._adm_errors.clear()
+
+
+def test_the_error_pages_fit_with_a_lot_of_trouble():
+    _reset()
+    app._adm_errors.clear()
+    for i in range(40):
+        app._adm_errors.append({"ts": int(time.time()) - i, "where": f"{chr(65 + i)}`" * 60, "text": f"{chr(65 + i)}`" * 150, "user": "1"})
+    _check(app.build_admin_errors(ADMIN))
+    app._adm_errors.clear()
+
+
 # ── who may press ─────────────────────────────────────────────
 
 PRESSES = [f"admin:nav:switches:{ADMIN}", f"admin:swpage:hunt:{ADMIN}", f"admin:swpick:hunt:{ADMIN}",
-           f"admin:aform:off-FEATURE_CROWN:{ADMIN}"]
+           f"admin:aform:off-FEATURE_CROWN:{ADMIN}", f"admin:nav:today:{ADMIN}", f"admin:errors:0:{ADMIN}", f"admin:usage:0:{ADMIN}"]
 
 
 async def _form(what, arg):
