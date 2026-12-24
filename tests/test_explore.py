@@ -3152,6 +3152,36 @@ def test_use_opens_several_crates_at_once_and_only_what_you_have():
     assert "quantity" in params and params["quantity"].required is False
 
 
+def test_open_all_opens_one_kind_or_every_crate_and_a_double_click_counts_once():
+    assert [app.parse_use_quantity(t) for t in ("all", "ALL ", "5", "1,000", "x3", "0", "-2", "lots", "")] == [200, 200, 5, 200, 3, 0, 0, 0, 0]
+    d = _fresh(level=300)
+    d["stats"]["crates_opened"] = 5
+    d["crate_inv"] = {"Common Crate": 7, "Rare Crate": 3}
+    app._use_busy.clear()
+    menu = json.dumps(app.build_crate_open_menu_components(U))
+    assert "Open All (10)" in menu and f"crate:open_every:{U}" in menu
+    with tr.Harness() as h:
+        before = d["stats"]["crates_opened"]
+        run(tr._double_click(U, f"crate:open_all:Common Crate:{U}"))
+        blob = json.dumps(h.panels[-1], ensure_ascii=False)
+        assert "Opened 7" in blob and d["stats"]["crates_opened"] == before + 7
+        assert d["crate_inv"]["Rare Crate"] >= 3
+    app._use_busy.clear()
+    d["crate_inv"], d["crate_levels"] = {"Common Crate": 150, "Rare Crate": 100}, {}
+    before = d["stats"]["crates_opened"]
+    with tr.Harness() as h:
+        run(app._open_crates_bulk_and_show(tr.FakeInteraction(U, "x"), U, "", app.CRATE_OPEN_MAX))
+        panel = h.panels[-1]
+        blob = json.dumps(panel, ensure_ascii=False)
+        assert "Opened 200 crates" in blob and "150× Common Crate" in blob and "50× Rare Crate" in blob
+        assert d["stats"]["crates_opened"] == before + 200 and app.crates_owned(U) >= 50
+        assert len(panel[0]["components"][0]["content"]) < 3800
+        assert all(len(row["components"]) <= 5 for row in panel[0]["components"] if row["type"] == 1)
+    # the sum on the card is the money that arrived
+    lines = app._crate_summary([{"type": "money", "amount": 5}, {"type": "money", "amount": 7}, {"type": "gems", "amount": 2}])
+    assert "12" in lines[0] and "2" in lines[1] and len(lines) == 2
+
+
 def test_only_explore_catches_complete_a_region_and_old_completions_are_kept():
     d = _fresh(level=300)
     animal = gd.BIOME_ANIMALS["village"][0]

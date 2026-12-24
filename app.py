@@ -19221,6 +19221,8 @@ def build_crate_open_menu_components(user_id: str) -> list:
             "options": options,
         }]},
         {"type": 1, "components": [
+            *([{"type": 2, "style": 3, "label": f"Open All ({min(crates_owned(user_id), CRATE_OPEN_MAX):,})", "custom_id": f"crate:open_every:{user_id}"}]
+              if crates_owned(user_id) > 1 else []),
             {"type": 2, "style": 2, "label": "◀ Craft",
              "custom_id": f"craft:open:{user_id}"},
         ]},
@@ -19263,10 +19265,11 @@ def build_crate_result_components(user_id: str, crate_name: str, reward: dict,
               "custom_id": f"craft:open:{user_id}"},
             _how_btn("crates", user_id)]
     if remaining > 0:
-        btns.insert(0, {"type": 2, "style": 3, "label": "Open Another",
-                         "custom_id": f"crate:open_again:{crate_name}:{user_id}"})
+        btns[:0] = [{"type": 2, "style": 3, "label": "Open Another",
+                     "custom_id": f"crate:open_again:{crate_name}:{user_id}"}, *_open_all_btn(user_id, crate_name)]
     if any(n == "Fresh Tracks" for n, _ in extras.get("items") or []):
         btns.insert(0, _use_btn(user_id, "Fresh Tracks", "Use Fresh Tracks"))
+        btns = [b for b in btns if ":open_all:" not in str(b.get("custom_id"))]          # five buttons fit in a row
 
     return [{"type": 17, "accent_color": crate["color"], "spoiler": False, "components": [
         {"type": 10, "content": content},
@@ -22538,44 +22541,73 @@ async def _open_crate_and_show(interaction, user_id: str, crate_name: str):
     await _hunters_path_notify(interaction, user_id, _hp_result)
     await check_achievements_and_badges(interaction, user_id)
 
+CRATE_OPEN_MAX = 200           # crates one press opens; whoever has more presses again
+
+
+def _open_all_btn(user_id: str, crate_name: str) -> list:
+    """The button that opens every crate of this kind, once there are at least two."""
+    n = data[user_id].get("crate_inv", {}).get(crate_name, 0)
+    return [{"type": 2, "style": 1, "label": f"Open All ({min(n, CRATE_OPEN_MAX):,})", "custom_id": f"crate:open_all:{crate_name}:{user_id}"}] if n > 1 else []
+
+
+def _crate_summary(rewards: list) -> list[str]:
+    """What many crates gave, added up: money and gems as one sum, everything else once with how often it came."""
+    money, gems = (sum(x["amount"] for x in rewards if x["type"] == t) for t in ("money", "gems"))
+    forever, rest = Counter(), Counter()
+    for x in rewards:
+        if x["type"] == "perm_boost":
+            forever[x["stat"]] += x["amount"]
+        elif x["type"] not in ("money", "gems"):
+            rest[_fmt_reward({**x, "note": ""})] += 1
+    lines = ([f"* **◈ {money:,}**"] if money else []) + ([f"* {emoji('gem')} **{gems:,}**"] if gems else [])
+    lines += ["* " + _fmt_reward({"type": "perm_boost", "stat": k, "amount": n}) for k, n in forever.items()]
+    lines += [f"* {t}" + (f" ×{n}" if n > 1 else "") for t, n in rest.most_common(14)]
+    return lines + ([f"-# …and {len(rest) - 14} more kinds"] if len(rest) > 14 else [])
+
+
 async def _open_crates_bulk_and_show(interaction, user_id: str, crate_name: str, qty: int):
-    """`/use item:<crate> quantity:N` - open up to N crates in one go and show one summary (the bank is checked and consumed
-    under the lock, so asking for more than you have simply opens what you have)."""
-    if crate_name not in CRATE_TIERS:
+    """Open up to ``qty`` crates in one go and show one summary (counted and consumed under the lock, so asking for more than
+    you have simply opens what you have). ``crate_name`` "" = every kind, the smallest first."""
+    if crate_name and crate_name not in CRATE_TIERS:
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Unknown crate.", 0xE74C3C)
         return
-    opened, gems_found, packed, hp_result = [], [], Counter(), None
+    opened, kinds, gems_found, packed, hp_result = [], Counter(), [], Counter(), None
     async with user_transaction(user_id):
         inv = data[user_id].setdefault("crate_inv", {})
-        n = min(int(qty), int(inv.get(crate_name, 0)))
-        for earned in (take_crate_levels(user_id, crate_name, n) if n > 0 else []):
-            inv[crate_name] -= 1
-            if inv[crate_name] <= 0:
-                del inv[crate_name]
-            reward, extras, hp_result = _resolve_crate_reward(user_id, crate_name, earned)
-            opened.append(reward)
-            for n_, k_ in extras["items"]:
-                packed[n_] += k_
-            if extras.get("gemstone"):
-                gems_found.append(extras["gemstone"])
+        for name in ([crate_name] if crate_name else [c for c in CRATE_TIERS if inv.get(c, 0) > 0]):
+            n = min(int(qty) - len(opened), CRATE_OPEN_MAX - len(opened), int(inv.get(name, 0)))
+            for earned in (take_crate_levels(user_id, name, n) if n > 0 else []):
+                inv[name] -= 1
+                if inv[name] <= 0:
+                    del inv[name]
+                reward, extras, done = _resolve_crate_reward(user_id, name, earned)
+                hp_result = done or hp_result
+                opened.append(reward)
+                kinds[name] += 1
+                for n_, k_ in extras["items"]:
+                    packed[n_] += k_
+                if extras.get("gemstone"):
+                    gems_found.append(extras["gemstone"])
     if not opened:
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You don't have any **{crate_name}**.", 0xE74C3C)
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You don't have any **{crate_name or 'crates'}**.", 0xE74C3C)
         return
-    crate = CRATE_TIERS[crate_name]
-    shown = [f"* {_fmt_reward(r)}" for r in opened[:15]]
-    if len(opened) > 15:
-        shown.append(f"-# …and {len(opened) - 15} more")
+    best = list(kinds)[-1]
+    shown = _crate_summary(opened)
     if packed:
-        shown.append(f"\n{emoji('gift')} **Items on top:** {_items_text(list(packed.items()))}")
-    stone = (f"\n{emoji('gem')} **Bonus gemstones:** " + ", ".join(_rarity_label(r) for r in gems_found)) if gems_found else ""
-    remaining = data[user_id].get("crate_inv", {}).get(crate_name, 0)
-    note = f"\n-# You asked for {qty} but only had {len(opened)}." if len(opened) < qty else ""
-    content = (f"### {crate['emoji']} Opened {len(opened)}× {crate_name}!\n\n" + "\n".join(shown) + stone + note +
-               f"\n\n-# {crate_name}s left: **{remaining:,}**")
-    btns = [{"type": 2, "style": 2, "label": "◀ Craft", "custom_id": f"craft:open:{user_id}"}]
+        shown.append(f"* {emoji('gift')} Items on top: {_items_text(list(packed.items()))}")
+    if gems_found:
+        shown.append(f"* {emoji('gem')} Gemstones: " + ", ".join(_rarity_label(g) + (f" ×{k}" if k > 1 else "") for g, k in Counter(gems_found).items()))
+    remaining = data[user_id].get("crate_inv", {}).get(crate_name, 0) if crate_name else crates_owned(user_id)
+    note = f"\n-# You asked for {qty} but only had {len(opened)}." if len(opened) < min(qty, CRATE_OPEN_MAX) and crate_name else ""
+    what = f"{len(opened):,}× {crate_name}" if crate_name else f"{len(opened):,} crates"
+    head = f"### {CRATE_TIERS[best]['emoji']} Opened {what}!" + ("" if crate_name else "\n-# " + " · ".join(f"{k:,}× {n}" for n, k in kinds.items()))
+    content = f"{head}\n\n" + "\n".join(shown) + note + f"\n\n-# {crate_name + 's' if crate_name else 'Crates'} left: **{remaining:,}**"
+    btns = [{"type": 2, "style": 2, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"},
+            {"type": 2, "style": 2, "label": "◀ Craft", "custom_id": f"craft:open:{user_id}"}]
     if remaining > 0:
-        btns.insert(0, {"type": 2, "style": 3, "label": "Open Another", "custom_id": f"crate:open_again:{crate_name}:{user_id}"})
-    await smart_update_v2(interaction, [{"type": 17, "accent_color": crate["color"], "spoiler": False, "components": [
+        btns[:0] = ([{"type": 2, "style": 3, "label": "Open Another", "custom_id": f"crate:open_again:{crate_name}:{user_id}"},
+                     *_open_all_btn(user_id, crate_name)] if crate_name else [_open_crates_btn(user_id)])
+    await smart_update_v2(interaction, [{"type": 17, "accent_color": CRATE_TIERS[best]["color"], "spoiler": False, "components": [
         {"type": 10, "content": content[:3800]}, {"type": 14, "divider": True, "spacing": 1}, {"type": 1, "components": btns}]}])
     await _hunters_path_notify(interaction, user_id, hp_result)
     await check_achievements_and_badges(interaction, user_id)
@@ -23728,6 +23760,13 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if action == "open_again":
             crate_name = parts[2]
             await _open_crate_and_show(interaction, owner_id, crate_name)
+            return
+
+        if action in ("open_all", "open_every"):                 # crate:open_all:<crate>:<uid> | crate:open_every:<uid>
+            if time.time() < _use_busy.get(owner_id, 0):         # the second half of a double click
+                return
+            _use_busy[owner_id] = time.time() + 1.5
+            await _open_crates_bulk_and_show(interaction, owner_id, parts[2] if action == "open_all" else "", CRATE_OPEN_MAX)
             return
 
         return
@@ -31328,9 +31367,9 @@ def build_use_card_components(user_id: str, name: str, note: str = "") -> list:
         body += " Your health is **{}/{}**.".format(*player_hp(user_id))
     btns = []
     if have and kind == "crate":
-        amounts = [n for n in (1, 5, 10, 25) if n < have] + ([have] if have <= 25 else [])
+        amounts = [n for n in (1, 5, 10) if n < have] + [min(have, CRATE_OPEN_MAX)]
         for i, n in enumerate(amounts[-4:] if 1 in amounts[-4:] else [1] + amounts[-3:]):
-            btns.append({"type": 2, "style": 2 if i else 3, "label": f"Open {n}" if n < have or n == 1 else f"Open all {n}",
+            btns.append({"type": 2, "style": 2 if i else 3, "label": f"Open {n}" if n < have or n == 1 else f"Open All ({n:,})",
                          "custom_id": f"use:go:{have}:{n}:{name}:{user_id}"})
     elif have:
         btns.append({"type": 2, "style": 2 if note else 3, "label": "Use another" if note else "Use it", "custom_id": f"use:go:{have}:1:{name}:{user_id}"})
@@ -31388,7 +31427,7 @@ async def use_click(interaction, parts: list, values: list) -> None:
 
         async def say(text, _color):
             await smart_update_v2(interaction, build_use_card_components(uid, name, text))
-        await _use_now(interaction, uid, name, max(1, min(25, int(parts[3]))), say)
+        await _use_now(interaction, uid, name, max(1, min(CRATE_OPEN_MAX, int(parts[3]))), say)
         return
     await smart_update_v2(interaction, build_use_components(uid))
 
@@ -31397,16 +31436,23 @@ async def use_click(interaction, parts: list, values: list) -> None:
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.describe(item="What to use. Leave empty to pick from everything you own",
-                       quantity="How many crates to open at once (up to 25)")
-async def use_cmd(interaction: discord.Interaction, item: str | None = None, quantity: app_commands.Range[int, 1, 25] = 1):
+                       quantity="How many crates to open: a number or all")
+async def use_cmd(interaction: discord.Interaction, item: str | None = None, quantity: str = "1"):
     user_id = await _common_init(interaction)
     if not user_id:
+        return
+    qty = parse_use_quantity(quantity)
+    if not qty:
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} For the amount, write a number like `5`, or `all`.", 0xE74C3C)
+        return
+    if (item or "").strip().lower() in ("all", "all crates", "crates"):
+        await _open_crates_bulk_and_show(interaction, user_id, "", qty if quantity.strip() != "1" else CRATE_OPEN_MAX)
         return
     name = _use_resolve(item) if item else None
     if name and (_use_owned(user_id)[_use_info(name)[0]].get(name) or (name == "Scratch Pad" and data[user_id].get("scratch_pad"))):
         async def say(text, _color):                       # the result with its buttons (Hunt), only for the player
             await send_v2_followup(interaction, build_use_card_components(user_id, name, text), ephemeral=True)
-        await _use_now(interaction, user_id, name, quantity, say)
+        await _use_now(interaction, user_id, name, qty, say)
         return
     note = ""
     if name:
@@ -31416,15 +31462,29 @@ async def use_cmd(interaction: discord.Interaction, item: str | None = None, qua
     await send_v2_followup(interaction, build_use_components(user_id, note))
     await check_everything(interaction, user_id)
 
+def parse_use_quantity(text) -> int:
+    """`5`, `1,000` or `all` as a number of crates, at most what one press opens. 0 = not an amount."""
+    t = str(text).strip().lower().replace(",", "").lstrip("x×")
+    if t in ("all", "max", "everything"):
+        return CRATE_OPEN_MAX
+    return min(int(t), CRATE_OPEN_MAX) if t.isdecimal() else 0
+
+
+@use_cmd.autocomplete("quantity")
+async def _use_quantity_autocomplete(interaction: discord.Interaction, current: str):
+    return [app_commands.Choice(name=c, value=c) for c in dict.fromkeys(([current.strip()] if parse_use_quantity(current) else []) + ["all", "1", "5", "10", "25"])][:6]
+
+
 @use_cmd.autocomplete("item")
 async def _use_item_autocomplete(interaction: discord.Interaction, current: str):
     uid = str(interaction.user.id)
     if uid not in data:
         return []
     cur = current.lower()
-    return [app_commands.Choice(name=_clip(f"{n} ×{c:,}" + (f" · heals {HEALING_ITEMS[n]['heal']} HP" if kind == "heal" else
+    every = [app_commands.Choice(name=f"All crates ×{crates_owned(uid):,}", value="all crates")] if crates_owned(uid) > 1 and cur in "all crates" else []
+    return every + [app_commands.Choice(name=_clip(f"{n} ×{c:,}" + (f" · heals {HEALING_ITEMS[n]['heal']} HP" if kind == "heal" else
                                                           f" · trophy, {trophy_duration_hours(n)} hours" if kind == "trophy" else ""), 100), value=n)
-            for kind, have in _use_owned(uid).items() for n, c in have.items() if cur in n.lower()][:25]
+            for kind, have in _use_owned(uid).items() for n, c in have.items() if cur in n.lower()][:25 - len(every)]
 
 @bot.tree.command(name="rules", description="Read the rules: the short version first")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
