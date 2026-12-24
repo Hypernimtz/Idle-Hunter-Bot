@@ -1857,7 +1857,7 @@ ROLE_INFO = {
         "label": "Quiet", "emoji": "🤫",
         "track_risk": -15, "noise": -1, "ambush": 0.20, "dmg": 0.75, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.0,
         "capture_pp": 0.0, "lure": 0.0, "find_mult": 1.0,
-        "blurb": "Fight damage -25%. On a trail -15% risk, and you surprise animals 20% more often.",
+        "blurb": "Fight damage -25%. On a trail -15% risk. In fights, a 20% better chance that you see the animal first (it starts with less HP).",
     },
     "power": {
         "label": "Strong", "emoji": "💥",
@@ -1872,7 +1872,7 @@ ROLE_INFO = {
         "blurb": "Fight damage -25%. Finds quest animals and new species more often (35%), +40% event finds. +12% chance for a Perfect Catch while you have a quest for it.",
     },
     "hauler": {
-        "label": "Hauler", "emoji": "🎒",
+        "label": "Crate finder", "emoji": "🎒",
         "track_risk": 5, "noise": 1, "ambush": 0.0, "dmg": 0.75, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.6,
         "capture_pp": 0.0, "lure": 0.0, "find_mult": 1.0,
         "blurb": "Fight damage -25%, +5% risk on a trail. You find 60% more crates.",
@@ -1887,7 +1887,7 @@ ROLE_INFO = {
         "label": "Balanced", "emoji": "⚖️",
         "track_risk": 0, "noise": 0, "ambush": 0.0, "dmg": 1.0, "myth_dmg": 1.0, "myth_enc": 1.0, "crate": 1.0,
         "capture_pp": 0.03, "lure": 0.0, "find_mult": 1.1,
-        "blurb": "No weak side. +10% event finds. +3% chance for a Perfect Catch while you have a quest for it.",
+        "blurb": "Good at everything. +10% event finds. +3% chance for a Perfect Catch while you have a quest for it.",
     },
 }
 
@@ -1899,7 +1899,7 @@ ROLE_PLAIN = {
     "capture":  "Not the strongest in fights, but good for quests and new species.",
     "hauler":   "Not the strongest in fights, but it finds more crates.",
     "slayer":   "The best against Mythicals (monsters). You also meet more of them.",
-    "balanced": "No weak side. Good for everything.",
+    "balanced": "Good at everything.",
 }
 ROLE_PLAIN_MAX_TIER = 7
 
@@ -2160,14 +2160,14 @@ BIOME_RULES = {
         "name": "Thick Cover",
         "blurb": "Plants hide you here. On a trail, **Sneak around** is safer (-10% risk). **Rush in** is not (+6% risk).",
         "fight": {"ambush": 0.10},
-        "fight_blurb": "You can hide here: you surprise animals 10% more often.",
+        "fight_blurb": "You can hide here: a 10% better chance that you see the animal first. Then it starts with less HP.",
         "track": {"risk": {"flank": -10, "push": 6}},
     },
     "woods": {
-        "name": "Held Tracks",
-        "blurb": "You see every footprint here. On a trail, Inspect gives one extra point.",
+        "name": "Clear Footprints",
+        "blurb": "You see every footprint here. When you follow an animal, press **Inspect**: it helps you more here than in other regions.",
         "fight": {"ambush": 0.06},
-        "fight_blurb": "The ground is quiet: you surprise animals 6% more often.",
+        "fight_blurb": "It is quiet here: a 6% better chance that you see the animal first. Then it starts with less HP.",
         "track": {"progress": {"observe": 1}},
     },
     "small_desert": {
@@ -2195,7 +2195,7 @@ BIOME_RULES = {
         "name": "Heavy Scent",
         "blurb": "Animals are easy to smell here. On a trail, Follow gives one extra point, but rushing is loud (+12% risk).",
         "fight": {"flee_strike": 0.15, "ambush": 0.04},
-        "fight_blurb": "You surprise animals 4% more often, but when you flee you get hit more often (+15%).",
+        "fight_blurb": "A 4% better chance that you see the animal first. But when you flee you get hit more often (+15%).",
         "track": {"progress": {"follow": 1}, "risk": {"push": 12}},
     },
     "swamp": {

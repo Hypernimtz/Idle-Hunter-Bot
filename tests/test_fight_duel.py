@@ -130,6 +130,9 @@ def test_verdicts_ties_go_to_sudden_death_then_a_draw():
     assert app._fd_next_state(d) == "next"        # tied after round 6: sudden death
     d["round"] = app.FD_ROUNDS + 1
     assert app._fd_next_state(d) == "next"
+    d["scores"] = {A: 4, B: 7}
+    assert app._fd_next_state(d) == "next"        # the other side gets its turn as the hunter first
+    d["scores"] = {A: 4, B: 4}
     d["round"] = app.FD_ROUNDS + app.FD_SUDDEN_DEATH
     assert app._fd_next_state(d) == "draw"
     d["scores"] = {A: 4, B: 6}

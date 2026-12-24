@@ -486,7 +486,7 @@ def test_a_hit_is_a_real_single_animal_hunt_and_lands_in_the_catch_list():
         assert st["bag"][0]["name"] == COMMON
         assert all(a["name"] != COMMON or (a["x"], a["y"]) != (st["x"] + 1, st["y"]) for a in st["animals"])   # the one you shot is gone
         panel = json.dumps(app.build_explore_components(U), ensure_ascii=False)
-        assert "You caught" in panel and COMMON in panel and "Walking bonus" in panel
+        assert "You caught" in panel and COMMON in panel and "Explore bonus" in panel
         assert "Caught this trip" not in panel and "🎒" not in panel                # no running inventory in the panel
         # the cooldown is the real hunt cooldown
         _calm(st, name=COMMON, dx=1)
@@ -555,7 +555,7 @@ def test_the_arrows_and_fire_sit_right_under_the_map_and_the_text_stays_short():
         # out of ammo: the way out is right under Fire, and no row is crowded
         d["equipped_ammo"], d["ammo_inv"] = None, {"Wooden Arrow": 3}
         comps = app.build_explore_components(U)[0]["components"]
-        assert [b["label"] for b in comps[4]["components"]] == ["Equip Ammo", "Buy Ammo"]
+        assert [b["label"] for b in comps[4]["components"]] == ["Equip Ammo", app.buy_ammo_label(U)]
         assert [b["label"] for b in comps[-1]["components"]] == ["New Expedition", "⚡ Quick Hunt", "◀ Menu", "Hunt together"]
         # a finished trip: New Expedition comes before the summary, the arrows stay where they were
         d["equipped_ammo"], st["steps"] = "Wooden Arrow", app.EXPLORE_MAX_STEPS
@@ -1216,7 +1216,7 @@ def test_a_refused_shot_spends_nothing_and_never_spooks():
         comps = app.build_explore_components(U)[0]["components"]
         fire = _xrow("fire", comps)[0]
         assert fire["label"] == "Fire" and fire["disabled"] is True              # a clear unavailable state
-        assert any(b["label"] == "Buy Ammo" for b in _xrow("ammo_buy", comps))
+        assert any(b["label"].startswith("Buy Ammo") for b in _xrow("ammo_buy", comps))
 
 
 def test_the_hit_area_is_lit_in_the_picture():
@@ -1524,12 +1524,12 @@ def test_heal_and_ammo_shortcuts_show_up_only_when_needed():
         labels = lambda: [b["label"] for r in app.build_explore_components(U)[0]["components"] if r.get("type") == 1 for b in r["components"]]
         app.refresh_health(U)
         d["health"]["hp"] = d["health"]["max_hp"]
-        assert "Heal" not in labels() and "Buy Ammo" not in labels()
+        assert "Heal" not in labels() and not any(x.startswith("Buy Ammo") for x in labels())
         d["health"]["hp"] = 10
         d["equipped_ammo"] = None
         d["ammo_inv"] = {"Wooden Arrow": 3, "Enchanted Arrow": 3}
         got = labels()
-        assert "Heal" in got and "Equip Ammo" in got and "Buy Ammo" in got
+        assert "Heal" in got and "Equip Ammo" in got and app.buy_ammo_label(U) in got
         hp0, steps0 = d["health"]["hp"], st["steps"]
         assert app.explore_heal(U)["kind"] == "healed" and d["health"]["hp"] > hp0 and d["healing_inv"]["Bandage"] == 1
         assert st["steps"] == steps0                                             # patching up takes no time on the map
@@ -2265,7 +2265,7 @@ def test_explore_pays_about_twice_classic_per_minute_through_a_per_tool_multipli
         finally:
             random.random = real
         c = out["result"]["catches"][0]
-        assert c["explore_mult"] == 32.0 and "×32" in st["msg"]
+        assert c["explore_mult"] == 32.0 and "Explore bonus" in st["msg"] and "×32" not in st["msg"]
     base = int(gd.ANIMAL_DATA[COMMON]["value"])
     assert c["sell_value"] >= base * 32 * 0.9                                   # (boosts and Perfect Catches only add to it)
     # a cone that takes two animals (Shotgun, 3 catches): the shot pays 16 x 3 x 1.5 in all, shared out
@@ -2571,7 +2571,7 @@ def test_a_new_day_brings_one_private_daily_theme_card():
     try:
         run(app.maybe_notify_daily_theme(It(), U))
         assert not sent and "theme_notice_day" not in d                             # not in a newcomer's very first hunts
-        d["stats"]["lifetime_hunts"] = app.THEME_NOTICE_MIN_HUNTS
+        d["stats"]["lifetime_hunts"] = app.BEGINNER_HUNTS + 1
         run(app.maybe_notify_daily_theme(It(), U))
         assert len(sent) == 1 and sent[0][1] is True
         blob = json.dumps(sent[0][0], ensure_ascii=False)
@@ -3026,8 +3026,13 @@ def test_explore_catches_count_for_season_tasks_and_the_daily_card_mentions_the_
     app.send_v2_followup = fake
     try:
         d["theme_notice_day"], d["shards"], d["level"] = "2000-01-01", {"common": 5}, max(d["level"], 10)
+        d["stats"]["lifetime_hunts"] = 500
+        d["tribe"] = "Any"
+        app.tribe_data.setdefault("Any", {})     # on Tribe Thursday only a tribe member gets the card
         with season_live():
             run(app.maybe_notify_daily_theme(It(), U))
+        app.tribe_data.pop("Any")
+        d["tribe"] = None
         assert "Season of the Newborn" in sent[0] and "season tasks" in sent[0]
     finally:
         app.send_v2_followup = rf
@@ -3165,7 +3170,7 @@ def test_only_explore_catches_complete_a_region_and_old_completions_are_kept():
     assert have == total > 0
     blob = json.dumps(app.build_collection_species_components(U, "village"), ensure_ascii=False)
     assert "caught in Explore" in blob and "🧭" in blob
-    assert "Quick Hunt" in json.dumps(app.build_collection_regions_components(U), ensure_ascii=False)
+    assert "in any mode" in json.dumps(app.build_collection_regions_components(U), ensure_ascii=False)
 
 
 def test_a_fight_won_from_explore_is_an_explore_catch_with_drops_and_a_way_back():

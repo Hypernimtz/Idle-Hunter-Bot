@@ -211,8 +211,9 @@ def test_double_clicks_on_claim_and_gift_pay_once():
     i = names.index("Fresh Tracks")
     _press(f"daily:gift:{last['tag']}:{i}:{U}", 3)
     _press(f"daily:gift:{last['tag']}:{(i + 1) % 3}:{U}")            # only one of the three
-    assert d["items"] == {"Fresh Tracks": 1} and not d["healing_inv"] and last["got"] == "Fresh Tracks"
-    assert "Use Fresh Tracks" in json.dumps(app.build_daily_components(U))
+    assert d["_fresh_tracks"] and not d["items"] and not d["healing_inv"] and last["got"] == "Fresh Tracks"      # on at once, not in the bag
+    text = json.dumps(app.build_daily_components(U))
+    assert "It is on." in text and f"hunt:again:{U}" in text and "Use Fresh Tracks" not in text
 
 
 def test_the_gifts_stay_the_same_after_a_restart_and_are_always_usable():
@@ -317,7 +318,7 @@ def test_a_sell_boost_says_what_it_is_worth():
         reward = app._resolve_crate_reward(U, "Common Crate")[0]
     finally:
         app.open_crate = real
-    assert "worth about ◈" in app._fmt_reward(reward)
+    assert "This is not money" in app._fmt_reward(reward) and "you earn about ◈" in app._fmt_reward(reward)
 
 
 # ── what the player is told ──────────────────────────────────
