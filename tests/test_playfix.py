@@ -141,6 +141,31 @@ def test_explore_says_how_far_the_tool_reaches():
     assert "Walking bonus" not in open(app.__file__, encoding="utf-8").read()
 
 
+# ── 3. Collection ────────────────────────────────────────────
+def _caught(*names, **kw):
+    return {n: {"count": 1, "total_earned": 5, "tools": {}, "best": 5, **kw} for n in names}
+
+
+def test_every_found_animal_counts_and_a_prestige_keeps_it():
+    village = app._region_species("village")
+    d = _user(5, record=_caught(*village[:6]))
+    gc = app.guide_completion(U)
+    assert gc["species_have"] == 6 and gc["world_pct"] == round(600 / (gc["species_total"] + gc["myths_total"]), 1) and gc["regions_have"] == 0
+    assert f"Animals found: **6/{gc['species_total']}**" in _text(app.build_collection_components(U))
+    app.apply_account_reset(U, prestige=True)
+    d["record"] = _caught(village[0])
+    assert app.guide_completion(U)["species_have"] == 6
+    page = _text(app.build_collection_species_components(U, "village"))
+    assert f"**6/{len(village)}** found" in page and "found before you prestiged" in page
+    d["explore_record"] = {a: 1 for a in village}
+    assert app.guide_completion(U)["regions_have"] == 1 and "⭐" in _text(app.build_collection_regions_components(U))
+
+
+def test_home_leads_to_the_collection():
+    _user(5)
+    assert _btns(app.build_menu_components(U, "Dora"))[f"nav:guide:{U}"] == "Collection"
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())

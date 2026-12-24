@@ -1383,6 +1383,13 @@ def _guide_region_progress(user_id: str, biome: str) -> tuple[int, int]:
     return have, len(species)
 
 
+def animals_found(user_id: str) -> set[str]:
+    """Every animal this player ever caught, in any mode, also before a prestige (which clears the records)."""
+    d = data.get(user_id, {})
+    return ({a for a, e in (d.get("record") or {}).items() if e.get("count", 0) > 0}
+            | {a for a, n in (d.get("explore_record") or {}).items() if n > 0} | set(d.get("found_before") or ()))
+
+
 def _guide_species_seen(user_id: str, biome: str) -> tuple[int, int]:
     rec = data.get(user_id, {}).get("record", {}) or {}
     species = _region_species(biome)
@@ -1397,23 +1404,20 @@ def _myths_discovered(user_id: str) -> set[str]:
     return {name for name, entry in mr.items() if entry.get("kills", 0) > 0}
 
 def guide_completion(user_id: str) -> dict:
-    """{species_have, species_total, regions_have, regions_total,
-        myths_have, myths_total, world_pct}."""
+    """{species_have, species_total, regions_have, regions_total, myths_have, myths_total, world_pct}. Every animal counts, in
+    whatever mode it was caught; regions_have are the stars for a whole region caught in Explore."""
     s_have = s_total = 0
+    found = animals_found(user_id)
     r_have = 0
     biomes = [b for b in BIOME_NAMES]
     for b in biomes:
         h, t = _guide_region_progress(user_id, b)
-        s_have += h; s_total += t
+        s_have += len(found.intersection(_region_species(b))); s_total += t
         if h >= t and t > 0:
             r_have += 1
     m_have = len(_myths_discovered(user_id))
     m_total = len(MYTHIC_CREATURES)
-    parts = []
-    if s_total: parts.append(s_have / s_total)
-    parts.append(r_have / max(1, len(biomes)))
-    if m_total: parts.append(m_have / m_total)
-    world_pct = round(100 * sum(parts) / len(parts), 1) if parts else 0.0
+    world_pct = round(100 * (s_have + m_have) / max(1, s_total + m_total), 1)
     return {"species_have": s_have, "species_total": s_total,
             "regions_have": r_have, "regions_total": len(biomes),
             "myths_have": m_have, "myths_total": m_total,
@@ -15074,7 +15078,8 @@ def build_menu_components(user_id: str, display_name: str) -> list:
         *ready,
         *([{"type": 10, "content": "\n".join(news)}] if news else []),
         {"type": 1, "components": [_mbtn("Inventory", f"nav:inv:{user_id}", "inventory"), _mbtn("Shop", f"nav:shop:{user_id}", "shop"),
-                                   _mbtn("World", f"nav:world:{user_id}", "earth")]},
+                                   _mbtn("World", f"nav:world:{user_id}", "earth"),
+                                   _mbtn("Collection", f"nav:guide:{user_id}", "collection")]},
         *_btn_rows([_mbtn(t["label"], f"menu:topic:{k}:{user_id}", t["icon"], 1 if dot.get(k) else 2) for k, t in _MENU_TOPICS.items()]),
     ]}]
 
@@ -16559,12 +16564,13 @@ def build_collection_components(user_id: str) -> list:
                     if ttl not in earned and gc['world_pct'] < n), None)
     lines = [
         f"## {ph(emoji('collection'))} Collection",
-        f"You've found **{gc['world_pct']:.1f}%** of the world",
+        f"You found **{gc['world_pct']:.1f}%** of everything",
         _guide_bar(int(gc['world_pct']), 100),
-        f"{emoji('animal_fallback')} Animals caught in Explore Mode: **{gc['species_have']}/{gc['species_total']}**",
+        f"{emoji('animal_fallback')} Animals found: **{gc['species_have']}/{gc['species_total']}**",
         f"{emoji('ghost')} Mythical creatures beaten: **{gc['myths_have']}/{gc['myths_total']}**",
         f"{emoji('trophy')} Trophies: **{unique_trophies_count(user_id)}/{gc['myths_total']}**",
-        f"{emoji('earth')} Regions finished: **{gc['regions_have']}/{gc['regions_total']}**",
+        f"⭐ Explore stars: **{gc['regions_have']}/{gc['regions_total']}**",
+        "-# Selling an animal never takes it out of your collection. You get a star when you catch all animals of a region in Explore.",
     ]
     if next_ms:
         lines.append(f"-# At {next_ms[0]}% you earn the title \"{next_ms[1]}\"")
@@ -16593,19 +16599,23 @@ def build_collection_species_components(user_id: str, biome: str = None) -> list
         biome = "village"
     rec     = data[user_id].get("record", {}) or {}
     species = _region_species(biome)
-    found   = [a for a in species if rec.get(a, {}).get("count", 0) > 0]
+    ever    = animals_found(user_id)
+    found   = [a for a in species if a in ever]
     er      = data[user_id].get("explore_record", {}) or {}
     done_r, total_r = _guide_region_progress(user_id, biome)
     lines = [f"### {BIOME_EMOJIS.get(biome,'')} {BIOME_NAMES[biome]} animals",
-             f"**{len(found)}/{len(species)}** found · 🧭 **{done_r}/{total_r}** caught in Explore Mode"]
+             f"**{len(found)}/{len(species)}** found" + (" · ⭐ Explore star" if done_r >= total_r else f" · 🧭 **{done_r}/{total_r}** caught in Explore")]
     for a in species:
-        if a in found:
+        if a in found and a not in rec:
+            lines.append(f"{emoji('check_mark')} {animal_emoji(a)} **{a}** · found before you prestiged" + (" 🧭" if er.get(a, 0) > 0 else ""))
+        elif a in found:
             e = rec[a]
             lines.append(f"{emoji('check_mark')} {animal_emoji(a)} **{a}** ×{e['count']:,} · best ◈ {_short_num(e.get('best', 0))}"
                          + (" 🧭" if er.get(a, 0) > 0 else ""))
         else:
             lines.append(f"{emoji('black_question_mark_ornament')} Not found yet · {_rarity_label(ANIMAL_DATA.get(a, {}).get('rarity', 'common'))}")
-    lines.append("-# Catch them all in Explore Mode to finish the region.")
+    if done_r < total_r:
+        lines.append("-# 🧭 = also caught in Explore. Get 🧭 on all of them and the region gives you a ⭐.")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
         _collection_region_select(user_id, f"collection:species_sel:{user_id}", biome),
@@ -16646,10 +16656,12 @@ def build_collection_mythicals_components(user_id: str, biome: str = None) -> li
 
 def build_collection_regions_components(user_id: str) -> list:
     lines = [f"### {emoji('earth')} Regions",
-             "Catch every animal of a region in Explore Mode to finish it. Quick Hunt catches don't count here."]
+             "Every animal you catch counts, in any mode. Catch all of a region in **Explore** and you get a ⭐ for it."]
+    found = animals_found(user_id)
     for biome_key, lvl_req in BIOME_LEVELS:
         h, t = _guide_region_progress(user_id, biome_key)
-        lines.append(f"{BIOME_EMOJIS.get(biome_key, '')} **{BIOME_NAMES[biome_key]}** {h}/{t}" + (f" {emoji('check_mark')}" if (t and h >= t) else ""))
+        lines.append(f"{BIOME_EMOJIS.get(biome_key, '')} **{BIOME_NAMES[biome_key]}** {len(found.intersection(_region_species(biome_key)))}/{t}"
+                     + (" ⭐" if (t and h >= t) else f" · 🧭 {h}" if h else ""))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
         {"type": 1, "components": [
@@ -18414,6 +18426,7 @@ def apply_account_reset(user_id: str, prestige: bool = False) -> int:
     must run this inside a user_transaction."""
     d = data[user_id]
     d.setdefault("stats", {})["lifetime_caught"] = lifetime_caught(user_id)   # survives the wipe below
+    d["found_before"] = sorted(animals_found(user_id))                        # the collection stays, the records start again
     d["_ga_reset"] = time.time()              # money a loose creature took before this belongs to the old run: it won't come back
     # Log the wipe so the economy ledger still reconciles with balances in
     # circulation (otherwise reset money/gems just silently vanish from it).
