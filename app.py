@@ -13619,7 +13619,7 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
             log.append(f"{ico} It gets careless!")
     if not b.get("cornered") and b["mhp"] < b.get("mhp_max", b["mhp"]) * FIGHT_CORNERED_BELOW:
         b["cornered"] = True
-        log.append(f"{emoji('anger')} **The {name} is angry!** It hits harder now, but sometimes it forgets to defend itself.")
+        log.append(f"{emoji('anger')} **Now it is angry!** It hits harder, but sometimes it forgets to defend itself.")
 
     if h["hp"] <= 0:
         if trophy_has_effect(user_id, "phoenix_revive_daily") and _trophy_daily_use(user_id, "phoenix"):
