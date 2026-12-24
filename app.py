@@ -35468,6 +35468,10 @@ _SW_INFO: dict[str, tuple[str, str, str, str]] = {
     "FEATURE_REMIND_ME":        ("screen", "Vote reminders", "No Remind me buttons, no vote DMs. Daily reminders that are on go on.", ""),
     "FEATURE_GUILD_WELCOME":    ("screen", "Hello card in a new server", "The bot says nothing when it is added.", ""),
     "FEATURE_OWNER_SCREEN":     ("screen", "For server owners", "The button is gone.", ""),
+    "FEATURE_MYTH_TRAIL":       ("hunt", "Mythical trail", "No new trails. A paid trail waits and still counts play time. Firsts do not count.", ""),
+    "FEATURE_TEAM_BOSS":        ("social", "Team Hunt: Mythical", "No new Mythical on field 3. One that is there stays.", ""),
+    "FEATURE_TUNE":             ("reward", "Tool tuning", "Nobody can buy a step. Bought steps keep working.", ""),
+    "FEATURE_TOOL_LADDER":      ("reward", "Gem tools need the Gravity Trap", "Everybody can buy the gem tools.", ""),
     "FEATURE_PICTURES":         ("screen", "Pictures and look shop", "Text instead of pictures, no look shop. Bought looks are kept.", ""),
     "FEATURE_JUMP_WARNING":     ("screen", "Warning: a lot of money at once", "No warnings in the staff channel.", ""),
     "FEATURE_ANALYTICS":        ("screen", "Counting", "Players notice nothing. The numbers in How it goes stop.", ""),
@@ -35872,7 +35876,8 @@ _ADM_USAGE = [
     ("Season reward claimed", "season_claim"), ("Season task done", "season_task"), ("Bought on the market", "market_buy"),
     ("Trail Standoff", "duel_done"), ("Put money in a tribe", "tribe_deposit"), ("Dangerous animal met", "animal_encounter"),
     ("Mythical tracked", "myth_tracking_started"), ("Mythical beaten", "myth_killed"), ("Region finished", "region_explored"),
-    ("Friend's code used", "referral_entered"), ("Tutorial started", "onboarding_started"), ("Tutorial finished", "onboarding_completed"),
+    ("Friend's code used", "referral_entered"), ("Mythical trail bought", "myth_trail_bought"), ("Look bought", "look_bought"),
+    ("Tutorial started", "onboarding_started"), ("Tutorial finished", "onboarding_completed"),
 ]
 
 
