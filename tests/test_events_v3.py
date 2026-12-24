@@ -625,7 +625,7 @@ def test_saturday_rampage_minions_then_boss_then_one_claim():
                 return app._sat_engage(u)
             for u in users[:2]:
                 assert app._theme_state["sat"]["boss_hp"] == 500                  # boss is shielded while minions stand
-                assert "cut down" in go(u)
+                assert "You beat a" in go(u)
             assert ss["minions"] == 0
             n = 0
             while not ss["defeated"] and n < 60:
@@ -649,12 +649,12 @@ def test_saturday_rampage_minions_then_boss_then_one_claim():
         ss = app._sat_state()
         u = users[0]
         app._theme_day(u)["sat"] = {"eng": 0, "last": time.time()}
-        assert "breath" in app._sat_engage(u)
+        assert "must rest" in app._sat_engage(u)
         app._theme_day(u)["sat"] = {"eng": R["engagements_day"], "last": 0.0}
         assert "used all" in app._sat_engage(u)
         app._theme_day(u)["sat"] = {"eng": 0, "last": 0.0}
         app.data[u]["health"]["hp"] = 10
-        assert "too wounded" in app._sat_engage(u)
+        assert "too hurt" in app._sat_engage(u)
     finally:
         app.current_theme = real
 
@@ -699,13 +699,13 @@ def test_colossus_rewards_reading_it_and_staggers_for_everyone():
                 (good if right else bad).append(clash(users[0], best if right else "attack"))      # attack never answers its moves
         avg = lambda rows, i: sum(r[i] for r in rows) / len(rows)
         assert avg(good, 0) > 1.5 * avg(bad, 0) and avg(good, 1) < 0.7 * avg(bad, 1)
-        assert "Good read" in good[0][2] and "is the answer to" in bad[0][2]
+        assert "Right!" in good[0][2] and "is the answer to" in bad[0][2]
         # good answers from different hunters add up; then it is down for whoever clashes next
         ss["down"] = ss["stagger"] = 0
         for i in range(R["stagger_need"]):
             u = users[i % 3]
             msg = clash(u, app.FIGHT_TELLS[app._sat_tell(u)["m"]]["best"])[2]
-        assert "crashes to its knees" in msg and ss["down"] == R["down_clashes"]
+        assert "falls down" in msg and ss["down"] == R["down_clashes"]
         assert app._sat_tell(users[2]) == {"m": "open"} and clash(users[2], "dodge")[1] == 0
         # a double click or an old button spends nothing
         d = app._theme_day(users[0])["sat"]

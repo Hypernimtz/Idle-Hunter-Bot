@@ -513,7 +513,7 @@ def test_three_per_server_and_three_days():
         first = app.ga_list("777")[0]
         _meet(DUY)
         out = _press(c, DUY, "flee")
-        assert len(app._loose) == 3 and "still loose" not in out[0][1] and "live to hunt again" in out[0][1]
+        assert len(app._loose) == 3 and "still loose" not in out[0][1] and "no money and no trophy" in out[0][1]
         _meet(DUY)                                                                # one that ate money may take the place of an old one
         _lose(c, DUY)
         assert len(app._loose) == 3 and first["id"] not in app._loose and set(_rows()) == set(app._loose)
@@ -544,7 +544,7 @@ def test_dms_and_servers_without_the_bot_stay_as_they_were():
             out = _lose(c, JAY, guild=guild)
             assert jay["money"] == 1_000_000 - 675 and not app._loose and "loose" not in out[0][1]
             _meet(JAY)
-            assert "live to hunt again" in _press(c, JAY, "flee", guild=guild)[0][1] and not app._loose
+            assert "no money and no trophy" in _press(c, JAY, "flee", guild=guild)[0][1] and not app._loose
             _meet(JAY)
             _lose(c, JAY)
             cr = _only()
@@ -683,7 +683,7 @@ def test_a_friend_sees_the_move_points_and_is_remembered():
             assert look and "points at" not in _card(MIKA)
             assert "for your friends" in c.click(MIKA, look)[0][1]                # the fighter gets no peek
             out = c.click(DUY, look)
-            assert out[0][0] == "private" and "Crushing blow is coming" in out[0][1] and "mika can't tell" in out[0][1]
+            assert out[0][0] == "private" and "Next: Very hard hit" in out[0][1] and "mika can't tell" in out[0][1]
             dodge = _button(out[0][1], "Dodge")
             out = c.click(DUY, dodge, private=True)
             assert out[0][0] == "edit" and "You pointed at Dodge" in out[0][1]
@@ -711,7 +711,7 @@ def test_a_friend_sees_the_move_points_and_is_remembered():
             mika["_boss"].update(mhp=1, tell={"m": "open"})
             c.click(DUY, f"hunt:point:attack:{app._fight_ref(mika['_boss'])}:{MIKA}", private=True)
             out = _win(c, MIKA)
-            assert "**duy** called the last hit" in out[0][1]
+            assert "**duy** told you the right last move" in out[0][1]
             assert "fight is over" in c.click(DUY, look)[0][1]
         finally:
             app.edit_v2 = real

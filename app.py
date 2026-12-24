@@ -391,6 +391,7 @@ FEATURE_EVENT_CARRY      = _flag("FEATURE_EVENT_CARRY")       # choices in a sto
 FEATURE_HALLOWEEN        = _flag("FEATURE_HALLOWEEN")         # the seasonal Halloween Land region on the Explore map
 HALLOWEEN_ALWAYS         = _flag("HALLOWEEN_ALWAYS", "0")     # keep Halloween Land open all year (testing)
 FEATURE_EXPLORE          = _flag("FEATURE_EXPLORE")           # on-foot map hunting (also needs the per-player setting)
+FEATURE_EXPLORE_WALK     = _flag("FEATURE_EXPLORE_WALK")      # one arrow press walks up to 3 tiles, and "Tracks go left" when nothing is in sight
 FEATURE_GUILD_WELCOME    = _flag("FEATURE_GUILD_WELCOME")     # one public card when the bot is added to a server
 FEATURE_BIG_BET_CHECK    = _flag("FEATURE_BIG_BET_CHECK")     # a bet of half your money or more is asked about once more
 FEATURE_QUIET_CHAT       = _flag("FEATURE_QUIET_CHAT")        # /help, /menu, /settings, /balance and the tutorial are private in servers; /hunt cleans up
@@ -1052,7 +1053,7 @@ def combat_heal(user_id: str) -> str:
     inv = data[user_id].get("healing_inv", {})
     owned = [n for n in HEALING_ITEMS if inv.get(n, 0) > 0]
     if not owned:
-        return f"{emoji('adhesive_bandage')} You fumble through your pack — nothing to heal with."
+        return f"{emoji('adhesive_bandage')} You have nothing to heal with."
     h = data[user_id]["health"]
     missing = effective_max_hp(user_id) - h["hp"]
     fits = sorted((n for n in owned if HEALING_ITEMS[n]["heal"] >= missing), key=lambda n: HEALING_ITEMS[n]["heal"])
@@ -1062,7 +1063,7 @@ def combat_heal(user_id: str) -> str:
         del inv[item]
     before = h["hp"]
     h["hp"] = min(effective_max_hp(user_id), h["hp"] + HEALING_ITEMS[item]["heal"])
-    return f"{emoji('adhesive_bandage')} You use a **{item}** mid-fight (+{h['hp'] - before} HP) — it costs your turn."
+    return f"{emoji('adhesive_bandage')} You use a **{item}**: +{h['hp'] - before} HP. That was your turn."
 
 def ko_cooldown_left(user_id: str) -> int:
     """Seconds until dangerous animals will test the player again after a knockout."""
@@ -1170,6 +1171,8 @@ def explore_pay(user_id: str, tool_name: str, hits: int = 1) -> tuple[float, flo
     """(money, XP) multiplier of ONE animal caught in Explore by a shot that covered `hits` animals."""
     m = (explore_vehicle_mult(user_id) * TOOLS.get(tool_name, {}).get("multi_catch", 1)
          * (1 + EXPLORE_MULTI_GAIN * (hits - 1)) / hits)
+    if tool_range(tool_name) >= EXPLORE_VIEW:              # it reaches every animal in the picture: far more shots a minute
+        m *= EXPLORE_FAR_PAY
     return EXPLORE_MONEY_MULT * m, EXPLORE_REWARD_MULT * m
 
 
@@ -3498,16 +3501,16 @@ def _sat_engage(uid: str, action: str = "attack") -> str:
     if player_in_combat(uid):
         return f"{emoji('warning')} Finish your current fight first."
     if ss["defeated"]:
-        return f"{emoji('check_mark')} The Colossus husk is already down — claim your reward!"
+        return f"{emoji('check_mark')} The Colossus is already beaten. Take your reward!"
     if sat["eng"] >= R["engagements_day"]:
         return f"{emoji('cross_mark')} You've used all **{R['engagements_day']}** fights today."
     wait = R["cooldown_s"] - (time.time() - sat["last"])
     if wait > 0:
-        return f"{emoji('cooldown')} Catch your breath — **{wait:.0f}s** until your next fight."
+        return f"{emoji('cooldown')} You must rest: **{wait:.0f}s** until your next fight."
     refresh_health(uid)
     hp, mx = player_hp(uid)
     if hp <= 15:
-        return f"{emoji('warning')} You're too wounded to fight (**{hp}/{mx} HP**). Heal up first."
+        return f"{emoji('warning')} You are too hurt to fight (**{hp}/{mx} HP**). Heal first."
     tool = data[uid].get("tool", "Bare Hands")
     lo, hi = tool_combat_damage(tool, FEATURE_GEAR_ROLES)
     acc = tool_combat_accuracy(tool)
@@ -3518,8 +3521,8 @@ def _sat_engage(uid: str, action: str = "attack") -> str:
     down = move == "open"
     right = down or action == FIGHT_TELLS[move]["best"]
     x_dealt, x_taken = R["while_down"] if down else R["read_right"] if right else R["read_wrong"]
-    lines = [f"{_fa_icon(action)} **It's down, and you make it count!**" if down
-             else f"{_fa_icon(action)} **Good read!** {FIGHT_ACTIONS[action]['label']} was the answer." if right
+    lines = [f"{_fa_icon(action)} **It is on the ground, so you hit it very hard!**" if down
+             else f"{_fa_icon(action)} **Right!** {FIGHT_ACTIONS[action]['label']} was the best answer." if right
              else f"{FIGHT_TELLS[move]['icon']} That was the wrong answer. "
                   f"**{FIGHT_ACTIONS[FIGHT_TELLS[move]['best']]['label']}** is the answer to **{FIGHT_TELLS[move]['name']}**."]
     if not down:
@@ -3548,11 +3551,11 @@ def _sat_engage(uid: str, action: str = "attack") -> str:
         if killed:
             ss["minions"] -= 1
             ss["damage"][uid] = ss["damage"].get(uid, 0) + 1
-            lines.append(f"👹 You cut down a **{R['minion']}** (-{taken} HP). **{ss['minions']}** left.")
+            lines.append(f"👹 You beat a **{R['minion']}** (-{taken} HP). **{ss['minions']}** left.")
             if ss["minions"] == 0:
-                lines.append("-# The way to the Colossus is open — hit it directly!")
+                lines.append("-# Now you can hit the Colossus!")
         else:
-            lines.append(f"{emoji('warning')} The {R['minion']} drives you back (-{taken} HP) — it's still standing.")
+            lines.append(f"{emoji('warning')} The {R['minion']} is still there. It hit you: -{taken} HP.")
     else:
         dealt = taken = 0
         for _ in range(3):
@@ -3570,12 +3573,12 @@ def _sat_engage(uid: str, action: str = "attack") -> str:
         if down:
             ss["down"] -= 1
             if ss["down"] <= 0 and ss["boss_hp"] > 0:
-                lines.append("-# It heaves itself back up.")
+                lines.append("-# It stands up again.")
         elif right and ss["boss_hp"] > 0:
             ss["stagger"] = ss.get("stagger", 0) + 1
             if ss["stagger"] >= R["stagger_need"]:
                 ss["stagger"], ss["down"] = 0, R["down_clashes"]
-                lines.append(f"{emoji('impact')} **The Colossus crashes to its knees!** The next {R['down_clashes']} fights, from anyone, hit it hard.")
+                lines.append(f"{emoji('impact')} **The Colossus falls down!** The next {R['down_clashes']} fights hit it very hard. Anybody can do it.")
             else:
                 lines.append(f"-# Knockdown {ss['stagger']}/{R['stagger_need']}.")
         frac = ss["boss_hp"] / ss["boss_max"]
@@ -3583,10 +3586,10 @@ def _sat_engage(uid: str, action: str = "attack") -> str:
         if ss["boss_hp"] > 0 and waves > ss["waves"]:
             ss["waves"] = waves
             ss["minions"] += R["summon_per_wave"] + ss["active"] // 10
-            lines.append(f"{emoji('siren')} **The Colossus roars and summons {ss['minions']} more {R['minion']}s!**")
+            lines.append(f"{emoji('siren')} **The Colossus calls {ss['minions']} more {R['minion']}s!**")
         if ss["boss_hp"] <= 0:
             ss["defeated"] = True
-            lines.append(f"{emoji('trophy')} **THE COLOSSUS HUSK FALLS!** Everyone who fought ≥{R['min_engagements_reward']} times can claim a reward.")
+            lines.append(f"{emoji('trophy')} **THE COLOSSUS IS BEATEN!** Everybody who fought {R['min_engagements_reward']} times or more can take a reward.")
     h["last_regen_ts"] = time.time()
     mark_user_dirty(uid)
     return "\n".join(lines)
@@ -3596,7 +3599,7 @@ def _sat_claim(uid: str) -> str:
     ss = _sat_state()
     R = ED.RAMPAGE
     if not ss["defeated"]:
-        return f"{emoji('cross_mark')} The husk is still standing."
+        return f"{emoji('cross_mark')} The Colossus is not beaten yet."
     if ss["eng"].get(uid, 0) < R["min_engagements_reward"]:
         return f"{emoji('cross_mark')} You need **{R['min_engagements_reward']}** fights to share the reward."
     if uid in ss["claimed"]:
@@ -3699,11 +3702,11 @@ def build_theme_panel(uid: str, note: str = "") -> list:
         if ss["defeated"]:
             lines.append(f"{emoji('trophy')} **Defeated.** The reward needs {R['min_engagements_reward']} fights.")
         elif ss["minions"] > 0:
-            lines.append(f"👹 **{ss['minions']} {R['minion']}s** stand between you and the Colossus — clear them first.")
+            lines.append(f"👹 **{ss['minions']} {R['minion']}s** stand in front of the Colossus. Beat them first.")
         else:
-            lines.append(f"{emoji('target')} **No minions left — the Colossus is exposed!** It summons more at 75% / 50% / 25%.")
+            lines.append(f"{emoji('target')} **The way is free: hit the Colossus!** It calls more helpers at 75%, 50% and 25% HP.")
             lines.append(f"{emoji('impact')} **It's down! {ss['down']} free hits left, for anyone.**" if ss.get("down", 0) > 0
-                         else f"Knockdown {'▰' * ss.get('stagger', 0)}{'▱' * (R['stagger_need'] - ss.get('stagger', 0))} · good answers from anyone fill it")
+                         else f"Knockdown {'▰' * ss.get('stagger', 0)}{'▱' * (R['stagger_need'] - ss.get('stagger', 0))} · every right answer from anybody fills it")
         lines.append(f"-# Your fights today: **{sat['eng']}/{R['engagements_day']}**")
         if top:
             lines.append("**Top fighters**\n" + "\n".join(f"-# {i}. `{get_username(u)}` — {d:,}" for i, (u, d) in enumerate(top, 1)))
@@ -8418,9 +8421,9 @@ def craft_queue_summary(user_id: str) -> str:
 # HUNT LOGIC
 # ─────────────────────────────────────────────
 
-# An Explore shot takes far longer than a Quick Hunt, so each Explore catch rolls for materials this many times: per minute of
+# An Explore shot takes longer than a Quick Hunt, so each Explore catch rolls for materials this many times: per minute of
 # play the two modes drop shards and crates at a similar rate (one roll per catch left Explore players with almost nothing).
-EXPLORE_DROP_ROLLS = 7
+EXPLORE_DROP_ROLLS = 3
 
 
 def roll_hunt_materials(user_id: str, catches: list, tool_name: str, biome: str, *, boosts: dict | None = None) -> tuple:
@@ -9438,9 +9441,9 @@ def build_tracking_outcome_components(user_id: str, outcome: dict) -> list:
     ]}]
 
 _TRACK_BONUS_BLURB = {
-    "ambush":  f"{emoji('target')} **You saw it first.** It starts with less HP.",
-    "careful": f"{emoji('telescope')} **Careful approach** — you read its moves. It swings wild on the first exchange.",
-    "shaken":  f"{emoji('face_sweat')} **Close call** — you spooked it once and it nearly ran. You're a little rattled.",
+    "ambush":  f"{emoji('target')} **You saw it first.** It starts with less HP and can't defend itself.",
+    "careful": f"{emoji('telescope')} **You came near slowly.** It did not see you, so it can't defend itself yet.",
+    "shaken":  f"{emoji('face_sweat')} **It heard you once** and almost ran away. You start a little hurt.",
     "":        "",
 }
 
@@ -9508,12 +9511,17 @@ EXPLORE_GOLD_PERFECT  = 0.35  # ...this much more
 EXPLORE_FOX_CHANCE    = 0.012 # per step, once per expedition: a curious fox follows you and leaves a stash
 EXPLORE_FOX_FOLLOW    = 5
 EXPLORE_EASY_DIST     = (4, 5)   # the first animal of an expedition is a gentle one this far away
+EXPLORE_NEW_DIST      = (3, 4)   # every other animal turns up at the edge of the picture or just outside it, so nobody walks through an empty land
+EXPLORE_NEAR_MIN      = 2        # with fewer animals than this inside EXPLORE_CLUE_RADIUS, the next one comes at once
 EXPLORE_FIRST_DIST    = (2, 3)   # ...and on a player's very first expedition it stands in plain sight
-EXPLORE_MONEY_MULT    = 16    # the money multiplier (XP has its own, next line)
-EXPLORE_REWARD_MULT   = 14    # XP multiplier per catch in Explore, PER POINT of the tool's multi_catch. Classic Hunt pays
+EXPLORE_MONEY_MULT    = 7     # the money multiplier (XP has its own, next line)
+EXPLORE_REWARD_MULT   = 6.5   # XP multiplier per catch in Explore, PER POINT of the tool's multi_catch. Classic Hunt pays
                               # multi_catch animals per click; Explore pays one shot at a time and needs attention, so it pays
-                              # up to 2x what the same minutes of Classic Hunt pay (measured with tests/sim_explore_income.py:
-                              # an Explore minute yields ~2.4 catches whatever the tool, a Classic minute ~17 x multi_catch)
+                              # about 2x what the same minutes of Classic Hunt pay (measured with tests/sim_explore_walk.py: an
+                              # Explore minute yields 5 to 8 catches, a Classic minute ~17 x multi_catch). They were 16 and 14 while
+                              # one press was one tile and the animals stood far apart (~2.8 catches a minute): same pay a minute.
+EXPLORE_FAR_PAY       = 0.75  # a tool that reaches EXPLORE_VIEW tiles shoots about a third more often than the others
+EXPLORE_FIGHT_X       = 1.25  # a fight won in Explore pays this much more than a plain catch of the same animal (money and XP)
 EXPLORE_MULTI_GAIN    = 0.5   # a shot that covers several animals pays each a bit less, but the shot as a whole more:
                               # total = one catch's pay x (1 + this x (animals hit - 1))
 EXPLORE_CHEST_TIERS   = ("common", "uncommon", "rare", "epic")        # drawn with the matching crate art
@@ -9541,6 +9549,9 @@ _EX_CLUE_NEW = {
     "aggressive": "🌲 Branches snap somewhere close.",
     "predator":   "🔊 A low growl rolls across the ground.",
 }
+_EX_CLUE_PUMPKIN = "🎃 A trail of pumpkin-scented prints winds through the fog."
+_EX_CLUE_GLOW = "✨ Glowing footprints fade in and out of the ground."
+_EX_CLUE_EYES = "👁 Something watches you from the edge of the clearing — then it is gone."
 _EX_CLUE_LABEL = {"passive": "Fresh tracks", "skittish": "Rustling", "defensive": "Scratch marks",
                   "aggressive": "Heavy footfalls", "predator": "Something stalking"}
 
@@ -9974,14 +9985,14 @@ def _ex_make(st: dict, name: str, x: int, y: int) -> dict:
 
 
 def _ex_spawn(st: dict, easy: bool = False, group: bool = True, first: bool = False, fresh: str = "") -> bool:
-    """Put an animal on a tile the player can WALK to (never behind a wall of trees), out of view. `easy` places a
+    """Put an animal on a tile the player can WALK to (never behind a wall of trees), near the edge of the picture. `easy` places a
     gentle (passive) one a short walk away — the first animal of every expedition. Now and then a second animal
     arrives right beside it (a gathering), or one leaves golden footprints. `fresh` names the animal of a Fresh Tracks item."""
     reach = _ex_reach(st)
-    lo, hi = EXPLORE_FIRST_DIST if first else EXPLORE_EASY_DIST if easy else (EXPLORE_VIEW + 1, 10 ** 6)
+    lo, hi = EXPLORE_FIRST_DIST if first else EXPLORE_EASY_DIST if easy else (EXPLORE_VIEW + 1, 10 ** 6) if fresh else EXPLORE_NEW_DIST
     cands = [p for p in reach if lo <= _ex_dist(p[0], p[1], st["x"], st["y"]) <= hi and not _ex_animal_at(st, *p)
              and _ex_animal_safe(st, *p) and not (first and _ex_kind(st, *p) == "bush")]
-    if not cands and easy:
+    if not cands and not first:
         cands = [p for p in reach if _ex_dist(p[0], p[1], st["x"], st["y"]) > EXPLORE_VIEW and not _ex_animal_at(st, *p)
                  and _ex_animal_safe(st, *p)]
     if not cands and fresh:                             # a small map can have no free tile out of view: the farthest one will do
@@ -10159,8 +10170,17 @@ def _ex_advance(user_id: str, st: dict) -> list[str]:
             lines.append(f"⚡ A thunderbolt cracks down — the **{seen_[0]['name']}** bolts!")
         elif scared:
             lines.append("⚡ A thunderbolt cracks down nearby — something crashes away through the brush.")
-    if len(st["animals"]) < EXPLORE_MAX_ANIMALS and random.random() < 0.25:
+    close = [a for a in st["animals"] if _ex_dist(a["x"], a["y"], px, py) <= EXPLORE_CLUE_RADIUS]
+    if not close and len(st["animals"]) >= EXPLORE_MAX_ANIMALS:           # all of them are far behind you: one has left the land
+        far = [a for a in st["animals"] if not a.get("fresh")]
+        if far:
+            st["animals"].remove(max(far, key=lambda a: _ex_dist(a["x"], a["y"], px, py)))
+    if len(st["animals"]) < EXPLORE_MAX_ANIMALS and (len(close) < EXPLORE_NEAR_MIN or random.random() < 0.25):
+        had = len(st["animals"])
         _ex_spawn(st)
+        for a in st["animals"][had:had + 1]:
+            if _ex_seen(st, a):
+                lines.append(f"{animal_emoji(a['name'])} {'An' if a['name'][0] in 'AEIO' else 'A'} **{a['name']}** comes into view.")
     st["steps"] = st.get("steps", 0) + 1            # counted before the clues: a step can widen the land and move the picture,
     #                                                 and a clue must speak of the map the player is about to see
     # clues: appear when something unseen is near, stay fresh while you close in, fade otherwise
@@ -10194,13 +10214,13 @@ def _ex_advance(user_id: str, st: dict) -> list[str]:
             if a.get("gold"):
                 lines.append("✨ Golden footprints glitter somewhere ahead — a rare chance for a Perfect Catch.")
             elif st["biome"] == HALLOWEEN_BIOME:
-                lines.append("🎃 A trail of pumpkin-scented prints winds through the fog.")
+                lines.append(_EX_CLUE_PUMPKIN)
             elif st["biome"] in _EX_MYSTIC:
-                lines.append("✨ Glowing footprints fade in and out of the ground.")
+                lines.append(_EX_CLUE_GLOW)
             else:
                 lines.append(_EX_CLUE_NEW.get(beh, _EX_CLUE_NEW["passive"]))
             if st["biome"] in _EX_MYSTIC and random.random() < 0.25:
-                lines.append("👁 Something watches you from the edge of the clearing — then it is gone.")
+                lines.append(_EX_CLUE_EYES)
         a["pd"] = d
     _ex_fox_tick(st, lines)
     return lines
@@ -10623,6 +10643,90 @@ def explore_move(user_id: str, sub: str) -> dict:
     st["msg"] = "\n".join(lines)
     mark_user_dirty(user_id)
     return {"kind": "moved"}
+
+
+EXPLORE_WALK_TILES = 3           # one arrow press walks up to this many tiles while nothing is going on around you
+_EX_DIR_WORDS = {"n": ("▲", "up"), "s": ("▼", "down"), "w": ("◀", "left"), "e": ("▶", "right")}      # as on the arrow buttons
+
+
+# lines that only tell of tracks: the walk goes on and shows them at the end (a dangerous animal stops it, see _ex_alarms)
+_EX_WALK_PAST = {*_EX_CLUE_NEW.values(), _EX_CLUE_PUMPKIN, _EX_CLUE_GLOW, _EX_CLUE_EYES}
+
+
+def _ex_alarms(st: dict) -> set:
+    """Unseen animals the player knows of and should stop for: dangerous ones, and golden footprints."""
+    return {a["id"] for a in st["animals"] if a["clue"] > 0
+            and (a.get("gold") or animal_combat_stats(a["name"], _ex_home(st))["behavior"] in ("aggressive", "predator"))}
+
+
+def _ex_near(st: dict) -> bool:
+    """An animal the player sees, or a rustling bush two steps away: from here on they want single steps."""
+    return any(_ex_seen(st, a) or (a["clue"] > 0 and _ex_bush_shown(st, a) and _ex_dist(a["x"], a["y"], st["x"], st["y"]) <= 2)
+               for a in st["animals"])
+
+
+def _ex_sights(st: dict) -> set:
+    """The things you can pick up that are on the picture now (landmarks answer by themselves when you stand next to one)."""
+    cx, cy = _ex_cam(st)
+    n = EXPLORE_VIEW * 2 + 1
+    return {(x, y) for x in range(cx, cx + n) for y in range(cy, cy + n) if _ex_kind(st, x, y) in _EX_PICKUPS}
+
+
+def _ex_walk_on(st: dict, d: tuple) -> bool:
+    """May the walk go one tile further by itself? Only over ground that does nothing to you."""
+    x, y = st["x"] + d[0], st["y"] + d[1]
+    if not _ex_walkable(st, x, y) or _ex_animal_at(st, x, y) or _ex_kind(st, x, y) in ("lava", "water"):
+        return False
+    p = _ex_prop(st, x, y)
+    return not p or p["trig"] != "enter"
+
+
+def explore_walk(user_id: str, sub: str) -> dict:
+    """An arrow press: walk up to EXPLORE_WALK_TILES tiles that way. Every tile is an ordinary step (explore_move), so the
+    animals, the weather, the fox and the steps left count each one. It stops at once when anything happens (a find, a hit,
+    heavy footfalls, golden footprints), when an animal comes into sight, when something to look at comes onto the map, and in
+    front of a rock, the edge or bad ground. With an animal in sight already, a press is one step. Mutates."""
+    st = _ex_state(user_id)
+    if not FEATURE_EXPLORE_WALK or sub not in _EX_DIRS or _ex_near(st):
+        return explore_move(user_id, sub)
+    lines: list[str] = []
+    for i in range(EXPLORE_WALK_TILES):
+        known, alarms = _ex_sights(st), _ex_alarms(st)
+        out = explore_move(user_id, sub)
+        new = [ln for ln in st.get("msg", "").split("\n") if ln]
+        lines = list(dict.fromkeys(lines + new))
+        if (out["kind"] != "moved" or any(ln not in _EX_WALK_PAST and not ln.startswith("-# ") for ln in new)
+                or _ex_over(st) or _ex_near(st) or _ex_sights(st) - known or _ex_alarms(st) - alarms
+                or not _ex_walk_on(st, _EX_DIRS[sub])):
+            break
+    st["msg"] = "\n".join(lines)
+    return out
+
+
+def _ex_good_ground(st: dict, x: int, y: int) -> bool:
+    """Walkable, and it neither hurts you nor throws you back."""
+    p = _ex_prop(st, x, y)
+    return _ex_walkable(st, x, y) and _ex_animal_safe(st, x, y) and not (p and p["eff"] in ("damage", "push_back"))
+
+
+def _ex_tracks_dir(st: dict, a: dict | None = None) -> str:
+    """The arrow to press for the shortest way to the nearest animal, or to animal `a` ("" when there is none)."""
+    start = (st["x"], st["y"])
+    goals = {(b["x"], b["y"]) for b in ([a] if a else st["animals"])}
+    if not goals:
+        return ""
+    for safe in (True, False):                               # round lava and thorns; through them only when there is no other way
+        first, todo = {start: ""}, [start]
+        for x, y in todo:                                    # (the list grows while we walk it)
+            for k, (dx, dy) in _EX_DIRS.items():
+                n = (x + dx, y + dy)
+                if n in first or not _ex_walkable(st, *n) or (safe and not _ex_good_ground(st, *n)):
+                    continue
+                first[n] = first[(x, y)] or k
+                if n in goals:
+                    return first[n]
+                todo.append(n)
+    return ""
 
 
 EXPLORE_RESTART_S = 45           # an unfinished expedition can't be swapped for a new one this soon after it was started
@@ -11974,7 +12078,8 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
             label = "Rustling bush" if _ex_bush_shown(st, a) else _EX_CLUE_LABEL.get(beh, "Nearby movement")
             if a.get("gold"):
                 label = "✨ Golden footprints"
-            nearby.append(f"{arrow}  **{label}** · roughly {max(2, 2 * round(dd / 2))} tiles away")
+            way = _EX_DIR_WORDS.get(_ex_tracks_dir(st, a)) if FEATURE_EXPLORE_WALK and not nearby and not over else None      # round the rocks
+            nearby.append(f"{arrow}  **{label}** · roughly {max(2, 2 * round(dd / 2))} tiles away" + (f" · press {way[0]}" if way else ""))
     if len(nearby) > EXPLORE_NEARBY_SHOWN:
         nearby[EXPLORE_NEARBY_SHOWN:] = [f"-# +{len(nearby) - EXPLORE_NEARBY_SHOWN} more around you"]
     msg = "\n".join(ln for ln in st.get("msg", "").split("\n") if ln.strip())
@@ -12001,7 +12106,8 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
         around.append(f"-# Your **{tool}** reaches **{rng}** tile{'s' if rng != 1 else ''}. " + (
             "Walk closer." if near > rng else "It can't hit from this side. Take a step."))
     if not nearby and not over:
-        around.append("-# Nothing nearby — keep wandering.")
+        way = _EX_DIR_WORDS.get(_ex_tracks_dir(st)) if FEATURE_EXPLORE_WALK else None
+        around.append(f"👣 **Tracks go {way[1]}.** Press {way[0]}." if way else "-# Nothing nearby — keep wandering.")
     sky = _ex_weather(st)
     if sky["key"] != "clear":
         around.append(f"-# {sky['emoji']} **{sky['name']}**" + (f" — {sky['blurb']}" if sky["blurb"] else ""))
@@ -12133,6 +12239,8 @@ def build_explore_info_components(user_id: str, image: bool = True) -> list:
                                 "- 🟧 **Orange tiles**: what the shot will hit. Each animal in them uses one round.\n"
                                 "- 🟨 **Yellow outlines**: where you can step.\n"
                                 "- 🌿 Bushes hide animals until you're next to them. Walk onto bags, berries, camps and chests to use them.\n"
+                                + ("- 🥾 **Arrows**: you walk up to 3 tiles and stop when something comes. Near an animal, one press is one step.\n"
+                                   if FEATURE_EXPLORE_WALK else "") +
                                 "- 🌵 Cactus and hot rock hurt a little, and water can't be crossed.\n"
                                 "-# Weather changes your aim or view a little, never what a catch pays."},
     ]
@@ -12625,14 +12733,15 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     mult    = ANIMAL_ENCOUNTER_REWARD_MULT * (1 + healthy_bonus) * bonus_mult
     xp_mult = ANIMAL_ENCOUNTER_XP_MULT * (1 + healthy_bonus) * bonus_mult
     explore_x = 0
-    if from_explore:                                  # a hard-won Explore catch never sells for less than an ordinary Explore catch
+    if from_explore:                                  # a won Explore fight pays EXPLORE_FIGHT_X times the same animal's plain catch
         _tool = data[user_id].get("tool", "Bare Hands")
         _hits = max(1, int(fight_.get("explore_hits", 1)))
-        explore_x, _ = explore_pay(user_id, _tool, _hits)
-        hand_x  = ACTIVE_HUNT_SELL_MULT * tool_pay(_tool) * get_world_modifiers(biome)["sell_mult"]     # as in run_hunt
+        explore_x, explore_xp = explore_pay(user_id, _tool, _hits)
+        _mods   = get_world_modifiers(biome)                                                             # as in run_hunt
+        hand_x  = ACTIVE_HUNT_SELL_MULT * tool_pay(_tool) * _mods["sell_mult"] * EXPLORE_FIGHT_X
+        hand_xp = ACTIVE_HUNT_XP_MULT * theme_xp_mult(user_id) * _mods["xp_mult"] * EXPLORE_FIGHT_X
         mult    = max(mult, explore_x * hand_x * (1 + healthy_bonus) * bonus_mult)
-        xp_mult = max(xp_mult, (EXPLORE_REWARD_MULT * explore_vehicle_mult(user_id) * TOOLS.get(_tool, {}).get("multi_catch", 1)
-                                / _hits) * (1 + healthy_bonus) * bonus_mult)
+        xp_mult = max(xp_mult, explore_xp * hand_xp * (1 + healthy_bonus) * bonus_mult)
     sell_value = int(animal_value * (1 + boosts.get("sell", 0) / 100) * mult * ev_sell_mult())
     xp_earned  = int(animal_xp * (1 + boosts.get("xp", 0) / 100) * xp_mult * ev_xp_mult())
     d = data[user_id]
@@ -12776,13 +12885,13 @@ def animal_fight_turn(user_id: str, action: str) -> dict:
     if f.pop("_loud", False):                         # swamp: a second hunter answers the noise
         extra = max(1, int(R(*stats["damage"]) * 0.7))
         h["hp"] = max(0, h["hp"] - extra)
-        log.append(f"{emoji('warning')} The noise draws a second hunter out of the water — it rakes you for **{extra}**!")
+        log.append(f"{emoji('warning')} The noise brings a second animal. It hits you: **-{extra} HP**!")
 
     _fight_advance(f, action, _animal_style(stats["behavior"]), opens)
     th = frule.get("turn_hp")                         # desert heat / tundra cold / volcanic ash wear you down in long fights
     if th and f["turn"] - 1 >= th[0] and h["hp"] > 0:
         h["hp"] = max(0, h["hp"] - th[1])
-        log.append(f"The land wears at you (**-{th[1]} HP**).")
+        log.append(f"This place is hard to stay in: **-{th[1]} HP**.")
     f["log"] = log[-5:]
     if h["hp"] <= 0:
         return {**_animal_fight_ko(user_id, name, biome), "last": f["log"][-3:]}
@@ -12882,7 +12991,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
             drop_line += "\n" + region_found_line(user_id, outcome["region_found"])
         if outcome.get("region_decor"):
             drop_line += f"\n-# 🏆 **Region complete!** You earned the {outcome['region_decor']} decoration for your profile."
-        bonus_note = (" · with your Explore bonus"
+        bonus_note = (f" · with your Explore bonus · Fight bonus ×{EXPLORE_FIGHT_X:g}"
                       if outcome.get("explore") and outcome.get("explore_mult", 0) > ANIMAL_ENCOUNTER_REWARD_MULT else "")
         body = (
             f"### {ico} {name}: caught!\n"
@@ -13585,7 +13694,7 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
         bd = b.get("burn_dmg", 0)
         b["mhp"] = max(0, b["mhp"] - bd)
         b["burn_turns"] -= 1
-        log.append(f"{emoji('fire')} The burn sears it for **{bd}** ({b['burn_turns']} turn(s) left).")
+        log.append(f"{emoji('fire')} The fire burns it for **{bd}** (rounds left: {b['burn_turns']}).")
         if b["mhp"] <= 0:
             return _myth_fight_win(user_id, name, c, biome, b)
 
@@ -13598,14 +13707,14 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
             if trophy_has_effect(user_id, "burn_on_hit"):                             # Dragon: Bottle of Dragon Breath
                 b["burn_turns"] = 3
                 b["burn_dmg"]   = max(5, dealt // 3)
-                log.append(f"{emoji('fire')} The hit catches fire — it'll burn for **{b['burn_dmg']}**/turn.")
+                log.append(f"{emoji('fire')} Your hit starts a fire: **{b['burn_dmg']}** damage every round.")
             b["first_hit_done"] = True
         if trophy_proc(user_id, "double_hit_pct"):                                    # Scylla: Six-Fanged Collar
-            log.append(f"{emoji('impact')} The strike lands twice!")
+            log.append(f"{emoji('impact')} You hit it two times!")
             dealt *= 2
         if trophy_proc(user_id, "enemy_skip_pct"):                                    # Cockatrice: Petrifying Eye
             b["stun"] = True
-            log.append("`👁️` It staggers and loses its chance to strike.")
+            log.append("`👁️` It can't move and does not hit you this round.")
         return dealt
 
     move  = b["tell"]["m"]
@@ -13660,7 +13769,7 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
         opens = True
     elif move == "charge":
         if not opens:
-            log.append(f"{ico} It keeps gathering power. **Brace yourself!**")
+            log.append(f"{ico} It gets ready for a huge hit. **It comes next round!**")
     elif move != "open":
         if share <= 0:
             log.append(_fight_taken_line(ico, action, move, 0))
@@ -13678,23 +13787,23 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
             mdmg = max(1, int(mdmg))
             h["hp"] = max(0, h["hp"] - mdmg)
             if move == "unleash":
-                log.append(f"{ico} *{c.get('call', 'A savage roar')}*: **-{mdmg} HP**" + (" through your guard." if action == "defend" else "!"))
+                log.append(f"{ico} The huge hit: **-{mdmg} HP**" + (". You block most of it." if action == "defend" else "!"))
             else:
                 log.append(_fight_taken_line(ico, action, move, mdmg))
         if b.get("cornered") and not opens and move in ("quick", "heavy") and random.random() < FIGHT_CORNERED_OPENS:
             opens = True
-            log.append(f"{ico} Desperate, it overreaches!")
+            log.append(f"{ico} It gets careless!")
     if not b.get("cornered") and b["mhp"] < b.get("mhp_max", b["mhp"]) * FIGHT_CORNERED_BELOW:
         b["cornered"] = True
-        log.append(f"{emoji('anger')} **The {name} is cornered!** It hits harder now, and gets careless.")
+        log.append(f"{emoji('anger')} **Now it is angry!** It hits harder, but sometimes it forgets to defend itself.")
 
     if h["hp"] <= 0:
         if trophy_has_effect(user_id, "phoenix_revive_daily") and _trophy_daily_use(user_id, "phoenix"):
             h["hp"] = min(effective_max_hp(user_id), int(trophy_effect_value(user_id, "phoenix_revive_daily")))
-            log.append(f"{emoji('fire')} **Everburning Ember** flares — you rise from the ashes at **{h['hp']} HP** and fight on!")
+            log.append(f"{emoji('fire')} **Everburning Ember** saves you. You stand up again with **{h['hp']} HP**!")
         elif trophy_has_effect(user_id, "hydra_survive_daily") and _trophy_daily_use(user_id, "hydra"):
             h["hp"] = 1
-            log.append(f"`🐍` **Immortal Head Tooth** flickers — you survive at **1 HP**.")
+            log.append(f"`🐍` **Immortal Head Tooth** saves you. You still have **1 HP**.")
         else:
             return {**_myth_fight_lose(user_id, name, c, free=bool(b.get("loose"))), "last": log[-3:]}
 
@@ -14608,7 +14717,7 @@ def build_fight_help_components(helper: str, owner_id: str, b: dict) -> list:
                 "When they have made their move, look again.")
         row = [_mbtn("Look again", f"hunt:help:{_fight_ref(b)}:{owner_id}", "👀", 1)]
     else:
-        body = (f"### {t['icon']} {t['name']} is coming\n"
+        body = (f"### {t['icon']} Next: {t['name']}\n"
                 + (f"You see it from here. {name} can't tell!\n" if "alt" in b["tell"] else "")
                 + f"Best answer: **{FIGHT_ACTIONS[t['best']]['label']}**. Point {name} to a move:\n"
                 "-# You may lie. But next time they see how often you were right.")
@@ -15880,11 +15989,11 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
 
 
 _MYTH_TAUNTS = [
-    "It hasn't blinked once.",
-    "Every hair on your neck is standing up.",
-    "This is what the stories were about.",
-    "No trophy is worth this. (It absolutely is.)",
-    "Somewhere, a folklorist is taking notes.",
+    "It looks at you and does not move.",
+    "You hear only your own heart.",
+    "So the old stories are true.",
+    "Your friends will never believe this.",
+    "It is much bigger than in the pictures.",
 ]
 
 def _art_block(text: str, icon: str, alt: str) -> dict:
@@ -15917,9 +16026,9 @@ def build_myth_fight_components(user_id: str, intro: bool = False) -> list:
         _item_line = ""
         if b.get("item_dropped"):
             it = ITEMS.get(b["item_dropped"], {})
-            _item_line = f"\n-# {it.get('emoji', '')} Along the way you picked up a **{b['item_dropped']}**!"
+            _item_line = f"\n-# {it.get('emoji', '')} On the way you found a **{b['item_dropped']}**!"
         log_txt = ga_intro(user_id, b) if b.get("loose") else (
-                   f"-# {RARITY_ICONS.get('mythic','')} **You've run the {ico} {name} to ground!**\n"
+                   f"-# {RARITY_ICONS.get('mythic','')} **You found the {ico} {name}!** Now you must fight it.\n"
                    f"-# {random.choice(_MYTH_TAUNTS)}"
                    + (f"\n-# {_bonus_line}" if _bonus_line else "")
                    + _item_line)
@@ -15939,7 +16048,7 @@ def build_myth_fight_components(user_id: str, intro: bool = False) -> list:
         f"▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬\n"
         f"-# {c.get('aka', '')} · {c.get('behavior', '')}\n\n"
         f"### {'ITS HP' if has_art else ico + ' ' + name.upper()}"
-        f"{' · ' + emoji('anger') + ' CORNERED' if b.get('cornered') else ''}\n{mhp}/{mmax}\n{_hp_bar(mhp, mmax)}"
+        f"{' · ' + emoji('anger') + ' ANGRY' if b.get('cornered') else ''}\n{mhp}/{mmax}\n{_hp_bar(mhp, mmax)}"
     )
     body = (
         f"{hp_ico} **YOU**\n{php}/{pmax}\n{_hp_bar(php, pmax)}\n\n"
@@ -15952,9 +16061,9 @@ def build_myth_fight_components(user_id: str, intro: bool = False) -> list:
                 "custom_id": f"hunt:fight:{a}:{_fight_ref(b)}:{user_id}"}
 
     no_ammo = "" if _myth_can_shoot(user_id) else (
-        f"\n-# {emoji('warning')} You're fighting up close, so it hurts you more. "
-        + (f"Load {FIGHT_SHOOT_AMMO}+ ammo to keep your distance." if tool_needs_ammo(data[user_id].get("tool", "Bare Hands"))
-           else "A bow or gun with ammo keeps your distance."))
+        f"\n-# {emoji('warning')} You stand very near to it, so its hits hurt more. "
+        + (f"With {FIGHT_SHOOT_AMMO} or more ammo you can stay away from it." if tool_needs_ammo(data[user_id].get("tool", "Bare Hands"))
+           else "With a bow or a gun and ammo you can stay away from it."))
     gear = _gear(user_id)
     mult = gear["dmg"] * gear["myth_dmg"]
     weapon = (f"\n-# {tool_emoji(data[user_id].get('tool', 'Bare Hands'))} **{data[user_id].get('tool', 'Bare Hands')}** hits Mythicals for ×{mult:.2g}."
@@ -15987,18 +16096,18 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
 
     if kind == "kill":
         lvl = f"\n-# {level_up_line(user_id, outcome['level'], outcome['level_ups'])}" if outcome.get("level_ups") else ""
-        shard_line = (f"\n-# {SHARD_ICONS['mythic']} Mythic Shard recovered — fuse it in `/craft`."
+        shard_line = (f"\n-# {SHARD_ICONS['mythic']} You found a Mythic Shard. Use it in `/craft`."
                       if outcome.get("myth_shard") else "")
         hp_left = outcome.get("php", 0)
-        finish  = ("Not a scratch on you." if hp_left >= FIGHT_PLAYER_HP
-                   else f"You walk away with **{hp_left} HP** to spare." if hp_left > 25
-                   else "You're bleeding but still standing. It isn't.")
+        finish  = ("It did not hurt you at all." if hp_left >= FIGHT_PLAYER_HP
+                   else f"You still have **{hp_left} HP**." if hp_left > 25
+                   else "You are hurt, but you won.")
         if outcome.get("healed"):
-            finish += f"\n-# {emoji('hp') or '❤️'} You catch your breath and patch up: **+{outcome['healed']} HP**."
+            finish += f"\n-# {emoji('hp') or '❤️'} You rest after the fight: **+{outcome['healed']} HP**."
         first_line = ""
         if outcome.get("is_first_kill"):
             title_bit = f" · {emoji('label')} Title unlocked: **\"{outcome['first_title']}\"**" if outcome.get("first_title") else ""
-            first_line = f"-# {emoji('party_popper')} **{'Your first Mythical kill ever.' if not d.get('stats', {}).get('loose_killed') else 'The first Mythical you found AND beat yourself.'}** This one's paying out big{title_bit}.\n"
+            first_line = f"-# {emoji('party_popper')} **{'Your first Mythical kill ever.' if not d.get('stats', {}).get('loose_killed') else 'The first Mythical you found AND beat yourself.'}** You get much more for it{title_bit}.\n"
         drop = outcome.get("drop", "")
         eff  = TROPHY_EFFECTS.get(drop, {})
         if outcome.get("is_new_discovery") and eff:
@@ -16014,9 +16123,9 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
         else:
             trophy_block = shard_line
         body = (
-            f"### {ico} {name} — DOWN!\n"
-            f"You beat the **{name}** into the dirt. {finish}\n"
-            + (f"👀 **{get_username(outcome['called'])}** called the last hit.\n" if outcome.get("called") else "") +
+            f"### {ico} {name}: you won!\n"
+            f"You beat the **{name}**. {finish}\n"
+            + (f"👀 **{get_username(outcome['called'])}** told you the right last move.\n" if outcome.get("called") else "") +
             f"{away}"
             f"{first_line}"
             f"-# **+ ◈ {outcome['bounty']:,}** · **+ {emoji('gem')} {outcome.get('gems', 0):,}** · "
@@ -16030,25 +16139,25 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
     elif kind == "death":
         rescue = (f"\n-# {emoji('shield')} This was your first time, so you keep more HP."
                   if outcome.get("rookie_save") else "")
-        phoenix = (f"\n-# {emoji('fire')} **Everburning Ember** flared — you're back on your feet."
+        phoenix = (f"\n-# {emoji('fire')} **Everburning Ember** saved you. You can go on."
                   if outcome.get("phoenix_save") else "")
         _, _mx = player_hp(user_id)
         body = (
-            f"### {ico} {name} — you're down.\n"
-            f"It was faster, stronger, and hungrier. You went out swinging.\n"
+            f"### {ico} {name}: you lost\n"
+            f"It was too strong this time.\n"
             + "".join(f"-# {ln}\n" for ln in outcome.get("last", [])) +
             (f"-# You lost **◈ {outcome['loss']:,}**.\n" if not outcome.get("again") else "") +
             f"{away}"
-            f"-# {emoji('hp') or '❤️'} Recovered to **{outcome.get('hp', KO_RECOVERY_HP)}/{_mx}** HP.{rescue}{phoenix}\n"
+            f"-# {emoji('hp') or '❤️'} You have **{outcome.get('hp', KO_RECOVERY_HP)}/{_mx}** HP now.{rescue}{phoenix}\n"
             f"-# Balance: **◈ {outcome['balance']:,}**"
         )
         color = 0xE74C3C
     else:  # escape
         body = (
-            f"### {ico} {name} — you ran.\n"
-            + ("You slip away clean before it can turn.\n" if outcome.get("clean")
-               else f"It gets one last swipe in as you bolt — **-{outcome.get('hurt', 0)} HP** — but you're gone.\n")
-            + (away or "-# No bounty, no trophy — but you live to hunt again.")
+            f"### {ico} {name}: you ran away\n"
+            + ("You were fast. It did not hit you.\n" if outcome.get("clean")
+               else f"It hit you once while you ran: **-{outcome.get('hurt', 0)} HP**.\n")
+            + (away or "-# You get no money and no trophy this time.")
         )
         if outcome.get("again"):
             body = f"### {ico} {name}\n{away}"
@@ -19726,17 +19835,16 @@ def gamble_game_panel(user_id: str, game: str) -> list | None:
 
 def build_gamble_warning_panel(user_id: str) -> list:
     content = (
-        f"### {emoji('warning')} A word on gambling\n"
-        "These games use **◈ in-game currency only** — you can't win or lose real money here, "
-        "and ◈ has no cash value.\n\n"
-        "**Real-world gambling is different.** The odds are always tilted toward the house, "
-        "losses can pile up quickly, and for some people it becomes a serious addiction that "
-        "hurts their finances, relationships and health.\n\n"
-        "**If gambling is a problem for you or someone you know:**\n"
+        f"### {emoji('warning')} Play safe\n"
+        "These games use only **◈, the money of this game**. You can't win or lose real money here, "
+        "and nobody can change ◈ into real money.\n\n"
+        "**Gambling with real money is different.** The longer you play, the more you lose. "
+        "Some people can't stop. They lose their money, their friends and their health.\n\n"
+        "**Is gambling a problem for you or for somebody you know? These people help, and it is free:**\n"
         f"-# {emoji('earth')} begambleaware.org  ·  gamblersanonymous.org\n"
         "-# `🇺🇸` 1-800-GAMBLER   ·  `🇬🇧` GamCare 0808 8020 133\n"
         "-# `🇨🇦` 1-866-531-2600  ·  `🇦🇺` 1800 858 858\n\n"
-        "-# Set limits, play for fun, and stop when it stops being fun."
+        "-# Choose how much you want to play before you start. Stop when it is no fun any more."
     )
     return [{"type": 17, "accent_color": 0xE67E22, "spoiler": False, "components": [
         {"type": 10, "content": content},
@@ -23942,7 +24050,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             elif sub == "goon":
                 out = {"kind": "goon"}
             elif sub in _EX_DIRS or sub == "wait":
-                out = explore_move(owner_id, sub)
+                out = explore_walk(owner_id, sub)
             else:
                 out = {"kind": "none"}
             _trip = data[owner_id].get("explore") or {}
@@ -36766,8 +36874,8 @@ TEAM_BOOST_MATE, TEAM_BOOST_TRIP, TEAM_BOOST_TRIP_MAX, TEAM_BOOST_NEW, TEAM_BOOS
 TEAM_LEVELS_MAX = 5                                  # one trip never lifts anybody more levels than this
 TEAM_PAY_HAND_UNTIL = 50                             # below this level the pay follows the region and tool in use, not the best ones
 # Explore pays about this many times a Quick Hunt (tests/sim_explore_income.py), measured with this multiplier
-TEAM_EXPLORE_X, _TM_MONEY_MULT_THEN = 2.0, 16        # money, EXPLORE_MONEY_MULT
-TEAM_EXPLORE_XP_X, _TM_XP_MULT_THEN = 1.8, 14        # XP, EXPLORE_REWARD_MULT
+TEAM_EXPLORE_X, _TM_MONEY_MULT_THEN = 2.0, 7        # money, EXPLORE_MONEY_MULT
+TEAM_EXPLORE_XP_X, _TM_XP_MULT_THEN = 1.8, 6.5        # XP, EXPLORE_REWARD_MULT
 
 
 def _tm_xp_per_min(user_id: str) -> float:

@@ -379,7 +379,7 @@ def test_region_rules_apply_to_animal_fights_too():
         out = app.animal_fight_turn(U, "power")
     finally:
         random.random = real
-    assert "second hunter" in " ".join(d["fight"]["log"]), d["fight"]["log"]
+    assert "second animal" in " ".join(d["fight"]["log"]), d["fight"]["log"]
     # tundra: long fights chill you
     d = _fresh(biome="tundra", tool="Spear", owned_tools=["Spear"])
     d["health"].update(hp=100, max_hp=100)

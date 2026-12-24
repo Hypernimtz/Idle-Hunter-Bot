@@ -1,4 +1,5 @@
-"""Retuning tool for EXPLORE_REWARD_MULT (not a test, not run by CI): run it from the repo root with
+"""(Older: single steps only. sim_explore_walk.py plays the way players do now and is the one to retune with.)
+Retuning tool for EXPLORE_REWARD_MULT (not a test, not run by CI): run it from the repo root with
     python tests/sim_explore_income.py     (env: SECONDS, RUNS, LEVEL, TOOLS, VEHICLE, T_ACT)
 Compare what an Explore session earns per minute with what a Classic session earns, with the real Explore payout.
 

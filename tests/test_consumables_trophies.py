@@ -61,7 +61,7 @@ def test_phoenix_saves_you_mid_fight_once_a_day():
         out = tm._turn("7912", "punch")
     assert out["kind"] == "ongoing", out
     assert d["health"]["hp"] == 30 and d["_boss"] is not None
-    assert any("rise from the ashes" in line for line in d["_boss"]["log"])
+    assert any("You stand up again" in line for line in d["_boss"]["log"])
     d["health"]["hp"], d["_boss"]["tell"] = 1, {"m": "quick"}
     with tm._Dice([1, 1]):
         out2 = tm._turn("7912", "punch")
