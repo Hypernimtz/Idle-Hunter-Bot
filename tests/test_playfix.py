@@ -515,6 +515,18 @@ def test_welcome_back_names_the_new_thing_once():
         app._ix_public.reset(mark)
 
 
+def test_home_names_the_mythicals_when_a_veteran_has_every_animal_here():
+    biome = app.BIOME_LEVELS[-1][0]
+    d = _user(1040, "Nuke Launcher", biome=biome, last_daily_date=app.today_utc(),
+              record=_caught(*(a for b, _l in app.BIOME_LEVELS for a in app._region_species(b))))
+    d["owned_tools"] = list(app.TOOLS)
+    d["quests"], d["weekly_quests"] = [], []
+    text, btn = app._menu_goal(U)
+    assert "the Mythicals" in text and btn["custom_id"] == f"collection:mythicals:{U}"
+    d["record"] = {}
+    assert "Mythicals" not in app._menu_goal(U)[0]
+
+
 # ── 11. easier words ─────────────────────────────────────────
 def test_the_first_daily_ever_explains_the_traps_and_later_ones_do_not():
     d = _user(3, last_daily_date="", daily_card=0)

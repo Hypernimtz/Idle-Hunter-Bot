@@ -15155,6 +15155,12 @@ def _menu_goal(user_id: str) -> tuple:
                     _mbtn("Buy it in the shop", f"nav:shop_tools:{user_id}", "shop", 3))
         if have < v["price"]:
             return f"{emoji('target')} Next: save for the **{t}** ({sym} {_short_num(have)} of {_short_num(v['price'])}).", hunt
+    biome = data[user_id].get("biome", "village")
+    seen, total = _guide_species_seen(user_id, biome)
+    if total and seen >= total and not region_next(user_id, biome)[1]:          # every animal here is found: the Mythicals are the hard goal
+        text, btn = close_goal(user_id, biome)
+        if btn and btn["custom_id"].startswith("collection:"):
+            return f"{emoji('target')} {text}", dict(btn, style=3)
     goals = three_goals_lines(user_id)
     soon = next((g for g in goals if "**Now:**" not in g), "")
     return f"{emoji('target')} " + (re.sub(r"^.*?:\*\* ", "Next: ", soon) if soon else "Nothing to collect. Go hunting!"), hunt
@@ -22027,7 +22033,7 @@ async def maybe_notify_event_start(interaction: discord.Interaction, user_id: st
         pass
 
 
-CHRONICLE_INTRO = "📖 **Chronicle** — the storybook of the Wilds. Every event you play adds a chapter."
+CHRONICLE_INTRO = "📖 **Chronicle**: the storybook of the Wilds. Every event you play adds a chapter."
 
 # A brand-new player's first minutes are busy enough: the theme card waits until they have hunted a little.
 async def maybe_notify_daily_theme(interaction: discord.Interaction, user_id: str) -> None:
