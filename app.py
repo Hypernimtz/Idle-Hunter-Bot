@@ -7040,6 +7040,8 @@ def collect_idle_haul(user_id: str) -> dict:
         return {"count": 0, "per_animal": {}, "total_val": 0, "total_xp": 0,
                 "level_ups": 0, "rares": 0}
     was_full = len(haul) >= idle_capacity(user_id)
+    had = animals_found(user_id)
+    new_species = [x for x in dict.fromkeys(haul) if x not in had]
 
     # Passive hunting burns no ammo, so the equipped ammo's bonuses don't apply to it.
     boosts     = get_total_boosts(user_id)
@@ -7123,7 +7125,7 @@ def collect_idle_haul(user_id: str) -> dict:
         add_item(user_id, "Camp Rations", 1)
         item_dropped = "Camp Rations"
 
-    return {"count": count, "per_animal": per_animal, "total_val": total_val,
+    return {"count": count, "per_animal": per_animal, "total_val": total_val, "new_species": new_species,
             "total_xp": total_xp, "level_ups": level_ups, "rares": rares,
             "hunters_path_result": _hp_result, "ration_bonus": ration_bonus,
             "item_dropped": item_dropped}
@@ -15886,6 +15888,11 @@ def build_hunt_sold_components(user_id: str, sold: dict) -> list:
             f"Sold **{sold['count']:,}** animal{'s' if sold['count'] != 1 else ''}.\n"
             f"-# Earned **◈ {sold['total']:,}** · Balance: **◈ {data[user_id]['money']:,}**"
         )
+        notes = data[user_id].setdefault("feature_notes", {})
+        if "sell_keeps" not in notes and not data[user_id].get("prestige", 0):          # said once, with the first sale
+            notes["sell_keeps"] = 0                                                      # 0: does not hold back the other notes
+            mark_user_dirty(user_id)
+            body += f"\n{emoji('collection')} The animals are sold, but they **stay in your collection**."
     btn_row = {"type": 1, "components": [
         {"type": 2, "style": 3, "label": "Hunt",     "custom_id": f"hunt:again:{user_id}"},
         {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"},
@@ -16185,7 +16192,7 @@ def build_onboarding_components(user_id: str, tour: int | None = None) -> list:
         body = (
             f"### {emoji('inventory')} Sell your animal\n"
             f"{names} is in your bag. You get **◈ {worth:,}** for it.\n"
-            "Then you can buy a better tool."
+            "Then you can buy a better tool. The animal stays in your collection."
         )
         rows = [{"type": 1, "components": [
             _onb_btn(user_id, "sell", "Sell Your Catch", 1, "money_bag"),
@@ -17960,10 +17967,11 @@ def build_idle_haul_result_components(user_id: str, result: dict) -> list:
         ]}]
 
     lines = []
-    ranked = sorted(result["per_animal"].items(), key=lambda kv: -kv[1]["value"])
+    fresh  = result.get("new_species") or []
+    ranked = sorted(result["per_animal"].items(), key=lambda kv: (kv[0] not in fresh, -kv[1]["value"]))      # new ones on top
     for animal, e in ranked[:_HAUL_SPECIES_SHOWN]:
         rare_tag = f" · {emoji('sparkles')} {e['rare']:,}" if e["rare"] else ""
-        lines.append(f"-# {animal_emoji(animal)} **{animal}** ×{e['count']:,}{rare_tag} · ◈ {e['value']:,}")
+        lines.append(f"-# {animal_emoji(animal)} **{animal}** ×{e['count']:,}{rare_tag} · ◈ {e['value']:,}" + (" · 🆕 new for you" if animal in fresh else ""))
     rest = [e for _, e in ranked[_HAUL_SPECIES_SHOWN:]]
     if rest:
         lines.append(f"-# and **{len(rest)}** more species (×{sum(e['count'] for e in rest):,}) · ◈ {sum(e['value'] for e in rest):,}")
@@ -17988,6 +17996,7 @@ def build_idle_haul_result_components(user_id: str, result: dict) -> list:
         f"### {emoji('idle_camp')} Collected {n:,} animal{'s' if n != 1 else ''}\n"
         f"**◈ {result['total_val']:,}** worth of animals · **+{result['total_xp']:,} XP**"
         f"{lvl_line}{extra_line}\n"
+        + (f"🆕 **{len(fresh)} new animal{'s' if len(fresh) != 1 else ''}** for your collection!\n" if fresh else "")
         + "\n".join(lines)
         + f"\n-# {_IDLE_AWAY_LINES[_zlib.crc32(f'{user_id}:{today_utc()}'.encode()) % len(_IDLE_AWAY_LINES)]}"
     )
@@ -17996,6 +18005,7 @@ def build_idle_haul_result_components(user_id: str, result: dict) -> list:
         {"type": 1, "components": [
             {"type": 2, "style": 3, "label": f"Sell all {inv_count:,} (◈ {_short_num(sell_val)})", "emoji": emoji_partial("money_bag"),
              "custom_id": f"hunt:sell_all:{user_id}"},
+            *([_mbtn("Collection", f"nav:guide:{user_id}", "collection")] if fresh else []),
             {"type": 2, "style": 2, "label": "◀ Camp", "custom_id": f"idle:camp:{user_id}"},
         ]},
     ]}]

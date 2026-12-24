@@ -166,6 +166,25 @@ def test_home_leads_to_the_collection():
     assert _btns(app.build_menu_components(U, "Dora"))[f"nav:guide:{U}"] == "Collection"
 
 
+def test_the_first_sale_says_the_collection_stays_once():
+    _user(1)
+    sold = {"count": 2, "total": 40}
+    assert "stay in your collection" in _text(app.build_hunt_sold_components(U, sold))
+    assert "stay in your collection" not in _text(app.build_hunt_sold_components(U, sold))
+
+
+def test_new_animals_from_the_camp_say_so():
+    a, b = app._region_species("village")[:2]
+    d = _user(5, record=_caught(a))
+    d["idle"].update(active=True, stacks=1, started_at=time.time(), haul=[a, a, b])
+    res = app.collect_idle_haul(U)
+    panel = app.build_idle_haul_result_components(U, res)
+    assert res["new_species"] == [b] and "**1 new animal** for your collection" in _text(panel) and _text(panel).count("new for you") == 1
+    assert f"nav:guide:{U}" in _btns(panel)
+    d["idle"]["haul"] = [a, b]
+    assert "🆕" not in _text(app.build_idle_haul_result_components(U, app.collect_idle_haul(U)))
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())
