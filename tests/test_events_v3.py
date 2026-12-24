@@ -467,7 +467,7 @@ def test_chronicle_shows_only_unlocked_chapters_and_keepsakes():
     app._ev3_award(U, sp, 12)                                          # chapters 1+2 (5, 12), keepsake at 12
     txt = json.dumps(app.build_chronicle(U, "fog"), ensure_ascii=False)
     assert sp["story"][0]["title"] in txt and sp["story"][1]["title"] in txt
-    assert sp["story"][2]["text"] not in txt and "🔒" in txt
+    assert sp["story"][2]["text"] not in txt and app.emoji("lock") in txt
     assert "Fog Lantern" in txt
     pro = json.dumps(app.build_chronicle(U, "prologue"), ensure_ascii=False)
     assert "Hollow Star" in pro and "Ione Marsh" in pro

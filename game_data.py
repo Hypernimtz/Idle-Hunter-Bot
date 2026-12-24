@@ -40,6 +40,15 @@ EMOJI = {
     "abyssal_depths":     "<:abyssal_depths:1545568984131178506>",
     "celestial_peaks":    "<:celestial_peaks:1545568982629883986>",
 
+    # ── One sign per meaning (docs/EMOJI_GUIDE.md has the whole table) ──
+    "crown":              "👑",   # holds a region today
+    "new":                "🆕",   # the player never had this before
+    "gold_star":          "⭐",   # a star the player earned (a region done in Explore, a season lap)
+    "explore":            "🧭",   # Explore Mode and its steps
+    "souvenir":           "🎒",   # souvenirs and items to use
+    "medal":              "🏅",   # discovery stamps
+    "traveller":          "🧳",   # a visitor at the camp
+
     # ── Rarity ────────────────────────────────────────────────
     "rarity_common":      "<:Common_Rarity:1499983185105387590>",
     "rarity_uncommon":    "<:Uncommon_Rarity:1499983588236460032>",
@@ -966,6 +975,7 @@ _EMOJI_FALLBACK_ART = {
     # mythic-fight buttons (FIGHT_ACTIONS in app.py)
     "fight_punch": "fist_punch", "fight_kick": "leg",
     "fight_taunt": "face_triumph", "fight_flee": "runner", "fight_defend": "shield", "fight_shoot": "bow",
+    "look_shop": "palette", "camp_visit": "fire", "tune_tool": "hammer",
     # animals that borrow a lookalike until their own picture is uploaded (docs/art-list.md)
     "british_grey_wolf": "grey_wolf", "scandinavian_wolf": "grey_wolf", "carpathian_wolf": "grey_wolf",
     "anatolian_wolf": "grecian_wolf", "anatolian_hyena": "striped_hyena",
@@ -3997,25 +4007,25 @@ SHOP_ITEM_RENAMES = {"Crate Charm": "Shard Charm"}
 # "price" is the 1st-upgrade cost, kept for any generic consumer.
 SHOP_BOOST_ITEMS = {
     "Lucky Charm": {
-        "description": "Increases your personal luck by 5%.",
+        "description": "+5% luck each time.",
         "price": 5, "price_step": 5, "currency": "gems",
         "max_qty": 10,
         "boost_key": "luck", "boost_amt": 5,
     },
     "Sellmaster Scroll": {
-        "description": "Increases your personal sell price by 5%.",
+        "description": "+5% sell price each time.",
         "price": 5, "price_step": 5, "currency": "gems",
         "max_qty": 10,
         "boost_key": "sell", "boost_amt": 5,
     },
     "XP Tome": {
-        "description": "Increases your personal XP gain by 5%.",
+        "description": "+5% XP each time.",
         "price": 5, "price_step": 5, "currency": "gems",
         "max_qty": 10,
         "boost_key": "xp", "boost_amt": 5,
     },
     "Shard Charm": {     # was "Crate Charm" until 2026-10-05 — it only ever boosted shard drops
-        "description": "Increases your shard drop chance while hunting by +0.5% per level.",
+        "description": "+0.5% chance to find a shard on a hunt, each time.",
         "price": 5, "price_step": 5, "currency": "gems",
         "max_qty": 10,
         "boost_key": "crate_luck", "boost_amt": 1,
@@ -4958,7 +4968,7 @@ QUEST_TEMPLATES = [
     {
         "id":          "catch_any",
         "description": "Catch **{count}** animals (any kind).",
-        "icon":        emoji('collection'),
+        "icon":        emoji('bow'),
         "stat":        "animals_caught",
         "base_count":  15,
         "base_xp":     500,
