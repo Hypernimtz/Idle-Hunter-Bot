@@ -388,6 +388,19 @@ def test_prestige_says_first_what_stays_and_the_best_ever_survives():
     assert saved["best_ever"] == d["best_ever"] and saved["found_before"] == d["found_before"]
 
 
+# ── 9. owner screen ──────────────────────────────────────────
+def test_the_owner_page_says_where_the_drop_button_is_and_the_goal_leads_back():
+    _user(5)
+    boss, guest = app.build_owner_components(U, True), app.build_owner_components(U, False)
+    assert "Press **Start a drop** below" in _text(boss) and "Start a drop" in _btns(boss).values()
+    assert "only for people who can manage the server" in _text(guest) and "Start a drop" not in _btns(guest).values()
+    assert "Everyone in the channel sees the card" in _text(boss) and len(_text(boss)) < 4000
+    goal = _press(f"sgoal:view:owner:{U}")[0][1]
+    assert f"owner:info:{U}" in _btns(goal) and f"nav:tribe:{U}" not in _btns(goal)
+    assert f"nav:tribe:{U}" in _btns(_press(f"sgoal:view:{U}")[0][1])
+    assert "Only you see that message" in _text(app._events_idle_panel(U))
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())

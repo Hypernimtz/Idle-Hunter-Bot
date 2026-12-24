@@ -1445,7 +1445,7 @@ def _guide_bar(have: int, total: int, width: int = 14) -> str:
 def _events_idle_panel(user_id: str) -> list:
     """The Events screen when no limited-time event is running (build_events_components puts today's theme on top)."""
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": f"-# {emoji('earth')} No big event right now. You get a message when one starts.\n"
+        {"type": 10, "content": f"-# {emoji('earth')} No big event right now. When one starts, the bot tells you the next time you play. Only you see that message.\n"
                                 f"-# {CHRONICLE_INTRO}"},
         {"type": 14, "divider": True, "spacing": 1},
         _ev3_nav_row(user_id),
@@ -20049,11 +20049,14 @@ def build_owner_components(user_id: str, manager: bool = False, back: bool = Tru
             "**What your server gets**\n"
             "- A **weekly goal** you all hunt for together.\n"
             "- Your own **top list**: `/leaderboard` shows the best hunters of this server first.\n"
-            + ("- **Drops:** people who can manage the server give away some of their own game money. The first to press get it.\n"
-               if FEATURE_OWN_DROPS else "") + "\n"
+            + ("- **Drops:** you give away some of your own game money. Everyone in the channel sees the card, and the first to press get it. "
+               + ("Press **Start a drop** below, in the channel where you want it.\n" if manager else
+                  "The button **Start a drop** is on this page, but only for people who can manage the server.\n")
+               if FEATURE_OWN_DROPS else "")
+            + "- **Too much text from hunts?** Let the bot work in one channel only (see above).\n\n"
             f"**Tell your server about it** (copy this):\n```\n{OWNER_PITCH}\n```")
     rows = [{"type": 1, "components": [
-        _mbtn("Weekly goal", f"sgoal:view:{user_id}", "earth"),
+        _mbtn("Weekly goal", f"sgoal:view:owner:{user_id}", "earth"),
         _mbtn("Top list", f"nav:leaderboard:{user_id}", "leaderboard"),
         {"type": 2, "style": 5, "label": "Support Server", "url": SUPPORT_SERVER_URL}]}]
     run = own_drop_running(guild_id) if guild_id else None
@@ -25603,7 +25606,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
         init_user(owner_id)
         if parts[0] == "sgoal":
-            await smart_update_v2(interaction, await build_server_goal_components(owner_id, interaction.guild))
+            await smart_update_v2(interaction, await build_server_goal_components(owner_id, interaction.guild, owner=parts[2] == "owner"))
         elif parts[1] == "search":
             await interaction.response.send_modal(TribeSearchModal(owner_id))
         else:
@@ -28916,11 +28919,12 @@ def build_tribe_find_components(user_id: str, page: int = 0) -> list:
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
 
-async def build_server_goal_components(user_id: str, guild) -> list:
-    """This server's weekly hunting goal and your part in it."""
+async def build_server_goal_components(user_id: str, guild, owner: bool = False) -> list:
+    """This server's weekly hunting goal and your part in it. ``owner``: opened from the page for server owners, Back goes there."""
     rows = [{"type": 1, "components": [
         {"type": 2, "style": 3, "label": "Hunt", "emoji": emoji_partial('bow'), "custom_id": f"hunt:again:{user_id}"},
-        {"type": 2, "style": 2, "label": "Refresh", "emoji": emoji_partial('refresh'), "custom_id": f"sgoal:view:{user_id}"}]},
+        {"type": 2, "style": 2, "label": "Refresh", "emoji": emoji_partial('refresh'), "custom_id": f"sgoal:view:{'owner:' if owner else ''}{user_id}"}]},
+        ui_footer(user_id, back=f"owner:info:{user_id}", back_label="◀ Server owners") if owner else
         ui_footer(user_id, back=f"nav:tribe:{user_id}", back_label="◀ Tribe")]
     if not FEATURE_SERVER_GOALS:
         body, rows = f"### {emoji('earth')} Server goal\nServer goals are switched off right now.", rows[1:]
@@ -28935,7 +28939,7 @@ async def build_server_goal_components(user_id: str, guild) -> list:
             mine = 0
         body = (f"### {emoji('earth')} {guild.name}: weekly goal\n{line}\n\nYou this week: **{mine:,}** {_goal_word(st)}\n"
                 + (f"-# One hunt counts as 1, for everybody here. At most {GUILD_GOAL_DAY_CAP} hunts a day count for each player.\n"
-                   f"-# The reward comes when the week ends, from at most {GUILD_GOAL_MAX_SERVERS} servers."
+                   f"-# You get your reward after Sunday, when the week is over. Do you play in more servers? You can get it in {GUILD_GOAL_MAX_SERVERS} of them."
                    if _goal_rule(st) >= 2 else "-# Every animal anyone here catches counts."))
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False,
              "components": [{"type": 10, "content": body}, *rows]}]
