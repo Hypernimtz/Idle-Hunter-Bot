@@ -455,6 +455,39 @@ def test_no_role_is_a_burden():
 
 # ── the picture ──────────────────────────────────────────────
 
+def test_everything_on_the_picture_stops_a_shot_and_the_blocker_is_marked():
+    """A test player saw a full ring with a "rock" in the line: it was a bush, drawn as a rock. Bushes stop nothing."""
+    tr._reset()
+    for biome, seeds in gd.TEAM_FIELD_SEEDS.items():
+        for seed in seeds:
+            p = _hunt([A, B], region=biome)
+            p["st"].update(seed=seed)
+            s, free = app._tm_snapshot(p), _real_free(seed, biome)
+            assert {(x, y) for x in range(7) for y in range(7) if s["cells"][y][x] != "grass"} == ALL_FREE - free, (biome, seed)
+            assert not any(v["kind"] == "bush" for v in s["props"].values())
+    global WALLS
+    WALLS = frozenset({(3, 4)})
+    try:
+        for x in range(7):
+            for y in range(7):
+                for a in ALL_FREE - WALLS:
+                    if (x, y) not in WALLS and app._ex_dist(x, y, *a) <= 3:
+                        stop = app._tm_blocker(ALL_FREE - WALLS, (x, y), a)
+                        assert (stop is None) == app._tm_clear(ALL_FREE - WALLS, (x, y), a) and stop in (None, (3, 4))
+        p = _hunt([A, B]); _open_field(p, [(3, 6, "strong"), (6, 6, "strong")], [(3, 3, 1, False)])
+        p["hunters"][B].update(x=0, y=0, role="strong")
+        p["st"]["animals"][0].update(x=3, y=3, need=2)
+        s = app._tm_snapshot(p)
+        assert s["stops"] == [(3, 4)], s["stops"]
+        assert set(s["zone"]) == {(x, y) for x in range(1, 6) for y in range(1, 6)}
+        for u in (A, B):
+            p["hunters"][u]["role"] = "quiet"
+        assert set(app._tm_snapshot(p)["zone"]) == {(x, y) for x in range(2, 5) for y in range(2, 5)}, "only Quiet hunters: one step nearer"
+        assert app._tm_snapshot(p)["pup"] == (0, 6) and app._tm_snapshot(_hunt([A]))["pup"] is None
+    finally:
+        WALLS = frozenset()
+
+
 def test_the_picture_draws_in_every_region_and_the_ground_is_drawn_once():
     tr._reset()
     calls = []

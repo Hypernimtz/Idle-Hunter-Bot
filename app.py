@@ -35664,9 +35664,9 @@ TEAM_ANIMALS = {1: ((1, 1), (1, 1, 2), (1, 2)), 2: ((1, 1, 2), (1, 1, 2), (1, 2,
                 3: ((1, 1, 2, 2), (1, 1, 2, 2), (1, 2, 3)), 4: ((1, 1, 2, 2), (1, 1, 2, 2, 2), (1, 2, 2, 3))}
 TEAM_RARITIES = {"one": ("common", "uncommon"), "two": ("uncommon", "rare"), "big": ("rare", "epic", "legendary")}
 TEAM_ROLES = {
-    "quiet":   ("🤫", "Quiet", "Animals notice you one step later. Your shots scare nobody."),
+    "quiet":   ("🤫", "Quiet", "You can go one step nearer than the others. Your shots scare nobody."),
     "runner":  ("🏃", "Runner", "You walk two steps at once. The second step never scares an animal."),
-    "trapper": ("🕸️", "Trapper", "An animal you hit with too few hunters stays where it is for one round."),
+    "trapper": ("🕸️", "Trapper", "When you shoot with too few hunters, your net holds the animal. It can not move for one round."),
     "strong":  ("💥", "Strong", "You count as two hunters on the big animal."),
 }
 _TM_ROLE_OF = {"quiet": "quiet", "balanced": "runner", "capture": "trapper", "hauler": "trapper", "power": "strong", "slayer": "strong"}
@@ -35709,6 +35709,24 @@ def _tm_clear(free, a: tuple, b: tuple) -> bool:
         if not any((u, v) in free for u in xs for v in ys):
             return False
     return True
+
+
+def _tm_blocker(free, a: tuple, b: tuple) -> tuple | None:
+    """The tree or rock that stops this shot (the first one, seen from the hunter)."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    n = max(abs(dx), abs(dy))
+    for i in range(1, n):
+        x, y = a[0] + dx * i / n, a[1] + dy * i / n
+        near = [(u, v) for u in {_math.floor(x + .5), _math.ceil(x - .5)} for v in {_math.floor(y + .5), _math.ceil(y - .5)}]
+        if not any(c in free for c in near):
+            return min(near)
+    return None
+
+
+def _tm_notice(p: dict) -> int:
+    """How close is too close for this team: only a team of Quiet hunters may go one step nearer."""
+    crew = _tm_active(p)
+    return 1 if crew and all(p["hunters"][u]["role"] == "quiet" for u in crew) else TEAM_NOTICE
 
 
 def _tm_field_ok(seed: int, biome: str) -> bool:
@@ -35963,7 +35981,7 @@ def _tm_close_round(p: dict, rng=random) -> list:
                 H[us[0]]["down"] = 1
                 line += f" It knocked {H[us[0]]['name']} over!"
             elif a["held"]:
-                line += " The trap holds it for one round."
+                line += " A net holds it: it can not move this round."
             news.append(line)
         for u in us:
             if H[u]["role"] != "quiet":
@@ -36106,20 +36124,31 @@ def _tm_snapshot(p: dict) -> dict:
     """Everything the renderer needs, as plain data (it runs in a worker thread)."""
     st, H = p["st"], p["hunters"]
     n = EXPLORE_BASE
-    cells = [[_ex_kind(st, x, y) for x in range(n)] for y in range(n)]
+    # a bush stops neither steps nor shots, so it is left out: everything that stands on a team field stops a shot
+    cells = [["grass" if (k := _ex_kind(st, x, y)) == "bush" else k for x in range(n)] for y in range(n)]
     props = {}
     for ty in range(-1, n + 1):
         for tx in range(-1, n + 1):
             pr = _ex_prop(st, tx, ty)
-            if pr:
+            if pr and _ex_kind(st, tx, ty) != "bush":
                 props[(pr["ax"], pr["ay"])] = {"id": pr["id"], "size": pr["size"], "kind": _ex_kind(st, tx, ty)}
+    free, near = _tm_free(st["seed"], st["biome"]), _tm_notice(p)
+    zone = sorted({(x, y) for a in st["animals"] for x in range(n) for y in range(n) if _ex_dist(x, y, a["x"], a["y"]) <= near})
+    stops, crew = set(), [H[u] for u in _tm_active(p)]
+    for a in st["animals"]:                                       # an empty ring and a rock in the way: show which rock
+        if len(_tm_ringers(p, a)) < a["need"]:
+            stops |= {_tm_blocker(free, (h["x"], h["y"]), (a["x"], a["y"])) for h in crew if _ex_dist(h["x"], h["y"], a["x"], a["y"]) <= TEAM_REACH}
+    # with two or more hunters the dog looks in from the side, at a place where nobody stands
+    taken = _tm_taken(p)
+    pup = next(((x, y) for y in (6, 5, 4) for x in (0, 6) if (x, y) not in taken and (x, y) in free), None) if len(crew) > 1 else None
     animals = []
     for a in st["animals"]:
         who = _tm_ringers(p, a)
         rings = [H[u]["n"] if u in H else 0 for u in who]          # 0 = the dog
         animals.append({"tx": a["x"], "ty": a["y"], "name": a["name"], "need": a["need"], "rings": rings, "big": a["big"], "mood": a["mood"],
                         "hp": animal_combat_stats(a["name"], st["home"])["hp"]})
-    return {"seed": st["seed"], "biome": st["biome"], "cells": cells, "props": props, "animals": animals,
+    return {"seed": st["seed"], "biome": st["biome"], "cells": cells, "props": props, "animals": animals, "zone": zone,
+            "stops": sorted(stops - {None}), "pup": pup,
             "hunters": [{"tx": H[u]["x"], "ty": H[u]["y"], "n": H[u]["n"], "down": H[u]["down"]} for u in _tm_active(p)],
             "dog": (p["dog"]["x"], p["dog"]["y"]) if p["dog"] else None}
 
@@ -36144,9 +36173,9 @@ def _tm_disc(n: int | None, size: int):
     S = size * 4
     im = _PILImage.new("RGBA", (S, S), (0, 0, 0, 0))
     d = _PILDraw.Draw(im)
-    if n is None:
-        d.ellipse([S * .06, S * .06, S * .94, S * .94], fill=(255, 255, 255, 255))
-        d.ellipse([S * .2, S * .2, S * .8, S * .8], fill=(28, 28, 36, 255))
+    if n is None:                                 # clearly empty: a thin dashed circle, nothing inside
+        for i in range(8):
+            d.arc([S * .1, S * .1, S * .9, S * .9], i * 45, i * 45 + 25, fill=(255, 255, 255, 235), width=max(2, int(S * .09)))
     else:
         d.ellipse([0, 0, S - 1, S - 1], fill=(255, 255, 255, 255))
         d.ellipse([S * .09, S * .09, S * .91, S * .91], fill=(TEAM_COLOURS[n][0] if n else _TM_DOG_COLOUR) + (255,))
@@ -36219,11 +36248,55 @@ def _tm_put_rings(canvas, d, T: int, tx: int, ty: int, need: int, rings: list) -
         _ex_put(canvas, disc, cx - w // 2 + 3 + gap + i * (size + gap), y + 4)
 
 
+@functools.lru_cache(maxsize=2)
+def _tm_hatch(T: int):
+    """The pattern of the squares that are too close to an animal: slanted lines, so it does not depend on a colour."""
+    im = _PILImage.new("RGBA", (T, T), (120, 20, 20, 24))
+    d = _PILDraw.Draw(im)
+    for i in range(-T, T, T // 3):
+        d.line([(i, T), (i + T, 0)], fill=(60, 10, 10, 105), width=3)
+    return im
+
+
+def _tm_put_zone(canvas, d, T: int, zone, cells) -> None:
+    """Lines on every square where an animal would see you, and one thick dashed border round them."""
+    zone = {tuple(c) for c in zone}
+    hatch, last = _tm_hatch(T), len(cells) - 1
+    for x, y in zone:
+        if cells[y][x] == "grass":
+            canvas.paste(hatch, (x * T, y * T), hatch)
+    for x, y in zone:
+        for dx, dy, line in ((0, -1, (0, 0, 1, 0)), (0, 1, (0, 1, 1, 1)), (-1, 0, (0, 0, 0, 1)), (1, 0, (1, 0, 1, 1))):
+            n = (x + dx, y + dy)
+            if n in zone or not (0 <= n[0] <= last and 0 <= n[1] <= last):
+                continue
+            x0, y0, x1, y1 = ((x + line[0]) * T, (y + line[1]) * T, (x + line[2]) * T, (y + line[3]) * T)
+            d.line([(x0, y0), (x1, y1)], fill=(40, 6, 6, 255), width=6)
+            for i in range(3):
+                a, b = (i * 2 + .5) / 6, (i * 2 + 1.5) / 6
+                d.line([(x0 + (x1 - x0) * a, y0 + (y1 - y0) * a), (x0 + (x1 - x0) * b, y0 + (y1 - y0) * b)], fill=(255, 236, 220, 255), width=3)
+
+
+def _tm_put_stop(canvas, d, T: int, x: int, y: float) -> None:
+    """A white cross on the tree or rock that stops a shot."""
+    cx, cy, r = x * T + T // 2, y * T + T // 2, int(T * .2)
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(28, 28, 36, 255), outline=(255, 255, 255, 255), width=3)
+    k = r // 2
+    for s in (1, -1):
+        d.line([(cx - k, cy - k * s), (cx + k, cy + k * s)], fill=(255, 255, 255, 255), width=5)
+
+
 def _tm_render(snap: dict) -> bytes:
     """One round as a 7x7 PNG. Pure function of `snap` and the art caches (runs in a worker thread)."""
     T = EXPLORE_TILE_PX
     canvas = _tm_ground_image(snap["seed"], snap["biome"], snap["cells"], snap["props"]).copy()
     d = _PILDraw.Draw(canvas, "RGBA")
+    _tm_put_zone(canvas, d, T, snap["zone"], snap["cells"])
+    if snap["pup"]:
+        x, y = snap["pup"]
+        art = _ex_resize(_ex_art.get("hunting_dog") or _tm_dog_art(), int(T * .7), int(T * .7))
+        art = art if x else art.transpose(_PILImage.FLIP_LEFT_RIGHT)
+        _ex_put(canvas, art, -int(T * .22) if not x else canvas.width - int(T * .48), y * T + int(T * .26))
     if snap["dog"]:
         x, y = snap["dog"]
         d.ellipse([x * T + T * .15, y * T + T * .78, x * T + T * .85, y * T + T * .97], fill=(0, 0, 0, 60))
@@ -36245,6 +36318,8 @@ def _tm_render(snap: dict) -> bytes:
     full = _PILImage.new("RGB", (canvas.width, canvas.height + _TM_STRIP), (28, 28, 36))
     full.paste(canvas, (0, _TM_STRIP))
     canvas, d = full, _PILDraw.Draw(full, "RGBA")
+    for x, y in snap["stops"]:
+        _tm_put_stop(canvas, d, T, x, y + _TM_STRIP / T)
     for a in snap["animals"]:                                     # last, so nothing ever covers a ring
         _tm_put_rings(canvas, d, T, a["tx"], a["ty"], a["need"], a["rings"])
     buf = _io.BytesIO()
@@ -36662,10 +36737,12 @@ def build_team_components(p: dict, image: bool = True) -> list:
     comps = [{"type": 10, "content": head}]
     if f == 0:
         comps.append({"type": 10, "content": "The rings over an animal show how many hunters it needs. A ring fills when a hunter can hit it. "
-                      "**All rings full? Press Fire!**\nDo not go closer than 3 steps, or it runs away."})
-    elif f == 2 and any(a["big"] for a in p["st"]["animals"]):
-        big = next(a for a in p["st"]["animals"] if a["big"])
-        comps.append({"type": 10, "content": f"🔴 The **big {big['name']}** is here. It needs **{big['need']}** hunters at the same time."})
+                      "**All rings full? Press Fire!**\n**Striped squares** are too close: the animal sees you there. **Rocks and trees stop shots.** "
+                      "A white ✖ shows the one that is in your way."})
+    else:
+        big = next((a for a in p["st"]["animals"] if a["big"]), None)
+        comps.append({"type": 10, "content": (f"🔴 The **big {big['name']}** is here. It needs **{big['need']}** hunters at the same time.\n" if big else "")
+                      + "-# Striped squares are too close. Rocks and trees stop shots (✖)."})
     comps.append({"type": 12, "items": [{"media": {"url": "attachment://team.png"}, "description": "The field with hunters and animals"}]} if image
                  else {"type": 10, "content": _tm_text_field(p)})
     comps.append({"type": 1, "components": [_tm_btn(p, "w", "◀"), _tm_btn(p, "n", "▲"), _tm_btn(p, "s", "▼"), _tm_btn(p, "e", "▶"),
@@ -36757,11 +36834,12 @@ def _tm_role_text(uid: str) -> str:
 
 def _tm_help_text(uid: str) -> str:
     return ("### 🏹 Team Hunt\n"
-            "**1.** Walk with the arrows. Stay **3 steps** away from an animal. Closer, and it runs.\n"
-            "**2.** The rings over an animal say how many hunters it needs. Your number is in the ring when you can hit it. Trees and rocks stop a shot.\n"
-            "**3.** All rings full? Everybody presses **Fire** in the same round. That always hits.\n"
-            "**4.** Two animals close to you? Press **Fire** again to aim at the other one.\n"
-            "**5.** Your friend is not there yet? Press **Stay** and wait.\n\n"
+            "**1.** Walk with the arrows. Do not step on the **striped squares**: the animal sees you there and moves away.\n"
+            "**2.** The rings over an animal say how many hunters it needs. Your number is in the ring when you can hit it. An empty ring is a dashed circle.\n"
+            "**3.** You can hit an animal up to **3 steps** away. Rocks and trees stop shots. A white ✖ shows the one in your way.\n"
+            "**4.** All rings full? Everybody presses **Fire** in the same round. That always hits.\n"
+            "**5.** Two animals close to you? Press **Fire** again to aim at the other one.\n"
+            "**6.** Your friend is not there yet? Press **Stay** and wait.\n\n"
             f"{_tm_role_text(uid)}\n\n"
             + "\n".join(f"{i} **{n}**: {w}" for i, n, w in TEAM_ROLES.values())
             + "\n\n-# You need no ammo and you lose no health. The pay fits your own level. "
