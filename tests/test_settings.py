@@ -218,7 +218,7 @@ def test_animal_fights_show_the_animal_art_top_right():
     ico = app.animal_emoji("Inland Taipan")
     if ico.startswith("<"):
         assert '"type": 11' in flat and "cdn.discordapp.com/emojis/" in flat
-        assert "ITS HP" in flat and "WILD INLAND TAIPAN" in flat
+        assert "Its HP" in flat and "Wild Inland Taipan" in flat
     else:                                                  # unicode-only animal: plain layout, no thumbnail
         assert '"type": 11' not in flat
     assert "hunt:afight:attack:e1.1:41" in flat

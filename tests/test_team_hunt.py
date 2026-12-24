@@ -288,7 +288,7 @@ def test_fire_now_names_everybody_who_can_and_nobody_who_pressed():
     p["hunters"][B]["act"] = None
     assert "P1 and P2: press" in app._tm_hint(p)
     lines = [app._tm_plan_line(p, u) for u in (A, C)]
-    assert lines[0].startswith("⏳") and lines[1].startswith("✅") and "ready" in lines[1]
+    assert lines[0].startswith(app.emoji('cooldown')) and lines[1].startswith(app.emoji('check_mark')) and "ready" in lines[1]
 
 
 # ── fields ───────────────────────────────────────────────────
@@ -935,14 +935,14 @@ def test_the_help_comes_once_and_nothing_else_pops_up_during_a_trip():
         await _ready(A, B)
         with Disc() as dc:
             p = await _go(dc, A)
-            assert dc.eph()[-1].startswith("### 🏹 Team Hunt") and app.data[A]["tm_help"]
+            assert dc.eph()[-1].startswith(f"### {app.emoji('bow')} Team Hunt") and app.data[A]["tm_help"]
             await _press(dc, p, B, "join")
-            helps = [t for t in dc.eph() if "### 🏹 Team Hunt" in t]
+            helps = [t for t in dc.eph() if f"### {app.emoji('bow')} Team Hunt" in t]
             assert len(helps) == 2 and "You are in!" in helps[1] and helps[1].count("so you are") == 1
             await _press(dc, p, B, "stop")
             app._tm_started.clear()
             await _go(dc, B, chan=78)
-            assert len([t for t in dc.eph() if "### 🏹 Team Hunt" in t]) == 2, "once per player"
+            assert len([t for t in dc.eph() if f"### {app.emoji('bow')} Team Hunt" in t]) == 2, "once per player"
             seen, keep = [], {n: getattr(app, n) for n in ("maybe_notify_inbox", "maybe_notify_daily_theme", "maybe_notify_event_start")}
 
             async def note(interaction, uid):

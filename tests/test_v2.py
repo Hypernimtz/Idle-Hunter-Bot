@@ -758,7 +758,7 @@ def test_hunt_drops_block_is_separate_from_catches():
     texts = [c["content"] for c in comps if c["type"] == 10]
     assert len(texts) == 2 and "found a crate" in texts[1] and "found a crate" not in texts[0]
     assert not texts[1].startswith("-#")
-    assert "Balance" in texts[0] and "worth" in texts[0]
+    assert "You have ◈" in texts[0] and "Bag: " in texts[0]
     assert any(b.get("custom_id", "").startswith("nav:menu:")
                for r in comps if r["type"] == 1 for b in r["components"])
 

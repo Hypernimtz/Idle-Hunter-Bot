@@ -122,7 +122,7 @@ def test_choosing_sections_hides_the_rest_for_everyone():
     assert d["profile_show"] == ["bio", "tribe"]                                         # unknown keys dropped, canonical order
     page = seen[0]
     assert "I hunt dragons" in page and "123,456" not in page and "Bare Hands" not in page and "Luck +" not in page
-    assert "Lv." in page                                                                 # name / level always show
+    assert "Level **" in page                                                                 # name / level always show
     # a stranger sees the same trimmed profile
     tr._mk_user("6")
     other = _view("5", viewer="6")
@@ -137,7 +137,7 @@ def test_unselecting_everything_still_renders_and_unselecting_bio_hides_it():
     d["bio"] = "secret plan"
     d["profile_show"] = []
     page = _view("7")
-    assert "secret plan" not in page and "Lv." in page and "123,456" not in page
+    assert "secret plan" not in page and "Level **" in page and "123,456" not in page
     d["profile_show"] = ["wealth", "gear"]
     page = _view("7")
     assert "123,456" in page and "Bare Hands" in page and "secret plan" not in page

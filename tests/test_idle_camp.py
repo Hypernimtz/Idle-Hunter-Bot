@@ -63,6 +63,20 @@ def test_fractional_production_is_kept_between_ticks():
     assert d2_total == 10
 
 
+def test_a_new_camp_says_when_the_first_animal_comes_and_sends_you_hunting():
+    tt._reset()
+    app.init_user(U)
+    idle = app.data[U]["idle"]
+    idle.update(active=True, stacks=1, haul=[], started_at=time.time() - 60)
+    left = app.idle_seconds_until_next(U)
+    assert abs(left - (3600 / app.idle_catches_per_hour(U) - 60)) < 2
+    text = str(app.build_idle_components(U))
+    assert "First animal <t:" in text and f"hunt:again:{U}" in text and "idle:collect" not in text
+    idle["started_at"] = time.time() - left - 61
+    assert app.idle_seconds_until_next(U) == 0 and app.idle_tick(U) == 1
+    assert "Collect 1" in str(app.build_idle_components(U)) and "First animal" not in str(app.build_idle_components(U))
+
+
 def test_a_full_haul_freezes_then_restarts_the_clock_on_collect():
     d = _camp(haul=0)
     cap = app.idle_capacity(U)

@@ -325,7 +325,7 @@ def test_where_the_crown_shows():
         app._ix_guild.set("777")
         blob = lambda p: json.dumps(p, ensure_ascii=False)
         assert "👑 **jay** holds it today" in blob(app.build_world_components(MIKA))
-        assert "· 👑 jay" in blob(app._biome_select_row(MIKA))
+        assert "· crown: jay" in blob(app._biome_select_row(MIKA))
         card = blob(app._travel_confirm_components(MIKA, "village"))
         assert "👑 **jay** holds it today with" in card
         assert "Nobody has the crown of this region today" in blob(app._travel_confirm_components(MIKA, "forest"))
@@ -394,7 +394,7 @@ def test_the_story_of_a_visit():
         _camp(JAY, haul=2)
         _here(MIKA)
         card = c.hunt(MIKA, RABBIT)
-        assert "🏕️ **jay's camp** is near: 2/15 animals" in card and f"crew:visit:{JAY}:{MIKA}" in card
+        assert f"{app.emoji('idle_camp')} **jay's camp** is near: 2/15 animals" in card and f"crew:visit:{JAY}:{MIKA}" in card
         assert "is near" not in c.hunt(MIKA, RABBIT)                              # at most every half hour
         money, things = _goods(MIKA)
         out = c.click(MIKA, f"crew:visit:{JAY}:{MIKA}")

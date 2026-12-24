@@ -207,7 +207,7 @@ def test_a_beginner_gets_five_buttons_and_never_more():
     try:
         d = _user(3, crate_inv={"Common Crate": 2})
         d["stats"]["lifetime_hunts"] = 4
-        assert list(_btns(_hunt()).values()) == ["Hunt Again", "Sell All", "Hunt together", "🧭 Explore: up to 2x", "Home"]
+        assert list(_btns(_hunt()).values()) == ["Hunt Again", "Sell All", "Hunt together", "Explore: up to 2x", "Home"]
         d["quests"] = [{"completed": True, "claimed": False, "progress": 1, "target": 1, "description": "x", "xp_reward": 1}]
         got = list(_btns(_hunt(crate_drops={"Common Crate": 1})).values())
         assert len(got) == 5 and "Claim quest" in got and any(x.startswith("Open Crate") for x in got) and got[-1] == "Home"
