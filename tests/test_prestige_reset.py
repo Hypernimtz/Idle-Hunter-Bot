@@ -246,7 +246,7 @@ def test_panel_shows_incremental_reward_and_warns_about_unclaimed_quests():
     d = _veteran(prestige=1)
     d["fight"] = None
     txt = str(app.build_prestige_components(U))
-    assert "**+20%**" in txt and "new total **+40%**" in txt
+    assert "**+20%**" in txt and "then **+40%** in all" in txt
     assert "haven't claimed" in txt and "haven't claimed" in str(app.build_prestige_confirm_components(U))
     assert f"prestige:ask:{U}" in txt and f"prestige:confirm:{U}" not in txt                # the first screen can't do it by accident
     assert f"prestige:confirm:{U}" in str(app.build_prestige_confirm_components(U))
@@ -257,7 +257,7 @@ def test_panel_shows_incremental_reward_and_warns_about_unclaimed_quests():
 def test_the_prestige_text_says_what_really_stays():
     animal = gd.BIOME_ANIMALS["village"][0]
     d = _veteran(fight=None, explore_record={animal: 4}, record={animal: {"count": 9, "total_earned": 9, "tools": {}, "best": 5}})
-    resets, kept = str(app.build_prestige_confirm_components(U)).split("**You lose:**")[1].split("**You keep:**")
+    kept, resets = str(app.build_prestige_confirm_components(U)).split("**You keep:**")[1].split("**You lose:**")
     before = app.guide_completion(U)["species_have"]
     with _lottery({}):
         _prestige()

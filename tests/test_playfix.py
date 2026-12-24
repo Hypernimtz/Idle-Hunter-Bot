@@ -152,7 +152,7 @@ def test_explore_says_how_far_the_tool_reaches():
 
 # ── 3. Collection ────────────────────────────────────────────
 def _caught(*names, **kw):
-    return {n: {"count": 1, "total_earned": 5, "tools": {}, "best": 5, **kw} for n in names}
+    return {n: {**{"count": 1, "total_earned": 5, "tools": {}, "best": 5}, **kw} for n in names}
 
 
 def test_every_found_animal_counts_and_a_prestige_keeps_it():
@@ -372,6 +372,20 @@ def test_sudden_death_gives_each_side_one_turn_as_the_hunter():
     assert app._fd_roles(d)[0] != first and app._fd_next_state(d) == "a"
     d["scores"][V] = 7
     assert app._fd_next_state(d) == "draw"
+
+
+# ── 8. prestige ──────────────────────────────────────────────
+def test_prestige_says_first_what_stays_and_the_best_ever_survives():
+    d = _user(1000, "Cosmic RPG", money=3 * app.prestige_cost(0), record=_caught("House Sparrow", best=900))
+    text = _text(app.build_prestige_components(U))
+    order = [text.index(x) for x in ("This stays", "You also get", "Others see", "faster", "Best ever", "This starts again")]
+    assert order == sorted(order) and "You lose" not in text and "17% fewer hunts" in text
+    app.apply_account_reset(U, prestige=True)
+    assert d["level"] == 1 and not d["record"] and d["best_ever"]["level"] == 1000 and d["best_ever"]["catch"] == ["House Sparrow", 900]
+    d["record"] = _caught("House Mouse", best=10)
+    assert app.best_ever(U)["catch"][0] == "House Sparrow" and "level **1,000**" in app.best_ever_line(U)
+    saved = app.backend.User.from_dict(json.loads(json.dumps(d))).to_dict()
+    assert saved["best_ever"] == d["best_ever"] and saved["found_before"] == d["found_before"]
 
 
 if __name__ == "__main__":

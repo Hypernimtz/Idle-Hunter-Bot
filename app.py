@@ -15468,6 +15468,7 @@ def build_statistics_components(user_id: str, display_name: str, viewer_id: str 
         *([f"{emoji('money_bag')} Net worth: **◈ {net_worth(user_id):,}**"] if "wealth" in profile_shown(user_id) else []),
         f"{emoji('money_bag')} Earned in total: **◈ {d.get('total_money_earned', 0):,}**",
         f"{emoji('target')} Animals caught: **{lifetime_caught(user_id):,}** ({d.get('total_caught', 0):,} this run)",
+        *([f"{emoji('trophy')} Best ever: {best_ever_line(user_id)}"] if d.get("best_ever") else []),
         f"{emoji('diamond_small')} Ammo used: **{s.get('ammo_used', 0):,}**",
         f"{emoji('dice')} Casino wins: **{sum(n for _, n in wins):,}**" + (
             "\n-# " + " · ".join(f"{name} {n:,}" for name, n in wins if n) if any(n for _, n in wins) else ""),
@@ -18573,6 +18574,7 @@ def apply_account_reset(user_id: str, prestige: bool = False) -> int:
     must run this inside a user_transaction."""
     d = data[user_id]
     d.setdefault("stats", {})["lifetime_caught"] = lifetime_caught(user_id)   # survives the wipe below
+    d["best_ever"] = best_ever(user_id)
     d["found_before"] = sorted(animals_found(user_id))                        # the collection stays, the records start again
     d["_ga_reset"] = time.time()              # money a loose creature took before this belongs to the old run: it won't come back
     # Log the wipe so the economy ledger still reconciles with balances in
@@ -18641,7 +18643,12 @@ _PRESTIGE_RESETS = ("Level and XP, money, personal and temporary boosts, tools, 
                     "animal records (catches and personal bests), total caught, travel, camp (hunters, upgrades, haul, place), crates and "
                     "materials, items and healing items, daily and weekly quests, HP and any live fight")
 _PRESTIGE_KEEPS = ("Gems, prestige bonus, badges, achievements, titles, tribe, special badges, lifetime stats, cosmetics, hunt history, "
-                   "trophies, season level, Field Guide (Explore species, regions and Mythicals)")
+                   "trophies, season level, Field Guide (every animal you found, Explore stars and Mythicals), your best ever line")
+
+
+def prestige_faster(current: int) -> float:
+    """At most this share of hunts is saved in the next run by the XP bonus alone (other XP boosts make the share smaller)."""
+    return 1 - (100 + current * PRESTIGE_BOOST_PER) / (100 + (current + 1) * PRESTIGE_BOOST_PER)
 
 
 def _prestige_can(user_id: str) -> bool:
@@ -18664,17 +18671,38 @@ def _prestige_warnings(user_id: str) -> list:
     return out
 
 
+def best_ever(user_id: str) -> dict:
+    """{"level", "money", "catch": [animal, ◈]} over all runs. What a prestige clears is remembered in d["best_ever"]."""
+    d = data[user_id]
+    old, top = d.get("best_ever") or {}, max((d.get("record") or {}).items(), key=lambda kv: kv[1].get("best", 0), default=("", {}))
+    catch = [top[0], int(top[1].get("best", 0))] if top[1].get("best", 0) else ["", 0]
+    return {"level": max(old.get("level", 0), d.get("level", 1)), "money": max(old.get("money", 0), int(d.get("money", 0))),
+            "catch": max(old.get("catch") or ["", 0], catch, key=lambda c: c[1])}
+
+
+def best_ever_line(user_id: str) -> str:
+    b = best_ever(user_id)
+    animal, worth = b["catch"]
+    return (f"level **{b['level']:,}** · **◈ {_short_num(b['money'])}** at once"
+            + (f" · best catch {animal_emoji(animal)} **{animal}**, ◈ {_short_num(worth)}" if animal in ANIMAL_DATA else ""))
+
+
 def build_prestige_components(user_id: str) -> list:
     """/prestige: what you gain, keep and lose in one line each, and what you still need. The button only opens the last check."""
     d = data[user_id]
     level, money, current = d["level"], d["money"], d.get("prestige", 0)
     cost, ready = prestige_cost(current), _prestige_can(user_id)
     lines = [f"### {emoji('prestige')} Prestige {current + 1}",
-             "Start over at level 1 and be stronger forever.",
+             "You start a new run at level 1, stronger than before.",
              "",
-             f"**You gain:** **+{PRESTIGE_BOOST_PER}%** Luck, Sell and XP for good (new total **+{(current + 1) * PRESTIGE_BOOST_PER}%**)",
-             f"**You keep:** all your gems ({emoji('gem')} {d.get('gems', 0):,}), trophies, badges, achievements, titles, your tribe and your Field Guide",
-             "**You lose:** level, money, boosts, tools, ammo, vehicles, animals, crates, items, records and your camp",
+             f"**This stays:** all your gems ({emoji('gem')} {d.get('gems', 0):,}), collection, trophies, badges, achievements, titles, season level and your tribe.",
+             f"**You also get:** **+{PRESTIGE_BOOST_PER}%** Luck, Sell and XP for good (then **+{(current + 1) * PRESTIGE_BOOST_PER}%** in all).",
+             f"**Others see:** **Prestige {current + 1}** on your profile and in the leaderboard. Only players who reached level {PRESTIGE_MIN_LEVEL:,} have it.",
+             f"**Your next run is faster:** more XP from the first hunt on. You need up to **{prestige_faster(current):.0%} fewer hunts** for the same level, "
+             "and you know the way.",
+             f"**Best ever:** {best_ever_line(user_id)}. This line stays too.",
+             "",
+             "**This starts again:** level, money, boosts, tools, ammo, vehicles, animals in your bag, crates, items and your camp.",
              "",
              "**You need**",
              f"{emoji('check_mark') if level >= PRESTIGE_MIN_LEVEL else emoji('cross_mark')} Level **{PRESTIGE_MIN_LEVEL:,}** (you are {level:,})",
@@ -18703,8 +18731,8 @@ def build_prestige_confirm_components(user_id: str) -> list:
              f"You go back to level 1 with no money and no gear, as **Prestige {p}**. **This can't be undone.**",
              *_prestige_warnings(user_id),
              "",
-             f"**You lose:** {_PRESTIGE_RESETS}.",
-             f"**You keep:** {_PRESTIGE_KEEPS}."]
+             f"**You keep:** {_PRESTIGE_KEEPS}.",
+             f"**You lose:** {_PRESTIGE_RESETS}."]
     return [{"type": 17, "accent_color": 0xE74C3C, "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
         {"type": 14, "divider": True, "spacing": 1},
@@ -18729,7 +18757,7 @@ def _howto_prestige(uid: str) -> str:
             f"- Every prestige adds **+{PRESTIGE_BOOST_PER}%** Luck, Sell and XP for good. You have **+{p * PRESTIGE_BOOST_PER}%** now.\n"
             f"- It also adds +10% to your daily reward, up to {PRESTIGE_DAILY_MAX} prestiges.\n"
             f"- Each one costs a little more: this one ◈ {prestige_cost(p):,}, the next ◈ {prestige_cost(p + 1):,}.\n\n"
-            f"**You lose:** {_PRESTIGE_RESETS}.\n\n**You keep:** {_PRESTIGE_KEEPS}.")
+            f"**You keep:** {_PRESTIGE_KEEPS}.\n\n**You lose:** {_PRESTIGE_RESETS}.")
 
 def build_prestige_done_components(user_id: str, new_prestige: int) -> list:
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
