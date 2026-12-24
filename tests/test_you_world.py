@@ -547,7 +547,8 @@ def test_every_page_of_the_look_up_fits_and_every_entry_can_be_reached():
     assert fits(click(U, f"info:grp:{U}", ["ammo|bolt"])[0][-1])
     app.data[U]["healing_inv"] = {"Bandage": 2}
     page = app.info_open(U, "items", "Bandage")
-    assert f"use:card:Bandage:{U}" in ids(page) and "Bandage" in fits(click(U, f"use:card:Bandage:{U}")[0][-1])
+    assert f"use:go:2:1:Bandage:{U}" in ids(page)                                        # "Use it" uses one at once
+    assert "Bandage" in fits(click(U, f"use:card:Bandage:{U}")[0][-1])                   # the card on old messages still opens
 
 
 def test_collection_screens_put_progress_first_and_lead_to_the_pages():

@@ -3027,8 +3027,12 @@ def test_explore_catches_count_for_season_tasks_and_the_daily_card_mentions_the_
     try:
         d["theme_notice_day"], d["shards"], d["level"] = "2000-01-01", {"common": 5}, max(d["level"], 10)
         d["stats"]["lifetime_hunts"] = 500
+        d["tribe"] = "Any"
+        app.tribe_data.setdefault("Any", {})     # on Tribe Thursday only a tribe member gets the card
         with season_live():
             run(app.maybe_notify_daily_theme(It(), U))
+        app.tribe_data.pop("Any")
+        d["tribe"] = None
         assert "Season of the Newborn" in sent[0] and "season tasks" in sent[0]
     finally:
         app.send_v2_followup = rf
