@@ -7876,11 +7876,16 @@ async def _first_public_hunt(interaction: discord.Interaction, user_id: str, sen
     if not _hunt_moves_public(interaction, user_id):
         return False
     _clear_private_start(user_id)
+    box: dict = {}
+    mark = _card_box.set(box)
     try:
         await send()
     except discord.HTTPException as e:
         logger.warning("first public hunt not posted, staying private: %s", e)
         return False
+    finally:
+        _card_box.reset(mark)
+    await _hunt_card_swap(interaction, user_id, box.get("id"))       # /menu, Hunt, /menu, Hunt leaves one card in the channel too
     await smart_update_v2(interaction, [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [{"type": 10, "content": (
         f"### {emoji('bow')} Your hunt is in the channel\nKeep playing on that new message. "
         f"You can start a new one any time with </hunt:{COMMAND_ID.get('hunt', '0')}>.")}]}])
@@ -16198,7 +16203,7 @@ def _onb_shop_components(user_id: str) -> list | None:
             f"{sold}You have **◈ {data[user_id]['money']:,}**.\n\n"
             f"{t['emoji']} **{ONBOARDING_TOOL}** · ◈ {price:,}\n"
             f"-# {tool_stats(ONBOARDING_TOOL)}\n"
-            "It helps you catch better animals. You keep it, and you use it right away.")
+            "It helps you catch better animals. **Power** says how strong a tool is. With more Power you can hunt in new places.")
     if data[user_id]["money"] < price:
         body += f"\n\n{emoji('warning')} You need ◈ {price - data[user_id]['money']:,} more. Press **Skip Tutorial** and hunt to earn it."
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
