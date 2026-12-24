@@ -1566,6 +1566,17 @@ UPGRADE_EMOJI = EMOJI["upgrade"]
 
 RARITY_KEYS = ("common", "uncommon", "rare", "epic", "legendary", "mythic")
 RARITY_ICONS = {r: EMOJI[f"rarity_{r}"] for r in RARITY_KEYS}
+# The one colour table for rarity: cards, crates and the pictures all read it. Every colour has a contrast of 3:1 or
+# more on Discord's dark (#2B2D31) and light (#FFFFFF) cards, and the six stay apart for colour-blind eyes. The sign
+# and the word (rarity_text) always stand next to the colour, so the colour is never the only hint.
+RARITY_RGB = {"common": 0x8D95AA, "uncommon": 0x039F62, "rare": 0x3D98EE,
+              "epic": 0x9C64AC, "legendary": 0xCF7103, "mythic": 0xFD5A7A}
+RARITY_WORDS = {r: r.capitalize() for r in RARITY_KEYS}
+
+def rarity_text(rarity: str) -> str:
+    """The one way to write a rarity: its sign, then its word."""
+    return f"{RARITY_ICONS.get(rarity, '')} {RARITY_WORDS.get(rarity, str(rarity).capitalize())}".strip()
+
 # A "shard" is just the rarity icon; a "crystal" has its own art.
 SHARD_ICONS   = dict(RARITY_ICONS)
 CRYSTAL_ICONS = {r: EMOJI[f"crystal_{r}"] for r in RARITY_KEYS}
@@ -3589,32 +3600,32 @@ CRATE_TIERS = {
     "Common Crate": {
         "rarity": "common", "emoji": _CRATE_PLACEHOLDER_EMOJI, "crystal_cost": CRATE_CRYSTAL_COST,
         "description": "A basic crate. Contains modest rewards.",
-        "color": 0x95A5A6,
+        "color": RARITY_RGB["common"],
     },
     "Uncommon Crate": {
         "rarity": "uncommon", "emoji": _CRATE_PLACEHOLDER_EMOJI, "crystal_cost": CRATE_CRYSTAL_COST,
         "description": "A step up. Better odds on boosts and gems.",
-        "color": 0x2ECC71,
+        "color": RARITY_RGB["uncommon"],
     },
     "Rare Crate": {
         "rarity": "rare", "emoji": _CRATE_PLACEHOLDER_EMOJI, "crystal_cost": CRATE_CRYSTAL_COST,
         "description": "A rarer crate with better loot.",
-        "color": 0x3498DB,
+        "color": RARITY_RGB["rare"],
     },
     "Epic Crate": {
         "rarity": "epic", "emoji": _CRATE_PLACEHOLDER_EMOJI, "crystal_cost": CRATE_CRYSTAL_COST,
         "description": "An epic crate. Rare boosts and big rewards.",
-        "color": 0x9B59B6,
+        "color": RARITY_RGB["epic"],
     },
     "Legendary Crate": {
         "rarity": "legendary", "emoji": _CRATE_PLACEHOLDER_EMOJI, "crystal_cost": CRATE_CRYSTAL_COST,
         "description": "A legendary crate. Permanent boosts possible.",
-        "color": 0xF39C12,
+        "color": RARITY_RGB["legendary"],
     },
     "Mythic Crate": {
         "rarity": "mythic", "emoji": _CRATE_PLACEHOLDER_EMOJI, "crystal_cost": CRATE_CRYSTAL_COST,
         "description": "The rarest crate. Exclusive titles, massive rewards and the biggest boosts.",
-        "color": 0xE74C3C,
+        "color": RARITY_RGB["mythic"],
     },
 }
 
