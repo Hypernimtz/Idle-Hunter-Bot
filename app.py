@@ -37344,7 +37344,7 @@ def _tm_render(snap: dict) -> bytes:
     for a in snap["animals"]:
         cx, cy = a["tx"] * T, a["ty"] * T
         size = .95 if a["big"] else .5 + .2 * min(1.0, a["hp"] / 100)
-        ring, dots = _rar_ring(ANIMAL_DATA.get(a["name"], {}).get("rarity", "common"), T, .96 if a["big"] else .84)
+        ring, dots = _rar_ring("mythic" if a["name"] in MYTHIC_CREATURES else ANIMAL_DATA.get(a["name"], {}).get("rarity", "common"), T, .96 if a["big"] else .84)
         _ex_put(canvas, ring, cx, cy)
         _ex_pasted(canvas, _ex_sprites.get(a["name"]) or _ex_sprite_fallback(a["name"], 128), a["tx"], a["ty"], T, size, feet=.90 if a["big"] else .82)
         _ex_put(canvas, dots, cx, cy)
