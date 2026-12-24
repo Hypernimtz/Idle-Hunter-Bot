@@ -36151,7 +36151,7 @@ def build_admin_tribe(admin_id: str, uid: str, note: str = "") -> list:
     roster = tribe_roster(name)
     text = (td.get("description") or "").strip()
     return _adm_panel(f"## {emoji('tribe')} {name}\n" + (f"{note}\n\n" if note else "")
-                      + f"Leader: **{get_username(roster[0][0]) if roster else '?'}** (`{roster[0][0] if roster else '?'}`), {len(roster)} players, "
+                      + f"Leader: **{get_username(roster[0][0]) if roster else '?'}** (`{roster[0][0] if roster else '?'}`), {len(roster)} player{'s' if len(roster) != 1 else ''}, "
                       f"level {td.get('level', 1)}\nText: {text or '*none*'}\n\n"
                       "-# Players keep everything when you change the name. The leader gets a line about it.", [
         _admin_row(_admin_btn("New name", f"insp:aform:trname-{uid}:{a}", 1), {**_admin_btn("Clear the text", f"insp:aform:trtext-{uid}:{a}", 4), "disabled": not text},
@@ -36299,7 +36299,10 @@ async def adm_forget_player(uid: str, why: str = "") -> str:
     while os.path.exists(_adm_deleted_file(f"{ts}-{uid}")):      # never write over an older copy
         ts += 1
     stem = f"{ts}-{uid}"
-    tribe = [data[uid].get("tribe"), tribe_role_of(uid, data[uid].get("tribe") or "")] if uid in data else []
+    tribe = []                       # [name, role, the whole tribe if nobody else is in it: then it goes and comes back with them]
+    if uid in data and (name := data[uid].get("tribe")) in tribe_data:
+        alone = [u for u, _role in tribe_roster(name)] == [uid]
+        tribe = [name, tribe_role_of(uid, name), json.loads(json.dumps(tribe_data[name])) if alone else None]
     if uid in data:
         try:
             async with user_transaction(uid):
@@ -36309,9 +36312,9 @@ async def adm_forget_player(uid: str, why: str = "") -> str:
             return "No copy of the player could be written, so **nothing was deleted**. Is the disk full?"
     if uid in data and (name := data[uid].get("tribe")) in tribe_data:
         rest = [u for u, _role in tribe_roster(name) if u != uid and u in data]
-        ok, why = await _tribe_leave(uid, name, rest[0] if rest and tribe_role_of(uid, name) == "leader" else None)
+        ok, said = await _tribe_leave(uid, name, rest[0] if rest and tribe_role_of(uid, name) == "leader" else None)
         if not ok:
-            return f"They could not leave **{name}**: {why}"
+            return f"They could not leave **{name}**: {said}"
     ban = dict((data.get(uid) or {}).get("ban") or {})
     if uid in data:
         async with user_transaction(uid):                       # nothing parked may wait for them if they play again
@@ -36379,8 +36382,9 @@ async def build_admin_undelete(admin_id: str, stem: str) -> list:
     return _adm_panel(f"## Bring {b['name']} back?\n**{b['name']}** (`{b['uid']}`), level {b['level']:,}, ◈ {b['money']:,}\n"
                       f"Deleted <t:{b['ts']}:R>" + (f": {b['why']}" if b["why"] else "")
                       + "\n\nThey get everything back as it was. Market offers are in their bag, lottery tickets are money."
-                      + (f" They join **{b['tribe'][0]}** again if it has room" + (", but do not lead it." if b["tribe"][1] == "leader" else ".")
-                         if b["tribe"] and b["tribe"][0] else "")
+                      + (f" Their tribe **{b['tribe'][0]}** comes back too." if b["tribe"] and b["tribe"][2] else
+                         f" They join **{b['tribe'][0]}** again if it has room" + (", but do not lead it." if b["tribe"][1] == "leader" else ".")
+                         if b["tribe"] else "")
                       + (f"\n{emoji('warning')} They have a new account (level {now.get('level', 1):,}). It is replaced. A copy of it is kept here too." if now else ""), [
         _admin_row(_admin_btn("Bring them back", f"admin:aform:undel-{stem}:{a}", 3), _admin_btn("◀ Back", f"admin:nav:deleted:{a}"))], 0xF1C40F)
 
@@ -36409,11 +36413,14 @@ async def adm_bring_back(stem: str, admin_id: str, why: str) -> str:
         mark_user_dirty(uid)
     await backend.bring_back_user(uid, b["rows"], b["gone"])
     os.remove(path)
-    note, (name, role) = "", (b["tribe"] or [None, None])
+    note, (name, role, alone) = "", (b["tribe"] or [None, None, None])
     if name:
         async with user_tribe_transaction(uid, name):
             td = tribe_data.get(name)
-            if td is None or len(tribe_roster(name)) >= int(td.get("max_members", 5)) or data[uid].get("tribe"):
+            if td is None and alone and not data[uid].get("tribe"):
+                tribe_data[name] = _ensure_tribe_fields(alone)
+                data[uid]["tribe"] = name
+            elif td is None or len(tribe_roster(name)) >= int(td.get("max_members", 5)) or data[uid].get("tribe"):
                 note = f" Their tribe **{name}** is full or gone, so they are in no tribe."
             else:
                 _tribe_join_recruit(td, uid)

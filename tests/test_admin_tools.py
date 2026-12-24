@@ -671,8 +671,14 @@ def test_without_a_copy_nothing_is_deleted_and_old_copies_go():
     finally:
         app._write_text = old
     assert "nothing was deleted" in note and BIG in app.data and app.data[BIG]["tribe"] == "Alone" and "Alone" in app.tribe_data
-    run(app._admin_apply("delete_account", {"target": BIG}, ADMIN))
+    app.tribe_data["Alone"]["treasury"]["money"] = 55
+    run(app._admin_apply("delete_account", {"target": BIG, "why": "asked"}, ADMIN))
     assert BIG not in app.data and "Alone" not in app.tribe_data
+    assert app._adm_deleted_list()[0]["why"] == "asked"
+    _check(run(app.build_admin_undelete(ADMIN, app._adm_deleted_list()[0]["stem"])))
+    assert "is back" in run(app.adm_bring_back(app._adm_deleted_list()[0]["stem"], ADMIN, "x"))
+    assert app.tribe_role_of(BIG, "Alone") == "leader" and app.data[BIG]["tribe"] == "Alone" and app.tribe_data["Alone"]["treasury"]["money"] == 55
+    run(app._admin_apply("delete_account", {"target": BIG}, ADMIN))
     stem = app._adm_deleted_list()[0]["stem"]
     aged = f"{int(time.time()) - app.ADM_DELETED_DAYS * 86400 - 60}-{BIG}"
     os.rename(app._adm_deleted_file(stem), app._adm_deleted_file(aged))
