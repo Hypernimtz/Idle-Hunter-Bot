@@ -324,10 +324,12 @@ def _choose(p, modes, rng):
     base = _team_acts(p)
     for u in app._tm_active(p):
         m, x = modes[u], rng.random()
+        if m == "near":                                       # nearly perfect: one press in ten is not the team's plan
+            m = "team" if x > .10 else "self" if x > .04 else "stay"
         if m == "ok" and x < .40:
             act = _self_act(p, u, rng) if x < .25 else _random_act(p, u, rng) if x < .35 else None
         else:
-            act = {"self": lambda: _self_act(p, u, rng), "random": lambda: _random_act(p, u, rng), "idle": lambda: None}.get(m, lambda: base.get(u))()
+            act = {"self": lambda: _self_act(p, u, rng), "random": lambda: _random_act(p, u, rng), "stay": lambda: ["stay"], "idle": lambda: None}.get(m, lambda: base.get(u))()
         p["hunters"][u]["act"] = act
 
 
@@ -382,7 +384,7 @@ def test_working_together_beats_everybody_for_themselves():
     tr._reset()
     good, ok, alone, rnd, idle = (_score([m] * 3)[0] for m in ("team", "ok", "self", "random", "idle"))
     assert good > ok + .1 and ok > alone + .05 and alone > rnd and idle == 0, (good, ok, alone, rnd, idle)
-    assert .55 <= ok <= .85, ok
+    assert .45 <= ok <= .85, ok
 
 
 def test_no_role_is_a_burden():
@@ -594,6 +596,7 @@ def test_pay_table():
     tr._reset()
     p = _paid([A, B], _fields({A: 6, B: 6}))
     full, usual = app.TEAM_PAY[True]
+    floor, full = full * app.TEAM_PAY_FLOOR, min(full, app.TEAM_PAY_CEILING[True] * 3)
     assert abs(app._tm_minutes(p, A) - full) < .01
     assert app._tm_boost(p, A) == 20, "one mate, for the first time"
     app.data[A]["tm_mates"] = {B: 3}
@@ -602,7 +605,7 @@ def test_pay_table():
     assert app._tm_boost(p, A) == 20
     p = _paid([A, B, C, D], _fields({A: 6, B: 6, C: 6, D: 6}))
     assert app._tm_boost(p, A) == 40, "never more than 40"
-    assert app._tm_minutes(p, A, 40) <= app.TEAM_PAY_CEILING * 3.2 + .001
+    assert app._tm_minutes(p, A, 40) <= app.TEAM_PAY_CEILING[True] * 3 + .001
     # idle: no pay, no boost for the others
     p = _paid([A, B], _fields({A: 6}))
     assert app._tm_minutes(p, B) == 0 and app._tm_boost(p, A) == 0
@@ -617,6 +620,30 @@ def test_pay_table():
     # speed: half the time, half the pay
     p = _paid([A, B], _fields({A: 6, B: 6}, secs=usual / 4))
     assert abs(app._tm_minutes(p, A) - full / 4) < .2
+    # catching nothing pays the hunting part, and only to somebody who moved
+    p = _paid([A, B], _fields({A: 6, B: 6}, got=0, moved=[A]))
+    assert abs(app._tm_minutes(p, A) - floor) < .01 and app._tm_minutes(p, B) == 0
+
+
+def test_a_trip_gives_at_most_five_levels_and_a_beginner_is_paid_for_what_they_use():
+    async def go():
+        tr._reset()
+        await _ready(A, B, level=[10, 60])
+        for u in (A, B):
+            app.data[u].update(tool="Bare Hands", owned_tools=["Bare Hands", "Shotgun"], biome="village")
+        assert app._tm_hunts_with(A) == ("village", "Bare Hands") and app._tm_hunts_with(B)[1] == "Shotgun"
+        rate = app._tm_rates(A)[0]
+        app.data[A]["owned_tools"] = ["Bare Hands"]
+        assert app._tm_rates(A)[0] == rate, "an owned tool that is not in the hand changes nothing"
+        with Disc():
+            keep, app._tm_xp_per_min = app._tm_xp_per_min, lambda u: 1e9
+            try:
+                p = _paid([A, B], _fields({A: 6, B: 6}))
+                assert await app._tm_settle(p)
+            finally:
+                app._tm_xp_per_min = keep
+            assert p["pay"][A]["ups"] == 5 and app.data[A]["level"] == 15 and p["pay"][B]["ups"] == 5
+    run(go())
 
 
 def test_pay_is_at_your_own_level_and_follows_explore():
@@ -629,6 +656,7 @@ def test_pay_is_at_your_own_level_and_follows_explore():
             assert await app._tm_settle(p)
             a, b = p["pay"][A], p["pay"][B]
             assert b["money"] > a["money"] * 3 and a["money"] > 0
+            rate = app._tm_rates(A)[1]
             keep = app.EXPLORE_REWARD_MULT
             try:
                 app.EXPLORE_REWARD_MULT = keep / 2
@@ -639,7 +667,7 @@ def test_pay_is_at_your_own_level_and_follows_explore():
                 assert await app._tm_settle(q)
                 if not hasattr(app, "EXPLORE_MONEY_MULT"):
                     assert abs(q["pay"][A]["money"] * 2 - a["money"]) < a["money"] * .02
-                assert abs(q["pay"][A]["xp"] * 2 - a["xp"]) < a["xp"] * .02 + 2
+                assert abs(app._tm_rates(A)[1] * 2 - rate) < rate * .02 + 2
             finally:
                 app.EXPLORE_REWARD_MULT = keep
     run(go())
@@ -776,7 +804,7 @@ def test_two_who_press_together_end_up_in_one_hunt():
             assert len(app._teams) == 1
             p = next(iter(app._teams.values()))
             assert app._tm_active(p) == [A, B] and p["phase"] == "plan" and p["dog"] is None
-            assert p["max"] == 3 and p["round"] == 1, "nothing was played yet, so the field is made for two"
+            assert p["max"] == sum(app.TEAM_ANIMALS[2][0]) and p["round"] == 1, "nothing was played yet, so the field is made for two"
             assert app._tm_live[p["id"]]["timer"], "with two people the clock runs"
             await asyncio.gather(_go(dc, C), _go(dc, D), _go(dc, C))
             assert [u for u, _ in p["joining"]] == [C, D]
@@ -1243,9 +1271,11 @@ def test_normal_teams_earn_a_little_more_than_alone():
     tr._reset()
     for n in (2, 3, 4):
         x = _pay_ratio(["ok"] * n, 80)[0]
-        assert 1.0 <= x <= 1.45, (n, x)
-    assert _pay_ratio(["ok"], 80)[0] <= 1.15
-    assert _pay_ratio(["team"] * 4, 60, boost=40)[0] <= 1.85
+        assert 1.0 <= x <= 1.25, (n, x)
+    assert .88 <= _pay_ratio(["ok"], 80)[0] <= 1.02
+    for boost in (None, 40):
+        assert 1.25 <= _pay_ratio(["team"] * 4, 60, boost=boost)[0] <= 1.5
+        assert _pay_ratio(["team"] * 2, 60, boost=boost, round_s=4)[0] <= 1.5, "fast rounds do not pay more"
     x = _pay_ratio(["ok", "idle", "idle"], 60)
     assert x[1] == x[2] == 0 and x[0] < .95, x
 
@@ -1259,7 +1289,7 @@ def _print_sim():
         print(f"  {name:22} score {s:.0%}  rounds {r:.1f}  caught {c:.1f}  big one {b:.0%}", flush=True)
     print("  pay, in minutes of solo Explore per real minute (9 s a round with friends, 4 s alone, 12 s between trips):")
     for name, modes in (("alone + dog", ["ok"]), ("2 normal", ["ok"] * 2), ("3 normal", ["ok"] * 3), ("4 normal", ["ok"] * 4), ("3 who talk", ["team"] * 3),
-                        ("4 who talk, +40%", ["team"] * 4), ("3 ignore each other", ["self"] * 3), ("3 at random", ["random"] * 3),
+                        ("2 nearly perfect", ["near"] * 2), ("3 nearly perfect", ["near"] * 3), ("4 nearly perfect", ["near"] * 4), ("4 who talk, +40%", ["team"] * 4), ("3 ignore each other", ["self"] * 3), ("3 at random", ["random"] * 3),
                         ("1 plays, 3 idle", ["ok", "idle", "idle", "idle"]), ("2 perfect accounts", ["team"] * 2)):
         x = _pay_ratio(modes, boost=40 if "40" in name else None)
         print(f"  {name:22} " + "  ".join(f"{v:.2f}x" for v in x[:2]) + ("  (first player, second player)" if len(x) > 1 else ""), flush=True)

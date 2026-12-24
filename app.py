@@ -35660,8 +35660,8 @@ TEAM_SLOW_S       = TEAM_ROUND_S + 4         # after a round somebody missed
 TEAM_IDLE_END_S   = 300             # nobody pressed for this long: the trip ends and is paid
 TEAM_CHANNEL_MAX, TEAM_BOT_MAX, TEAM_START_GAP_S = 2, 8, 20
 # rings per animal by number of people; the last one of field 3 is the big animal. 1 = alone with the dog
-TEAM_ANIMALS = {1: ((1, 1), (1, 1, 2), (1, 2)), 2: ((1, 1, 1), (1, 1, 2), (1, 1, 2)),
-                3: ((1, 1, 1, 2), (1, 1, 2, 2), (1, 1, 3)), 4: ((1, 1, 1, 1, 2), (1, 1, 1, 2, 2), (1, 1, 2, 3))}
+TEAM_ANIMALS = {1: ((1, 1), (1, 1, 2), (1, 2)), 2: ((1, 1, 2), (1, 1, 2), (1, 2, 2)),
+                3: ((1, 1, 2, 2), (1, 1, 2, 2), (1, 2, 3)), 4: ((1, 1, 2, 2), (1, 1, 2, 2, 2), (1, 2, 2, 3))}
 TEAM_RARITIES = {"one": ("common", "uncommon"), "two": ("uncommon", "rare"), "big": ("rare", "epic", "legendary")}
 TEAM_ROLES = {
     "quiet":   ("🤫", "Quiet", "Animals notice you one step later. Your shots scare nobody."),
@@ -36324,17 +36324,21 @@ def _tm_text_field(p: dict) -> str:
 # Everybody earns minutes of their OWN Explore (M), so a level 5 and a level 900 can hunt together and nobody carries
 # anybody: money = Explore's money per minute x M. A field with two people is worth more minutes than one with the dog.
 
-TEAM_PAY = {True: (5.4, 60), False: (2.6, 28)}      # with friends / with the dog: (minutes for 3 full fields, seconds a field takes)
-TEAM_PAY_CEILING = 1.8                               # never more than this many Explore minutes per real minute
+TEAM_PAY = {True: (5.0, 60), False: (2.7, 28)}      # with friends / with the dog: (minutes for 3 full fields, seconds a field takes)
+TEAM_PAY_FLOOR = .4                                  # the part of a field's pay that is for hunting at all; the rest is for the animals
+TEAM_PAY_CEILING = {True: 1.5, False: 1.18}          # never more than this many Explore minutes per real minute
 TEAM_BOOST_MATE, TEAM_BOOST_TRIP, TEAM_BOOST_TRIP_MAX, TEAM_BOOST_NEW, TEAM_BOOST_MAX = 10, 2, 10, 10, 40
-TEAM_EXPLORE_X = 2.0                                 # Explore pays about this many times a Quick Hunt (tests/sim_explore_income.py) ...
-_TM_EXPLORE_MULT_THEN = 14                           # ... measured with this EXPLORE_REWARD_MULT
+TEAM_LEVELS_MAX = 5                                  # one trip never lifts anybody more levels than this
+TEAM_PAY_HAND_UNTIL = 50                             # below this level the pay follows the region and tool in use, not the best ones
+# Explore pays about this many times a Quick Hunt (tests/sim_explore_income.py), measured with this multiplier
+TEAM_EXPLORE_X, _TM_MONEY_MULT_THEN = 2.0, 16        # money, EXPLORE_MONEY_MULT
+TEAM_EXPLORE_XP_X, _TM_XP_MULT_THEN = 1.8, 14        # XP, EXPLORE_REWARD_MULT
 
 
 def _tm_xp_per_min(user_id: str) -> float:
     """hunt_income_per_min for XP: the same region and tool, the lasting boosts only."""
-    d, tier = data[user_id], best_tool_tier(user_id)
-    biome, tool = _tm_best_biome(user_id), _tm_best_tool(user_id)
+    d = data[user_id]
+    biome, tool = _tm_hunts_with(user_id)
     b = get_total_boosts(user_id)
     animals = [(ANIMAL_DATA[a].get("xp", 0), RARITY_PICK_WEIGHT.get(ANIMAL_DATA[a].get("rarity", "common"), 1.0) or .01) for a in BIOME_ANIMALS[biome]]
     each = sum(x * w for x, w in animals) / sum(w for _x, w in animals)
@@ -36343,6 +36347,29 @@ def _tm_xp_per_min(user_id: str) -> float:
     return (each * TOOLS.get(tool, {}).get("multi_catch", 1) * ACTIVE_HUNT_XP_MULT
             * (1 + (b.get("p_xp", 0) + b.get("t_xp", 0) + b.get("prestige_b", 0) + TOOLS.get(tool, {}).get("boost_xp", 0)) / 100)
             * (1 + rare_catch_chance(luck)) * 60 / (cd + HUNT_CLICK_SEC))
+
+
+def _tm_hunts_with(user_id: str) -> tuple:
+    """(region, tool) the pay is sized with: the best ones, for a beginner what they really hunt with."""
+    d = data[user_id]
+    if d.get("level", 1) < TEAM_PAY_HAND_UNTIL and d.get("biome") in BIOME_ANIMALS and d.get("tool") in TOOLS:
+        order = [b for b, _lvl in BIOME_LEVELS]
+        best = _tm_best_biome(user_id)
+        return (d["biome"] if d["biome"] in order[:order.index(best)] else best), d["tool"]
+    return _tm_best_biome(user_id), _tm_best_tool(user_id)
+
+
+def _tm_xp_cap(user_id: str) -> int:
+    """The most XP a trip may give: TEAM_LEVELS_MAX levels."""
+    d = data[user_id]
+    return max(0, sum(xp_for_level(d["level"] + i) for i in range(TEAM_LEVELS_MAX + 1)) - 1 - int(d["xp"]))
+
+
+def _tm_rates(user_id: str) -> tuple:
+    """(money, XP) that one minute of this player's own Explore is worth. Follows Explore when its pay is retuned."""
+    money = _hunt_money(user_id, *_tm_hunts_with(user_id)) * 60 / _income_cycle_s(user_id)
+    return (money * TEAM_EXPLORE_X * EXPLORE_MONEY_MULT / _TM_MONEY_MULT_THEN,
+            _tm_xp_per_min(user_id) * TEAM_EXPLORE_XP_X * EXPLORE_REWARD_MULT / _TM_XP_MULT_THEN)
 
 
 def _tm_best_tool(user_id: str) -> str:
@@ -36387,17 +36414,16 @@ def _tm_boost(p: dict, uid: str) -> int:
 
 def _tm_minutes(p: dict, uid: str, boost: int = 0) -> float:
     """What the trip is worth to this hunter, in minutes of their own Explore."""
-    m = mins = 0.0
+    m = 0.0
     for f in p["fields"]:
         part = f["played"].get(uid, 0) / max(1, f["rounds"])
-        if not part:
-            continue
-        mins += part * f["secs"] / 60
-        if uid not in f["moved"]:                     # only ever pressed Stay: no pay for this field
+        if not part or uid not in f["moved"]:         # only ever pressed Stay: no pay for this field
             continue
         a, t = TEAM_PAY[f["team"]]
-        m += a / 3 * min(1.0, f["secs"] / t) * f["got"] / max(1, f["max"]) * part * (1 + boost / 100 if f["team"] else 1)
-    return min(m, TEAM_PAY_CEILING * (mins + .2))
+        score = TEAM_PAY_FLOOR + (1 - TEAM_PAY_FLOOR) * f["got"] / max(1, f["max"])
+        m += part * min(a / 3 * min(1.0, f["secs"] / t) * score * (1 + boost / 100 if f["team"] else 1),
+                        TEAM_PAY_CEILING[f["team"]] * f["secs"] / 60)
+    return m
 
 
 def _tm_bank_field(p: dict) -> None:
@@ -36423,9 +36449,8 @@ def _tm_pay_one(p: dict, uid: str) -> dict:
     out = {"money": 0, "xp": 0, "ups": 0, "level": d["level"], "boost": boost, "new": [], "with": [], "first": [], "caught": 0, "drops": []}
     if m <= 0:
         return out
-    live = EXPLORE_REWARD_MULT / _TM_EXPLORE_MULT_THEN * TEAM_EXPLORE_X      # follows Explore when its pay is retuned
-    money_x = globals().get("EXPLORE_MONEY_MULT", EXPLORE_REWARD_MULT) / _TM_EXPLORE_MULT_THEN * TEAM_EXPLORE_X
-    money, xp = int(money_x * hunt_income_per_min(uid) * m), int(live * _tm_xp_per_min(uid) * m)
+    money, xp = (int(x * m) for x in _tm_rates(uid))
+    xp = min(xp, _tm_xp_cap(uid))
     out.update(money=money, xp=xp)
     add_money(uid, money, "team hunt", _tm_key(p))
     d["total_money_earned"] = d.get("total_money_earned", 0) + money
