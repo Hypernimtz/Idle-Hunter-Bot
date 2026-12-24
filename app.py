@@ -36064,7 +36064,7 @@ def _tm_close_round(p: dict, rng=random) -> list:
     for a, who in ran[:2]:                          # said about where everybody stands now, like the picture and "All rings are full"
         still = [u for u in crew if _tm_sees(p, H[u], a)]
         news.append(f"👀 The **{a['name']}** saw {H[who]['name']} and moved back."
-                    + (f" {_tm_names(p, still)} can still hit it." if still else ""))
+                    + (f" {_tm_names(p, still)} can still hit it." if len(_tm_ringers(p, a)) >= a["need"] else ""))
     p["round"] += 1
     sat = []
     for u in crew:
@@ -36538,7 +36538,8 @@ def _tm_field_record(p: dict) -> dict:
     played = {u: h["played"][p["field"]] for u, h in H.items() if h["played"][p["field"]]}
     return {"got": p["got"], "max": p["max"], "rounds": p["rounds"], "secs": round(max(0, time.time() - p["field_t0"]), 1),
             "team": sum(n >= p["rounds"] / 2 for n in played.values()) >= 2, "played": played,
-            "moved": [u for u in played if H[u]["moved"][p["field"]]], "caught": list(p["caught"]), "left": len(p["st"]["animals"])}
+            "moved": [u for u in played if H[u]["moved"][p["field"]]], "caught": list(p["caught"]),
+            "left": len(p["st"]["animals"]) if _tm_field_over(p) else 0}         # stopped in the middle: nothing got away
 
 
 def _tm_key(p: dict) -> str:
@@ -36833,7 +36834,7 @@ def build_team_end_components(p: dict, image: bool = True, again: bool = True) -
         comps.append({"type": 12, "items": [{"media": {"url": "attachment://team.png"}, "description": "The team and its animals"}]})
     lines = ([p["note"]] if p.get("note") else [])
     if mx:
-        lines.append(f"🎯 You got **{len(caught)}** animal{'s' if len(caught) != 1 else ''}." + (f" **{left}** got away." if left else " Not one got away!"))
+        lines.append(f"🎯 You got **{len(caught)}** animal{'s' if len(caught) != 1 else ''}." + (f" **{left}** got away." if left else " Not one got away!" if len(p["fields"]) == 3 and all(f["got"] >= f["max"] for f in p["fields"]) else ""))
     elif not p["fields"]:
         lines.append("Nobody finished a field, so there is no pay this time.")
     for u in sorted(p["pay"], key=lambda u: p["hunters"][u]["n"]):
