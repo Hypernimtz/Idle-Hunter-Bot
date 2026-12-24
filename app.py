@@ -3302,7 +3302,8 @@ def _theme_brief(uid: str) -> tuple[str, dict]:
     if k == "tribe":
         tn = data[uid].get("tribe")
         thu = tribe_data.get(tn, {}).get("thu", {}) if tn else {}
-        txt = f"Finished tribe contracts pay **+{ED.TRIBE_THURSDAY_BONUS:.0%} tribe XP** today."
+        txt = (f"A tribe has jobs to do together (contracts). For every job your tribe finishes today it gets **+{ED.TRIBE_THURSDAY_BONUS:.0%} "
+               "tribe XP**. Tribe XP makes the tribe level go up.")
         if not tn:
             return f"{txt}\n-# You need a tribe for this. Join a friend's tribe or start your own.", btn("Find a Tribe", f"nav:tribe:{uid}", "tribe")
         used = thu.get("n", 0) if thu.get("d") == today_utc() else 0
@@ -9432,7 +9433,7 @@ def build_tracking_outcome_components(user_id: str, outcome: dict) -> list:
     ]}]
 
 _TRACK_BONUS_BLURB = {
-    "ambush":  f"{emoji('target')} **Ambush** — you got the drop on it. It starts hurt and off-balance.",
+    "ambush":  f"{emoji('target')} **You saw it first.** It starts with less HP.",
     "careful": f"{emoji('telescope')} **Careful approach** — you read its moves. It swings wild on the first exchange.",
     "shaken":  f"{emoji('face_sweat')} **Close call** — you spooked it once and it nearly ran. You're a little rattled.",
     "":        "",
@@ -16519,7 +16520,7 @@ def _travel_confirm_components(user_id: str, biome_key: str) -> list:
     if gid := crown_here():
         h = crown_of(gid, biome_key)
         lines.append(f"👑 **{get_username(h[0])}** holds it today with {animal_emoji(h[1])} {h[1]}" if h else
-                     "👑 Nobody holds it yet today. Catch a Rare animal or better here to win the crown. It is only for glory.")
+                     "👑 Nobody has the crown of this region today. Catch a Rare animal or better here and it is yours. It is only for glory.")
     if FEATURE_BIOME_RULES and biome_key in BIOME_RULES and d["level"] >= lvl:
         lines.append(f"-# {biome_rule_line(biome_key)}")
     btns.append({"type": 2, "style": 2, "label": "◀ World", "custom_id": f"travel:cancel:{user_id}"})
@@ -16997,7 +16998,7 @@ def build_equip_components(user_id: str) -> list:
              f"{tool_emoji(tool)} **{tool}**",
              f"-# {tool_stats(tool)}",
              *([f"-# {tool_pay_line(user_id, tool)}"] if tool_pay_line(user_id, tool) else []),
-             "-# More Power opens more regions and does more damage in fights."]
+             "-# **Power** says how strong a tool is. More Power opens more regions and does more damage in fights."]
     if FEATURE_GEAR_ROLES:
         ri = tool_role_info(tool)
         lines.append(f"-# {ri['emoji']} **{ri['label']}:** {tool_shop_blurb(tool)}")
@@ -18491,7 +18492,7 @@ def _crate_names(crates) -> str:
 
 
 def _daily_card_line(stamps: int) -> str:
-    return "Trail card: **" + "●" * stamps + "○" * (len(DAILY_CARD) - stamps) + "**"
+    return "Daily card: **" + "●" * stamps + "○" * (len(DAILY_CARD) - stamps) + "**"
 
 
 def build_daily_components(user_id: str, claimed: bool = False) -> list:
@@ -18539,13 +18540,16 @@ def build_daily_components(user_id: str, claimed: bool = False) -> list:
         mult   = daily_multiplier(days + 1, pres) * ev_daily_mult()             # what this claim would pay
         one    = one_hunt_money(user_id) * mult
         gems   = daily_card_gems(d["level"], mult).get(stamp, 0)
-        lines = [f"### {emoji('daily')} Your traps are full",
-                 "You left traps in the forest. Look what is in them!",
+        first  = not d.get("last_daily_date") and not card and not pres          # the first time: say what the traps are
+        lines = [f"### {emoji('daily')} " + ("You have traps now!" if first else "Your traps are full"),
+                 "Your traps catch animals for you every day, also when you do not play. Come back **once a day** and empty them. "
+                 "Today you get:" if first else "They caught animals while you were away. Look what is in them!",
                  f"- **◈ {int(lo * one):,} to {int(hi * one):,}**. That is as much as {lo} to {hi} of your hunts" + (f", x{mult:.2f}." if mult >= 1.095 else "."),
                  f"- {_crate_names(DAILY_CARD[stamp - 1])}" + (f" and **{gems:,}** {emoji('gem')}" if gems else "")]
         if FEATURE_DAILY_GIFT:
             lines.append("- A gift. You pick it.")
-        lines.append(f"{_daily_card_line(card % len(DAILY_CARD))} (this is stamp {stamp})")
+        lines.append(f"{_daily_card_line(card % len(DAILY_CARD))}" + (
+            f"\n-# You fill one circle each day you come. Every circle gives crates, the last one gives the best." if first else ""))
         lines.append(f"You were away for {_days(missed)}. Your traps had more time: **+{extra} hunts**." if missed else
                      "-# Missed a day? You lose nothing. Your card just waits for you.")
         btns = [_mbtn("Claim daily", f"daily:claim:{user_id}", "daily", 3)]
@@ -18563,11 +18567,11 @@ def build_daily_components(user_id: str, claimed: bool = False) -> list:
 def _howto_daily(uid: str) -> str:
     d = data[uid]
     pres, days = d.get("prestige", 0), int(d.get("daily_streak", 0) or 0)
-    card = "\n".join(f"  - Stamp {i}: " + ", ".join(f"{k} {c}{'' if k == 1 else 's'}" for c, k in Counter(cs).items())
+    card = "\n".join(f"  - Circle {i}: " + ", ".join(f"{k} {c}{'' if k == 1 else 's'}" for c, k in Counter(cs).items())
                      + (" and some gems" if daily_card_gems(d["level"], 1).get(i) else "") for i, cs in enumerate(DAILY_CARD, 1))
     return (f"Your traps catch animals while you are away. Empty them once a day. A new day starts at <t:{next_midnight_ts()}:t>.\n"
             f"- **Money:** as much as {DAILY_HUNTS[0]} to {DAILY_HUNTS[1]} of your own hunts. It grows when you do.\n"
-            f"- **Trail card:** each claim gives a stamp and crates. After stamp {len(DAILY_CARD)} the card starts again.\n{card}\n"
+            f"- **Daily card:** each claim fills one circle and gives crates. After circle {len(DAILY_CARD)} the card starts again.\n{card}\n"
             + ("- **Gift:** pick one of three. If you do not pick, you get the first one with your next claim.\n" if FEATURE_DAILY_GIFT else "") +
             f"- **Days claimed:** +1% money and gems for each day you claim, up to {DAILY_STREAK_FULL_DAYS} days, then a little more (at most "
             f"+{DAILY_STREAK_MAX_BONUS:.0%}). Yours: {_days(days)} = **+{daily_streak_bonus(days):.0%}**.\n"

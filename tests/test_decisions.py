@@ -837,7 +837,7 @@ def test_gear_roles_show_in_the_equip_panel_shop_and_info_page():
     assert any(gd.tool_role_info(n)["label"] in shop for n in gd.TOOLS)
     head, sub, body, thumb = app._info_render_tool("Tranq Gun")
     assert "Capture" in body
-    assert "Slayer" in app._info_render_tool("Mythic Net")[2] and "Hauler" in app._info_render_tool("Shortbow")[2]
+    assert "Slayer" in app._info_render_tool("Mythic Net")[2] and "Crate finder" in app._info_render_tool("Shortbow")[2]
 
 
 def test_you_can_swap_gear_from_the_tracking_and_fight_panels():

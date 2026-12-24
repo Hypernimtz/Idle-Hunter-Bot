@@ -328,7 +328,7 @@ def test_where_the_crown_shows():
         assert "· 👑 jay" in blob(app._biome_select_row(MIKA))
         card = blob(app._travel_confirm_components(MIKA, "village"))
         assert "👑 **jay** holds it today with" in card
-        assert "Nobody holds it yet today" in blob(app._travel_confirm_components(MIKA, "forest"))
+        assert "Nobody has the crown of this region today" in blob(app._travel_confirm_components(MIKA, "forest"))
         news = blob(app.build_world_regions_components(MIKA))
         assert "**Village:** jay" in news and "New crowns every day" in news
         assert "Holds the Village here today · 1 crown won" in blob(app.build_profile_components(JAY, "jay"))

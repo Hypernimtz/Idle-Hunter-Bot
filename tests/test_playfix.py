@@ -515,6 +515,24 @@ def test_welcome_back_names_the_new_thing_once():
         app._ix_public.reset(mark)
 
 
+# ── 11. easier words ─────────────────────────────────────────
+def test_the_first_daily_ever_explains_the_traps_and_later_ones_do_not():
+    d = _user(3, last_daily_date="", daily_card=0)
+    first = _text(app.build_daily_components(U))
+    assert "You have traps now!" in first and "once a day" in first and "You fill one circle" in first and "You left traps" not in first
+    d.update(last_daily_date="2026-01-01", daily_card=1)
+    later = _text(app.build_daily_components(U))
+    assert "Your traps are full" in later and "You have traps now" not in later and "You fill one circle" not in later
+    for text in (first, later, app._howto_daily(U)):
+        assert "tamp" not in text.replace("timestamp", "") and "Trail card" not in text
+
+
+def test_the_hard_words_are_gone():
+    texts = json.dumps([gd.ROLE_INFO, gd.ROLE_PLAIN, gd.BIOME_RULES], ensure_ascii=False)
+    for word in ("Hauler", "No weak side", "Held Tracks", "extra point here", "surprise animals"):
+        assert word not in texts, word
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())
