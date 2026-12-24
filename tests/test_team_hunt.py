@@ -197,6 +197,41 @@ def test_each_role_does_what_it_says():
     assert p["got"] == 3
 
 
+def test_an_animal_that_moved_back_did_not_run_away():
+    """Four test players read "came too close, it ran away" right above "All rings are full" on the same animal."""
+    tr._reset()
+    p = _hunt([A]); _open_field(p, [(3, 6, "runner")], [(3, 3, 1, False)])
+    news = _play(p, {A: ["move", "n"]})
+    fox = p["st"]["animals"][0]
+    assert fox["y"] == 2 and "All rings are full" in app._tm_hint(p), "one step back is still in reach"
+    assert any("saw P1 and moved back. P1 can still hit it." in n for n in news) and not any("ran away" in n for n in news), news
+    # out of reach: nobody can hit it, and the card does not say so
+    global WALLS
+    WALLS = frozenset({(2, 3), (4, 3), (3, 3)})
+    try:
+        p = _hunt([A]); _open_field(p, [(3, 5, "strong")], [(3, 2, 1, False)])
+        news = _play(p, {A: ["move", "n"]})
+        assert any("moved back." in n and "still" not in n for n in news) and "All rings" not in app._tm_hint(p), news
+    finally:
+        WALLS = frozenset()
+    # the Runner's promise: the second step scares nobody, the first is the player's own choice
+    assert "second step" in app.TEAM_ROLES["runner"][2]
+    # nobody moved: an animal that eats never walks into a hunter's arms and is then "scared"
+    for seed in range(150):
+        rng = random.Random(seed)
+        p = _hunt([A]); _open_field(p, [(3, 6, "strong")], [(3, 3, 1, False), (5, 3, 1, False)])
+        for _ in range(6):
+            assert not _play(p, {A: ["stay"]}, rng) and all(a["mood"] == "calm" for a in p["st"]["animals"]), seed
+
+
+def test_no_two_animals_of_one_name_on_a_field():
+    tr._reset()
+    for biome, _ in app.BIOME_LEVELS:
+        for seed in range(12):
+            names = [a["name"] for a in _hunt([A, B, C, D], field=seed % 3, region=biome, seed=seed)["st"]["animals"]]
+            assert len(set(names)) == len(names), (biome, names)
+
+
 def test_the_big_animal_knocks_one_over_for_one_round():
     tr._reset()
     p = _hunt([A, B])
@@ -231,6 +266,29 @@ def test_two_missed_rounds_and_you_sit_down_and_the_dog_comes_back():
     assert p["hunters"][B]["away"] and p["dog"] and app._tm_active(p) == [A]
     app._tm_enter(p, B)
     assert not p["hunters"][B]["away"] and p["dog"] is None and p["hunters"][B]["y"] >= 5 and p["hunters"][B]["played"][0] == 0
+
+
+def test_fire_now_names_everybody_who_can_and_nobody_who_pressed():
+    tr._reset()
+    p = _hunt([A, B, C])
+    # a two-ring animal that all three can hit, and a one-ring animal only C can hit
+    _open_field(p, [(2, 6, "quiet"), (1, 6, "quiet"), (5, 6, "quiet")], [(3, 3, 2, False), (6, 3, 1, False), (0, 0, 1, False)])
+    H = p["hunters"]
+    p["st"]["animals"][1]["name"] = "Skunk"
+    hint = app._tm_hint(p)
+    assert "Red Fox** and the **Skunk" in hint and "P1, P2 and P3: press" in hint, hint
+    H[A]["act"] = ["fire", 1]
+    assert "P2 and P3: press" in app._tm_hint(p) and "P1" not in app._tm_hint(p), "who pressed is not asked again"
+    H[B]["act"] = ["fire", 1]
+    assert app._tm_hint(p).endswith("Skunk**. P3: press **Fire** now!"), "the fox has its two hunters"
+    H[C]["act"] = ["fire", 2]
+    assert app._tm_hint(p) == ""
+    H[A]["act"], H[B]["act"], H[C]["act"] = None, ["move", "w"], ["stay"]
+    assert app._tm_hint(p) == "", "the others chose something else: one hunter is not enough"
+    p["hunters"][B]["act"] = None
+    assert "P1 and P2: press" in app._tm_hint(p)
+    lines = [app._tm_plan_line(p, u) for u in (A, C)]
+    assert lines[0].startswith("⏳") and lines[1].startswith("✅") and "ready" in lines[1]
 
 
 # ── fields ───────────────────────────────────────────────────
@@ -324,10 +382,12 @@ def _choose(p, modes, rng):
     base = _team_acts(p)
     for u in app._tm_active(p):
         m, x = modes[u], rng.random()
+        if m == "near":                                       # nearly perfect: one press in ten is not the team's plan
+            m = "team" if x > .10 else "self" if x > .04 else "stay"
         if m == "ok" and x < .40:
             act = _self_act(p, u, rng) if x < .25 else _random_act(p, u, rng) if x < .35 else None
         else:
-            act = {"self": lambda: _self_act(p, u, rng), "random": lambda: _random_act(p, u, rng), "idle": lambda: None}.get(m, lambda: base.get(u))()
+            act = {"self": lambda: _self_act(p, u, rng), "random": lambda: _random_act(p, u, rng), "stay": lambda: ["stay"], "idle": lambda: None}.get(m, lambda: base.get(u))()
         p["hunters"][u]["act"] = act
 
 
@@ -382,7 +442,7 @@ def test_working_together_beats_everybody_for_themselves():
     tr._reset()
     good, ok, alone, rnd, idle = (_score([m] * 3)[0] for m in ("team", "ok", "self", "random", "idle"))
     assert good > ok + .1 and ok > alone + .05 and alone > rnd and idle == 0, (good, ok, alone, rnd, idle)
-    assert .55 <= ok <= .85, ok
+    assert .45 <= ok <= .85, ok
 
 
 def test_no_role_is_a_burden():
@@ -394,6 +454,39 @@ def test_no_role_is_a_burden():
 
 
 # ── the picture ──────────────────────────────────────────────
+
+def test_everything_on_the_picture_stops_a_shot_and_the_blocker_is_marked():
+    """A test player saw a full ring with a "rock" in the line: it was a bush, drawn as a rock. Bushes stop nothing."""
+    tr._reset()
+    for biome, seeds in gd.TEAM_FIELD_SEEDS.items():
+        for seed in seeds:
+            p = _hunt([A, B], region=biome)
+            p["st"].update(seed=seed)
+            s, free = app._tm_snapshot(p), _real_free(seed, biome)
+            assert {(x, y) for x in range(7) for y in range(7) if s["cells"][y][x] != "grass"} == ALL_FREE - free, (biome, seed)
+            assert not any(v["kind"] == "bush" for v in s["props"].values())
+    global WALLS
+    WALLS = frozenset({(3, 4)})
+    try:
+        for x in range(7):
+            for y in range(7):
+                for a in ALL_FREE - WALLS:
+                    if (x, y) not in WALLS and app._ex_dist(x, y, *a) <= 3:
+                        stop = app._tm_blocker(ALL_FREE - WALLS, (x, y), a)
+                        assert (stop is None) == app._tm_clear(ALL_FREE - WALLS, (x, y), a) and stop in (None, (3, 4))
+        p = _hunt([A, B]); _open_field(p, [(3, 6, "strong"), (6, 6, "strong")], [(3, 3, 1, False)])
+        p["hunters"][B].update(x=0, y=0, role="strong")
+        p["st"]["animals"][0].update(x=3, y=3, need=2)
+        s = app._tm_snapshot(p)
+        assert s["stops"] == [(3, 4)], s["stops"]
+        assert set(s["zone"]) == {(x, y) for x in range(1, 6) for y in range(1, 6)}
+        for u in (A, B):
+            p["hunters"][u]["role"] = "quiet"
+        assert set(app._tm_snapshot(p)["zone"]) == {(x, y) for x in range(2, 5) for y in range(2, 5)}, "only Quiet hunters: one step nearer"
+        assert app._tm_snapshot(p)["pup"] == (0, 6) and app._tm_snapshot(_hunt([A]))["pup"] is None
+    finally:
+        WALLS = frozenset()
+
 
 def test_the_picture_draws_in_every_region_and_the_ground_is_drawn_once():
     tr._reset()
@@ -594,6 +687,7 @@ def test_pay_table():
     tr._reset()
     p = _paid([A, B], _fields({A: 6, B: 6}))
     full, usual = app.TEAM_PAY[True]
+    floor, full = full * app.TEAM_PAY_FLOOR, min(full, app.TEAM_PAY_CEILING[True] * 3)
     assert abs(app._tm_minutes(p, A) - full) < .01
     assert app._tm_boost(p, A) == 20, "one mate, for the first time"
     app.data[A]["tm_mates"] = {B: 3}
@@ -602,7 +696,7 @@ def test_pay_table():
     assert app._tm_boost(p, A) == 20
     p = _paid([A, B, C, D], _fields({A: 6, B: 6, C: 6, D: 6}))
     assert app._tm_boost(p, A) == 40, "never more than 40"
-    assert app._tm_minutes(p, A, 40) <= app.TEAM_PAY_CEILING * 3.2 + .001
+    assert app._tm_minutes(p, A, 40) <= app.TEAM_PAY_CEILING[True] * 3 + .001
     # idle: no pay, no boost for the others
     p = _paid([A, B], _fields({A: 6}))
     assert app._tm_minutes(p, B) == 0 and app._tm_boost(p, A) == 0
@@ -617,6 +711,30 @@ def test_pay_table():
     # speed: half the time, half the pay
     p = _paid([A, B], _fields({A: 6, B: 6}, secs=usual / 4))
     assert abs(app._tm_minutes(p, A) - full / 4) < .2
+    # catching nothing pays the hunting part, and only to somebody who moved
+    p = _paid([A, B], _fields({A: 6, B: 6}, got=0, moved=[A]))
+    assert abs(app._tm_minutes(p, A) - floor) < .01 and app._tm_minutes(p, B) == 0
+
+
+def test_a_trip_gives_at_most_five_levels_and_a_beginner_is_paid_for_what_they_use():
+    async def go():
+        tr._reset()
+        await _ready(A, B, level=[10, 60])
+        for u in (A, B):
+            app.data[u].update(tool="Bare Hands", owned_tools=["Bare Hands", "Shotgun"], biome="village")
+        assert app._tm_hunts_with(A) == ("village", "Bare Hands") and app._tm_hunts_with(B)[1] == "Shotgun"
+        rate = app._tm_rates(A)[0]
+        app.data[A]["owned_tools"] = ["Bare Hands"]
+        assert app._tm_rates(A)[0] == rate, "an owned tool that is not in the hand changes nothing"
+        with Disc():
+            keep, app._tm_xp_per_min = app._tm_xp_per_min, lambda u: 1e9
+            try:
+                p = _paid([A, B], _fields({A: 6, B: 6}))
+                assert await app._tm_settle(p)
+            finally:
+                app._tm_xp_per_min = keep
+            assert p["pay"][A]["ups"] == 5 and app.data[A]["level"] == 15 and p["pay"][B]["ups"] == 5
+    run(go())
 
 
 def test_pay_is_at_your_own_level_and_follows_explore():
@@ -629,6 +747,7 @@ def test_pay_is_at_your_own_level_and_follows_explore():
             assert await app._tm_settle(p)
             a, b = p["pay"][A], p["pay"][B]
             assert b["money"] > a["money"] * 3 and a["money"] > 0
+            rate = app._tm_rates(A)[1]
             keep = app.EXPLORE_REWARD_MULT
             try:
                 app.EXPLORE_REWARD_MULT = keep / 2
@@ -639,7 +758,7 @@ def test_pay_is_at_your_own_level_and_follows_explore():
                 assert await app._tm_settle(q)
                 if not hasattr(app, "EXPLORE_MONEY_MULT"):
                     assert abs(q["pay"][A]["money"] * 2 - a["money"]) < a["money"] * .02
-                assert abs(q["pay"][A]["xp"] * 2 - a["xp"]) < a["xp"] * .02 + 2
+                assert abs(app._tm_rates(A)[1] * 2 - rate) < rate * .02 + 2
             finally:
                 app.EXPLORE_REWARD_MULT = keep
     run(go())
@@ -776,7 +895,7 @@ def test_two_who_press_together_end_up_in_one_hunt():
             assert len(app._teams) == 1
             p = next(iter(app._teams.values()))
             assert app._tm_active(p) == [A, B] and p["phase"] == "plan" and p["dog"] is None
-            assert p["max"] == 3 and p["round"] == 1, "nothing was played yet, so the field is made for two"
+            assert p["max"] == sum(app.TEAM_ANIMALS[2][0]) and p["round"] == 1, "nothing was played yet, so the field is made for two"
             assert app._tm_live[p["id"]]["timer"], "with two people the clock runs"
             await asyncio.gather(_go(dc, C), _go(dc, D), _go(dc, C))
             assert [u for u, _ in p["joining"]] == [C, D]
@@ -808,6 +927,56 @@ def test_join_answers():
             await app._team_component(_ix(dc, C, msg=9), ["team", "fire", "tnope"])
             assert "over" in dc.eph()[-1]
     run(go())
+
+
+def test_the_help_comes_once_and_nothing_else_pops_up_during_a_trip():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            assert dc.eph()[-1].startswith("### 🏹 Team Hunt") and app.data[A]["tm_help"]
+            await _press(dc, p, B, "join")
+            helps = [t for t in dc.eph() if "### 🏹 Team Hunt" in t]
+            assert len(helps) == 2 and "You are in!" in helps[1] and helps[1].count("so you are") == 1
+            await _press(dc, p, B, "stop")
+            app._tm_started.clear()
+            await _go(dc, B, chan=78)
+            assert len([t for t in dc.eph() if "### 🏹 Team Hunt" in t]) == 2, "once per player"
+            seen, keep = [], {n: getattr(app, n) for n in ("maybe_notify_inbox", "maybe_notify_daily_theme", "maybe_notify_event_start")}
+
+            async def note(interaction, uid):
+                seen.append(uid)
+            for n in keep:
+                setattr(app, n, note)
+            try:
+                it = _ix(dc, A, msg=p["msg"])
+                it.data["custom_id"] = f"team:stay:{p['id']}"
+                await app._common_init(it, auto_defer=False)
+                it.data["custom_id"] = f"nav:shop:{A}"
+                await app._common_init(it, auto_defer=False)
+                assert seen == [], "in a hunt, whatever is pressed"
+                await _press(dc, p, A, "stop")
+                await app._common_init(it, auto_defer=False)
+                assert seen == [A] * 3, "after the hunt they come"
+            finally:
+                for n, f in keep.items():
+                    setattr(app, n, f)
+    run(go())
+
+
+def test_the_cards_say_what_they_mean():
+    tr._reset()
+    p = _hunt([A, B], roles=["strong", "quiet"])
+    card = _text(app.build_team_components(p))
+    assert "Shotgun" in card and "than one hunter alone in Explore" in card and "Rocks and trees stop shots" in card
+    p.update(fields=_fields({A: 6, B: 6}), phase="over")
+    p["fields"][0]["left"] = 2
+    p["pay"] = {u: {"money": 5, "xp": 5, "ups": 0, "level": 60, "boost": 0, "new": [], "with": [], "first": [], "caught": 3, "drops": []} for u in (A, B)}
+    p["hunters"][A]["shots"], p["hunters"][B]["drove"] = 5, ["Striped Skunk", "P1"]
+    end = _text(app.build_team_end_components(p))
+    assert "You got **3** animals. **2** got away." in end and "rings" not in end and "hit 3 animals" in end
+    assert "helped P1 to get the Striped Skunk" in end, end
 
 
 def test_travelers_and_fighters_can_not_join():
@@ -879,7 +1048,7 @@ def test_discord_refuses_the_first_message():
         # only the picture is refused: the hunt goes on as text
         with Disc(fail=lambda r: _http(413, 40005) if r.png else None) as dc:
             p = await _go(dc, A)
-            assert p["phase"] == "plan" and "🟩" in _text(dc.log[-1].comps)
+            assert p["phase"] == "plan" and "🟩" in _text([r for r in dc.log if r.kind != "eph"][-1].comps)
             await _press(dc, p, A, "stay")
             assert p["rounds"] == 1 and "🟩" in _text(dc.log[-1].comps)
     run(go())
@@ -913,6 +1082,64 @@ def test_the_clock_and_presses_out_of_order():
             assert p["hunters"][A]["early"] == way and p["rounds"] == 1
             app._tm_open_round(p)
             assert p["hunters"][A]["act"] == ["move", way] and p["phase"] == "plan"
+    run(go())
+
+
+def test_ready_is_shown_at_once_and_never_lost():
+    async def go():
+        tr._reset()
+        await _ready(A, B, C)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            await _press(dc, p, B, "join")
+            n = len(dc.log)
+            await _press(dc, p, A, "stay")
+            await asyncio.sleep(app.TEAM_PLAN_QUICK + .15)
+            cards = [r for r in dc.log[n:] if r.kind == "patch"]
+            assert len(cards) == 1 and "ready" in _text(cards[0].comps) and p["rounds"] == 0
+            # no edit is free: it is tried again, not forgotten
+            keep, app._tm_used = app._tm_used, lambda chan: app.TEAM_EDITS - 1
+            try:
+                app._tm_l(p["id"])["plan_ts"] = 0
+                app._tm_plan_soon(p)
+                await asyncio.sleep(app.TEAM_PLAN_QUICK + .1)
+                assert len([r for r in dc.log[n:] if r.kind == "patch"]) == 1 and app._tm_l(p["id"])["plan"]
+            finally:
+                app._tm_used = keep
+            await asyncio.sleep(.6)
+            assert len([r for r in dc.log[n:] if r.kind == "patch"]) == 2
+    run(go())
+
+
+def test_a_friend_who_stops_pressing_does_not_hold_the_others_up():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            await _press(dc, p, B, "join")
+            clock = lambda: int(_text(app.build_team_components(p)).split("<t:")[1].split(":")[0])
+            assert clock() >= p["deadline"] + 2, "the picture is there before the clock on the card is at zero"
+            await _press(dc, p, A, "stay")
+            assert p["deadline"] - time.time() > app.TEAM_WAIT_S + 2, "one slow round: the friend gets the whole clock"
+            await app._tm_clock(p["id"], p["seq"])
+            assert p["hunters"][B]["miss"] == 1 and p["rounds"] == 1
+            timer = app._tm_live[p["id"]]["timer"]
+            await _press(dc, p, A, "stay")
+            assert p["deadline"] - time.time() <= app.TEAM_WAIT_S and app._tm_live[p["id"]]["timer"] is not timer and p["rounds"] == 1
+            p["deadline"] = time.time() - 9
+            assert "<t:" not in _text(app.build_team_components(p)) and "starts now" in _text(app.build_team_components(p)), "never below zero"
+            await _press(dc, p, A, "stay")
+            assert p["rounds"] == 2 and app._tm_active(p) == [A], "a press after the end of the clock plays the round"
+            assert any("sits down" in n for n in p["news"]) and "sits down" in _text(dc.log[-1].comps)
+            await _press(dc, p, B, "stay")
+            assert "sits down" not in " ".join(p["news"]) and "**Name2** is back." in " ".join(p["news"])
+            # said even when a lot happened, and when the field ends in the same round
+            p["hunters"][B]["miss"], p["round"] = 1, app.TEAM_ROUNDS[0]
+            n = len(p["st"]["animals"])
+            p["hunters"][A]["act"], p["hunters"][B]["act"] = ["stay"], None
+            app._tm_step(p)
+            assert p["field"] == 1 and any("Name2** did not press" in x for x in p["news"]) and any(f"{n} animal" in x and "got away" in x for x in p["news"]), p["news"]
     run(go())
 
 
@@ -965,6 +1192,99 @@ def test_an_old_token_falls_back_to_the_next_address():
             dc.fail = None
             await _press(dc, p, A, "stay")
             assert "@original" in dc.log[-1].url
+    run(go())
+
+
+# ── stop and take pay ────────────────────────────────────────
+
+async def _running_pair(dc, rounds=4):
+    """A and B in field 2, field 1 is done, `rounds` rounds of field 2 are played."""
+    p = await _go(dc, A)
+    await _press(dc, p, B, "join")
+    p.update(field=1, fields=_fields({A: 6, B: 6})[:1])
+    app._tm_new_field(p, random.Random(1))
+    p.update(rounds=rounds, round=rounds + 1, got=1, caught=[["Red Fox", [A], [A, B], False]])
+    p["field_t0"] = time.time() - 35
+    for u in (A, B):
+        p["hunters"][u].update(played=[6, rounds, 0], moved=[1, 1, 0])
+    return p
+
+
+def test_stop_and_take_pay_pays_once_and_the_others_go_on():
+    async def go():
+        tr._reset()
+        await _ready(A, B, C)
+        with Disc() as dc:
+            p = await _running_pair(dc)
+            want = app._tm_money_now(p, A)
+            card = _text(app.build_team_components(p))
+            assert want > 0 and f"◈ {app._short_num(want)} so far" in card and "Stop and take pay" in json.dumps(app.build_team_components(p))
+            before = {u: app.data[u]["money"] for u in (A, B)}
+            await asyncio.gather(*[_press(dc, p, A, "stop") for _ in range(3)])
+            got = p["pay"][A]
+            assert abs(got["money"] - want) <= want * .02 and app.data[A]["money"] >= before[A] + got["money"]
+            assert app.data[A]["tm_settled"] == [app._tm_key(p)] and app.data[B]["money"] == before[B]
+            assert any("You stopped" in t for t in dc.eph()) and any("already" in t for t in dc.eph())
+            assert app._tm_active(p) == [B] and p["dog"] and p["phase"] == "plan" and A not in app._team_of
+            assert "took the pay and left" in _text(dc.log[-1].comps)
+            # no way back into this trip: only into the next one
+            money = app.data[A]["money"]
+            await _press(dc, p, A, "fire")
+            assert "Join" in dc.eph()[-1] and app._tm_active(p) == [B]
+            await _press(dc, p, A, "join")
+            assert app._tm_active(p) == [B] and p["next"] == [[A, "Name1"]]
+            await _finish_trip(dc, p, [B])
+            assert p["phase"] == "over" and app.data[A]["money"] == money and p["pay"][B]["money"] > 0, "the end pays only B"
+            assert len(app.data[A]["tm_settled"]) == 1
+            # a restart from the state before the end pays A nothing again
+            await _press(dc, p, B, "again")
+            assert p["seats"] == {A: "Name1"} and p["trip"] == 2
+            await _press(dc, p, A, "stay")
+            assert A in app._tm_active(p) and not p["hunters"][A].get("out")
+    run(go())
+
+
+def test_the_last_one_who_stops_ends_the_trip():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc() as dc:
+            p = await _running_pair(dc)
+            app._tm_sit(p, B)
+            await _press(dc, p, A, "stop")
+            assert p["phase"] == "over" and set(p["pay"]) == {A, B} and "Again" in json.dumps(dc.log[-1].comps), "who sat down is paid too"
+            q = [app.data[u]["money"] for u in (A, B)]
+            await app._tm_finish(p)
+            assert q == [app.data[u]["money"] for u in (A, B)]
+            # somebody was about to walk in: the hunt goes on with them
+            app._teams.clear(), app._team_of.clear(), app._tm_started.clear()
+            p = await _go(dc, A)
+            p["rounds"] = 1
+            p["joining"].append([B, "Bo"])
+            app._team_of[B] = p["id"]
+            await _press(dc, p, A, "stop")
+            assert app._tm_active(p) == [B] and p["phase"] == "plan" and "no pay" in dc.eph()[-1]
+    run(go())
+
+
+def test_stop_when_the_save_fails_is_paid_at_the_end():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc() as dc:
+            p = await _running_pair(dc)
+            before, keep = app.data[A]["money"], app.backend._flush_atomic
+
+            async def broken(*a, **k):
+                raise app.backend.SaveFailed("disk full")
+            app.backend._flush_atomic = broken
+            try:
+                await _press(dc, p, A, "stop")
+            finally:
+                app.backend._flush_atomic = keep
+            assert app.data[A]["money"] == before and "when the hunt ends" in dc.eph()[-1] and app._tm_active(p) == [B]
+            await _press(dc, p, B, "stop")
+            assert p["phase"] == "over" and app.data[A]["money"] > before and app.data[A]["tm_settled"] == [app._tm_key(p)]
     run(go())
 
 
@@ -1243,9 +1563,11 @@ def test_normal_teams_earn_a_little_more_than_alone():
     tr._reset()
     for n in (2, 3, 4):
         x = _pay_ratio(["ok"] * n, 80)[0]
-        assert 1.0 <= x <= 1.45, (n, x)
-    assert _pay_ratio(["ok"], 80)[0] <= 1.15
-    assert _pay_ratio(["team"] * 4, 60, boost=40)[0] <= 1.85
+        assert 1.0 <= x <= 1.25, (n, x)
+    assert .88 <= _pay_ratio(["ok"], 80)[0] <= 1.02
+    for boost in (None, 40):
+        assert 1.25 <= _pay_ratio(["team"] * 4, 60, boost=boost)[0] <= 1.5
+        assert _pay_ratio(["team"] * 2, 60, boost=boost, round_s=4)[0] <= 1.5, "fast rounds do not pay more"
     x = _pay_ratio(["ok", "idle", "idle"], 60)
     assert x[1] == x[2] == 0 and x[0] < .95, x
 
@@ -1259,7 +1581,7 @@ def _print_sim():
         print(f"  {name:22} score {s:.0%}  rounds {r:.1f}  caught {c:.1f}  big one {b:.0%}", flush=True)
     print("  pay, in minutes of solo Explore per real minute (9 s a round with friends, 4 s alone, 12 s between trips):")
     for name, modes in (("alone + dog", ["ok"]), ("2 normal", ["ok"] * 2), ("3 normal", ["ok"] * 3), ("4 normal", ["ok"] * 4), ("3 who talk", ["team"] * 3),
-                        ("4 who talk, +40%", ["team"] * 4), ("3 ignore each other", ["self"] * 3), ("3 at random", ["random"] * 3),
+                        ("2 nearly perfect", ["near"] * 2), ("3 nearly perfect", ["near"] * 3), ("4 nearly perfect", ["near"] * 4), ("4 who talk, +40%", ["team"] * 4), ("3 ignore each other", ["self"] * 3), ("3 at random", ["random"] * 3),
                         ("1 plays, 3 idle", ["ok", "idle", "idle", "idle"]), ("2 perfect accounts", ["team"] * 2)):
         x = _pay_ratio(modes, boost=40 if "40" in name else None)
         print(f"  {name:22} " + "  ".join(f"{v:.2f}x" for v in x[:2]) + ("  (first player, second player)" if len(x) > 1 else ""), flush=True)
