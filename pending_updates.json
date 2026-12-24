@@ -433,5 +433,20 @@
     "key": "2026-12-open-all-crates",
     "title": "Open all your crates at once",
     "message": "• New button **Open All**: it opens every crate of one kind. Under **Open Crates** there is one for all your crates together.\n• One press opens up to 200 crates and adds up everything you got.\n• You can also type it: `/use`, pick a crate, and write `all` as the quantity. Pick **All crates** to open every kind."
+  },
+  {
+    "key": "2026-12-pictures-and-looks",
+    "title": "Hunt pictures and your own look",
+    "message": "• Every special catch gets its own picture. Press **Save Picture** to keep it.\n• `/profile` shows your card with your banner, color and frame.\n• New in `/shop`: **Banners and cards**. Buy a look with coins or gems, or earn one by playing. Looks change nothing in the game."
+  },
+  {
+    "key": "2026-12-easier-to-read",
+    "title": "Easier to read",
+    "message": "• Cards are shorter. The most important thing is on top, the rest is small.\n• Every rarity has one sign, one word and one color. In **Explore** the circle under an animal shows it, and your hunt card takes the color of your best catch.\n• **Explore**: one arrow press walks up to 3 tiles. When no animal is in sight, the card tells you where the tracks go. A won fight pays more than a normal catch.\n• `/camp` says when the first animal comes."
+  },
+  {
+    "key": "2026-12-goals-for-strong-hunters",
+    "title": "New goals for strong hunters",
+    "message": "• 🗺️ **The Mythical trail**: pay coins, play for about 10 minutes, and meet a Mythical you have not beaten yet. One trail a day. Can you beat all 34?\n• 👻 **A Mythical in Team Hunt**: is everybody level 100? Press **Mythical**, and one waits on the last field. Fire together from two sides, and step off the squares with **!**.\n• 🔧 **Tune** your best tools with coins in `/shop`: up to 10% more money. It stays after a prestige.\n• Gem tools now need the Gravity Trap first, or level 450. You keep every tool you own."
   }
 ]
