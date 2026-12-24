@@ -402,7 +402,7 @@
   {
     "key": "2026-12-hunt-together",
     "title": "Hunt together!",
-    "message": "• Type `/team` or press **Hunt together**. You and up to 3 friends hunt on one small map.\n• The rings over an animal show how many hunters it needs. All rings full? Everybody press **Fire**!\n• No friend here? Your dog helps you.\n• Friends give you up to 40% more pay.\n• The big animal got away? Press **Again**. It comes back."
+    "message": "• Type `/team` or press **Hunt together**. You and up to 3 friends hunt on one small map.\n• The rings over an animal show how many hunters it needs. All rings full? Everybody press **Fire**!\n• No friend here? Your dog helps you.\n• A good team earns up to 40% more than one hunter alone in **Explore**. One hunt gives at most 5 levels.\n• No more time? Press **Stop and take pay**.\n• The big animal got away? Press **Again**. It comes back."
   },
   {
     "key": "2026-12-hunting-pays-more",
