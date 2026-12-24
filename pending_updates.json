@@ -407,7 +407,7 @@
   {
     "key": "2026-12-hunting-pays-more",
     "title": "Hunting pays more",
-    "message": "• Rare, Epic and Legendary animals sell for much more.\n• Better tools earn more, and the shop shows how much money each one makes per hunt.\n• Crates give more money. Some have 2 more items inside.\n• **Explore** pays up to 2x as much as a quick hunt. Press **Explore** after a hunt to try it.\n• The highest bet in `/gamble` has changed a little."
+    "message": "• Rare, Epic and Legendary animals sell for much more.\n• Better tools earn more, and the shop shows how much money each one makes per hunt.\n• Crates give more money. Some have 2 more items inside. Gems come out of Rare and better crates less often.\n• **Explore** pays up to 2x as much as a quick hunt. Press **Explore** after a hunt to try it.\n• The highest bet in `/gamble` has changed a little."
   },
   {
     "key": "2026-12-new-daily-and-votes",

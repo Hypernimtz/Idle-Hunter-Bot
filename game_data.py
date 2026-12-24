@@ -3645,6 +3645,8 @@ CRATE_RARITY = {k: v["rarity"] for k, v in CRATE_TIERS.items()}
 # 2026-09-27: item entries were added by taking weight OUT of each tier's
 # money/temp_boost entries (proportionally, same ratios preserved) so a crate's
 # total expected value didn't change — see the consumable-items plan.
+# 2026-12: gems come up less often from Rare up (same amounts). Crates found while hunting gave top players ~195 gems an hour;
+# now about 100, and a beginner ~22 instead of 28.
 
 CRATE_REWARDS = {
     "Common Crate": [
@@ -3680,7 +3682,7 @@ CRATE_REWARDS = {
     ],
     "Rare Crate": [
         (23, "money",      {"min_x": 50,   "max_x": 200}),
-        (8,  "gems",       {"min": 8,            "max": 18}),
+        (6,  "gems",       {"min": 8,            "max": 18}),
         (12, "temp_boost", {"stat": "luck",  "amount": 20, "minutes": 45}),
         (12, "temp_boost", {"stat": "sell",  "amount": 20, "minutes": 45}),
         (8,  "temp_boost", {"stat": "luck",  "amount": 30, "minutes": 90}),
@@ -3699,7 +3701,7 @@ CRATE_REWARDS = {
     ],
     "Epic Crate": [
         (31, "money",      {"min_x": 75,   "max_x": 300}),
-        (10, "gems",       {"min": 12,           "max": 30}),
+        (5,  "gems",       {"min": 12,           "max": 30}),
         (13, "temp_boost", {"stat": "luck",  "amount": 40, "minutes": 90}),
         (13, "temp_boost", {"stat": "sell",  "amount": 40, "minutes": 90}),
         (9,  "temp_boost", {"stat": "luck",  "amount": 50, "minutes": 120}),
@@ -3717,7 +3719,7 @@ CRATE_REWARDS = {
     ],
     "Legendary Crate": [
         (34, "money",      {"min_x": 190,   "max_x": 750}),
-        (12, "gems",       {"min": 20,           "max": 45}),
+        (6,  "gems",       {"min": 20,           "max": 45}),
         (8,  "temp_boost", {"stat": "luck",  "amount": 60, "minutes": 120}),
         (8,  "temp_boost", {"stat": "sell",  "amount": 60, "minutes": 120}),
         (8,  "temp_boost", {"stat": "luck",  "amount": 75, "minutes": 180}),
@@ -3737,7 +3739,7 @@ CRATE_REWARDS = {
     ],
     "Mythic Crate": [
         (25, "money",      {"min_x": 500,  "max_x": 2_000}),
-        (15, "gems",       {"min": 40,           "max": 90}),
+        (9,  "gems",       {"min": 40,           "max": 90}),
         (9,  "temp_boost", {"stat": "luck",  "amount": 100, "minutes": 180}),
         (9,  "temp_boost", {"stat": "sell",  "amount": 100, "minutes": 180}),
         (9,  "temp_boost", {"stat": "luck",  "amount": 100, "minutes": 180}),
