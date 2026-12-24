@@ -35665,7 +35665,7 @@ TEAM_ANIMALS = {1: ((1, 1), (1, 1, 2), (1, 2)), 2: ((1, 1, 2), (1, 1, 2), (1, 2,
 TEAM_RARITIES = {"one": ("common", "uncommon"), "two": ("uncommon", "rare"), "big": ("rare", "epic", "legendary")}
 TEAM_ROLES = {
     "quiet":   ("🤫", "Quiet", "Animals notice you one step later. Your shots scare nobody."),
-    "runner":  ("🏃", "Runner", "You walk two steps at once and stop before an animal sees you."),
+    "runner":  ("🏃", "Runner", "You walk two steps at once. The second step never scares an animal."),
     "trapper": ("🕸️", "Trapper", "An animal you hit with too few hunters stays where it is for one round."),
     "strong":  ("💥", "Strong", "You count as two hunters on the big animal."),
 }
@@ -35827,12 +35827,14 @@ def _tm_sit(p: dict, uid: str) -> None:
 
 # ── fields ──
 
-def _tm_pick_animal(biome: str, group: str, rng=random) -> str:
+def _tm_pick_animal(biome: str, group: str, rng=random, but=()) -> str:
     roster = [a for a in BIOME_ANIMALS[biome] if ANIMAL_DATA[a].get("rarity", "common") in TEAM_RARITIES[group]]
     if len(roster) < 3:               # a region with hardly any of these: the plainest (or the finest) four it has
         order = {r: i for i, r in enumerate(RARITY_PICK_WEIGHT)}
         ranked = sorted(BIOME_ANIMALS[biome], key=lambda a: order.get(ANIMAL_DATA[a].get("rarity", "common"), 0))
         roster = ranked[-4:] if group == "big" else ranked[:4]
+    # two animals of one name on a field are hard to talk about
+    roster = [a for a in roster if a not in but] or [a for a in BIOME_ANIMALS[biome] if a not in but] or roster
     return rng.choices(roster, weights=[RARITY_PICK_WEIGHT.get(ANIMAL_DATA[a].get("rarity", "common"), 1) or .01 for a in roster])[0]
 
 
@@ -35857,7 +35859,8 @@ def _tm_new_field(p: dict, rng=random, seed: int | None = None) -> None:
     needs = TEAM_ANIMALS[max(1, len(people))][f]
     for i, need in enumerate(needs):
         big = f == 2 and i == len(needs) - 1
-        name = (p.get("rival") if big and p.get("rival") else None) or _tm_pick_animal(p["region"], "big" if big else "one" if need == 1 else "two", rng)
+        name = (p.get("rival") if big and p.get("rival") else None) or _tm_pick_animal(p["region"], "big" if big else "one" if need == 1 else "two", rng,
+                                                                                               [a["name"] for a in p["st"]["animals"]] + [p.get("rival")])
         p["st"]["animals"].append({"id": i + 1, "name": name, "x": spots[i][0], "y": spots[i][1], "need": need, "pts": need, "big": big,
                                    "held": 0, "mood": "calm", "by": None})
     p.update(round=1, got=0, max=sum(needs), rounds=0, caught=[])
@@ -36030,14 +36033,17 @@ def _tm_close_round(p: dict, rng=random) -> list:
             for _ in range(2 if a["id"] in loud else 1):
                 _tm_flee(p, a, people)
             if a["id"] not in loud and close and who:
-                ran.append((a["name"], H[who]["name"]))
-        elif rng.random() < .3:
+                ran.append((a, who))
+        elif rng.random() < .3:                     # it eats and walks a little, never into somebody's arms
             taken = _tm_taken(p)
-            opts = [n for dx, dy in _EX_NEIGHBOURS if (n := (a["x"] + dx, a["y"] + dy)) in free and n not in taken]
+            opts = [n for dx, dy in _EX_NEIGHBOURS if (n := (a["x"] + dx, a["y"] + dy)) in free and n not in taken
+                    and all(_ex_dist(*n, h[0], h[1]) > h[2] for h in people)]
             if opts:
                 a["x"], a["y"] = rng.choice(opts)
-    for animal, who in ran[:2]:
-        news.append(f"💨 {who} came too close. The {animal} ran away.")
+    for a, who in ran[:2]:                          # said about where everybody stands now, like the picture and "All rings are full"
+        still = [u for u in crew if _tm_sees(p, H[u], a)]
+        news.append(f"👀 The **{a['name']}** saw {H[who]['name']} and moved back."
+                    + (f" {_tm_names(p, still)} can still hit it." if still else ""))
     p["round"] += 1
     for u in crew:
         H[u]["act"] = None

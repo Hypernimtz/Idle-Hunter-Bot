@@ -197,6 +197,41 @@ def test_each_role_does_what_it_says():
     assert p["got"] == 3
 
 
+def test_an_animal_that_moved_back_did_not_run_away():
+    """Four test players read "came too close, it ran away" right above "All rings are full" on the same animal."""
+    tr._reset()
+    p = _hunt([A]); _open_field(p, [(3, 6, "runner")], [(3, 3, 1, False)])
+    news = _play(p, {A: ["move", "n"]})
+    fox = p["st"]["animals"][0]
+    assert fox["y"] == 2 and "All rings are full" in app._tm_hint(p), "one step back is still in reach"
+    assert any("saw P1 and moved back. P1 can still hit it." in n for n in news) and not any("ran away" in n for n in news), news
+    # out of reach: nobody can hit it, and the card does not say so
+    global WALLS
+    WALLS = frozenset({(2, 3), (4, 3), (3, 3)})
+    try:
+        p = _hunt([A]); _open_field(p, [(3, 5, "strong")], [(3, 2, 1, False)])
+        news = _play(p, {A: ["move", "n"]})
+        assert any("moved back." in n and "still" not in n for n in news) and "All rings" not in app._tm_hint(p), news
+    finally:
+        WALLS = frozenset()
+    # the Runner's promise: the second step scares nobody, the first is the player's own choice
+    assert "second step" in app.TEAM_ROLES["runner"][2]
+    # nobody moved: an animal that eats never walks into a hunter's arms and is then "scared"
+    for seed in range(150):
+        rng = random.Random(seed)
+        p = _hunt([A]); _open_field(p, [(3, 6, "strong")], [(3, 3, 1, False), (5, 3, 1, False)])
+        for _ in range(6):
+            assert not _play(p, {A: ["stay"]}, rng) and all(a["mood"] == "calm" for a in p["st"]["animals"]), seed
+
+
+def test_no_two_animals_of_one_name_on_a_field():
+    tr._reset()
+    for biome, _ in app.BIOME_LEVELS:
+        for seed in range(12):
+            names = [a["name"] for a in _hunt([A, B, C, D], field=seed % 3, region=biome, seed=seed)["st"]["animals"]]
+            assert len(set(names)) == len(names), (biome, names)
+
+
 def test_the_big_animal_knocks_one_over_for_one_round():
     tr._reset()
     p = _hunt([A, B])
