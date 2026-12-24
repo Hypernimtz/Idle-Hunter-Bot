@@ -5415,6 +5415,25 @@ async def _treasury_deposit(uid: str, money: int, gems: int) -> tuple[bool, str]
     analytics(uid, "tribe_deposit", tribe=tname, money=money, gems=gems)
     return True, f"Deposited {' + '.join(bits)}."
 
+def resync_own_art() -> None:
+    """Tribe emblems and Explore souvenirs show the owner's pictures tribe_<emblem> and souvenir_<region> once they are uploaded."""
+    for k, spec in TRIBE_EMBLEMS.items():
+        spec["emoji"] = _uploaded_art.get(f"tribe_{k}", spec["emoji"])
+    for b, (icon, name) in list(_EX_SOUVENIRS.items()):
+        art = _uploaded_art.get(f"souvenir_{b}") or _uploaded_art.get("souvenir_volcanic" if b == "volcanic_highlands" else "")
+        _EX_SOUVENIRS[b] = (art or icon, name)
+
+
+_uploaded_art: dict[str, str] = {}          # name -> "<:name:id>" of every picture of the owner, filled at the start
+
+
+def _own_named_emojis(guilds) -> dict[str, str]:
+    """Pictures the game may pick up by name: only from the owner's own servers. The bot is in many servers, and a stranger's
+    "crown" or "heart" must not end up in everybody's game. (The bot's own uploads are added by the caller.)"""
+    return {e.name: str(e) for g in guilds
+            if g.id == STAFF_GUILD_ID or str(getattr(g, "owner_id", "")) in {str(a) for a in BOT_ADMIN_ID} for e in g.emojis}
+
+
 def _tribe_emblem(td: dict) -> str:
     """The tribe's emblem glyph ('' if none) — shown before its name."""
     return TRIBE_EMBLEMS.get(td.get("emblem", ""), {}).get("emoji", "")
@@ -21063,7 +21082,7 @@ def _build_tribe_page(user_id: str, tribe_name: str, page: str = "main", sort_mo
             for k, sp in TRIBE_EMBLEMS.items():
                 locked = lvl < sp["unlock"]
                 e_opts.append({"label": f"{sp['label']} — ◈ {sp['price']:,}", "value": k,
-                               "emoji": {"name": sp["emoji"]}, "default": td.get("emblem") == k,
+                               "emoji": emoji_partial(sp["emoji"]), "default": td.get("emblem") == k,
                                "description": f"Unlocks at Tribe Level {sp['unlock']}" if locked else "Available"})
             b_opts = [{"label": "Clear banner colour (free)", "value": "none", "emoji": {"name": "❌"}}]
             for k, (nm, _c) in TRIBE_BANNER_COLORS.items():
@@ -38504,7 +38523,7 @@ async def on_ready():
     # (guild emoji from every server it's in, plus its own application emoji)
     try:
         _usable_emoji_ids.update(str(e.id) for e in bot.emojis)
-        _named_emojis = {e.name: str(e) for e in bot.emojis}
+        _named_emojis = _own_named_emojis(bot.guilds)
         try:
             for _ae in await bot.fetch_application_emojis():
                 _usable_emoji_ids.add(str(_ae.id))
@@ -38513,6 +38532,7 @@ async def on_ready():
             pass
         # Registry keys still on a unicode placeholder switch to an uploaded emoji
         # of the same name (name it exactly like the key, e.g. `heart`).
+        _uploaded_art.update(_named_emojis)
         _adopted = adopt_named_emojis(_named_emojis)
         if _adopted:
             print(f"🎨 Adopted {len(_adopted)} uploaded emoji by name: {sorted(_adopted)[:20]}"
@@ -38521,6 +38541,7 @@ async def on_ready():
         # the fetch above ran — refresh them now so a newly-adopted custom
         # emoji actually shows up this session, not just in the EMOJI dict.
         _item_resynced = resync_item_emojis()
+        resync_own_art()
         if _item_resynced:
             print(f"🎨 Resynced {len(_item_resynced)} item emoji from the registry: {sorted(_item_resynced)}")
         _missing = sorted({

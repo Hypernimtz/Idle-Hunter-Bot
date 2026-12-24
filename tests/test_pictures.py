@@ -422,6 +422,35 @@ def test_every_look_draws_small_and_an_own_picture_works():
         looks.banner.cache_clear()
 
 
+def test_uploaded_pictures_are_picked_up_by_name_and_only_from_the_owner():
+    import types
+    NS = types.SimpleNamespace
+    emo = lambda name, i: type("E", (), {"name": name, "__str__": lambda self: f"<:{name}:{i}>"})()
+    admin = int(next(iter(app.BOT_ADMIN_ID)))
+    got = app._own_named_emojis([NS(id=5, owner_id=admin, emojis=[emo("tribe_wolf", 11), emo("souvenir_volcanic", 12)]),
+                                 NS(id=6, owner_id=999, emojis=[emo("crown", 13)])])
+    assert got == {"tribe_wolf": "<:tribe_wolf:11>", "souvenir_volcanic": "<:souvenir_volcanic:12>"}
+    keep = (dict(app._uploaded_art), {k: v["emoji"] for k, v in app.TRIBE_EMBLEMS.items()}, dict(app._EX_SOUVENIRS))
+    try:
+        app._uploaded_art.update(got)
+        app.resync_own_art()
+        assert app._tribe_emblem({"emblem": "wolf"}) == "<:tribe_wolf:11>" and app._tribe_emblem({"emblem": "bear"}) == "🐻"
+        assert app._EX_SOUVENIRS["volcanic_highlands"] == ("<:souvenir_volcanic:12>", "Obsidian Chip")
+        assert app.emoji_partial("<:tribe_wolf:11>")["id"] and app.emoji_partial("🐻")["name"] == "🐻"
+    finally:
+        app._uploaded_art.clear()
+        app._uploaded_art.update(keep[0])
+        app._EX_SOUVENIRS.update(keep[2])
+        for k, v in keep[1].items():
+            app.TRIBE_EMBLEMS[k]["emoji"] = v
+
+
+def test_animals_without_their_own_picture_borrow_one():
+    import game_data as gd
+    for a in ("British Grey Wolf", "Boreal Lynx", "Carpathian Boar", "Anatolian Hyena"):
+        assert gd.animal_emoji(a).startswith("<:"), a
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())
