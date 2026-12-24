@@ -103,6 +103,15 @@ def test_use_fresh_tracks_is_one_press_and_offers_a_hunt():
     assert _btns(card)[f"hunt:again:{U}"] == "Hunt"
 
 
+def test_fresh_tracks_always_put_their_animal_on_the_map():
+    for i in range(150):
+        d = _user(1)
+        d["explore_mode"] = True
+        app._ex_state(U)
+        d["_fresh_tracks"] = True
+        assert [a for a in app._ex_state(U)["animals"] if a.get("fresh") and a.get("gold")], i
+
+
 # ── 2. first screen, Home, Explore, crate ────────────────────
 def test_the_first_screen_names_its_own_button():
     _user()

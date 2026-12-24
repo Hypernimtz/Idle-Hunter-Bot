@@ -984,7 +984,7 @@ def test_hunt_panel_shows_event_lines_and_the_theme_banner_is_in_the_menu():
     res["event_lines"] = ["☄️ **You find a Star Fragment** half-buried in a fresh crater!"]
     blob = json.dumps(app.build_hunt_components(U, res), ensure_ascii=False)
     assert "Star Fragment" in blob
-    tr._mk_tribe("Wolves", U)                                          # and Tribe Thursday for people with a tribe
+    __import__("test_races")._mk_tribe("Wolves", U)                                       # and Tribe Thursday for people with a tribe
     menu = json.dumps(app.build_menu_components(U, "x"), ensure_ascii=False)
     assert app.current_theme()["name"] in menu
 

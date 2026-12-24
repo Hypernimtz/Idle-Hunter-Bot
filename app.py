@@ -9886,6 +9886,10 @@ def _ex_spawn(st: dict, easy: bool = False, group: bool = True, first: bool = Fa
     if not cands and easy:
         cands = [p for p in reach if _ex_dist(p[0], p[1], st["x"], st["y"]) > EXPLORE_VIEW and not _ex_animal_at(st, *p)
                  and _ex_animal_safe(st, *p)]
+    if not cands and fresh:                             # a small map can have no free tile out of view: the farthest one will do
+        free = [p for p in reach if _ex_dist(p[0], p[1], st["x"], st["y"]) >= 2 and not _ex_animal_at(st, *p) and _ex_animal_safe(st, *p)]
+        far = max((_ex_dist(p[0], p[1], st["x"], st["y"]) for p in free), default=0)
+        cands = [p for p in free if _ex_dist(p[0], p[1], st["x"], st["y"]) == far]
     if not cands:
         return False
     x, y = random.choice(cands)
