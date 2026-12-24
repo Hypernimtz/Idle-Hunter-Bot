@@ -571,6 +571,24 @@ def test_it_strikes_the_marked_squares_every_second_round():
             assert c not in strike or near - strike or not near or app._ex_dist(*c, a["x"], a["y"]) <= 1, (seed, c)
 
 
+def test_it_never_moves_into_a_corner_they_can_not_get_around():
+    tr._reset()
+    moved = 0
+    for seed in range(80):
+        rng = random.Random(seed)
+        p, _ = _boss_hunt(1 + seed % 4, region=rng.choice(list(app.BIOME_MYTHS)))
+        app._tm_new_field(p, rng)
+        a, free = app._tm_boss(p), app._tm_free(p["st"]["seed"], p["st"]["biome"])
+        _at(p, *rng.sample(sorted(c for c in free if app._ex_dist(*c, a["x"], a["y"]) == 3), 4))
+        was, a["hit"] = (a["x"], a["y"]), True
+        app._tm_boss_turn(p, a, app._tm_active(p), [], rng)
+        now = (a["x"], a["y"])
+        if now != was:
+            moved += 1
+            assert app._tm_boss_walk(p, free, now) <= app.TEAM_BOSS_WALK, seed
+    assert moved > 40, moved
+
+
 def _boss_plan(p, rng, slip):
     """Test players who follow a plan: two go to two sides, away from the marked squares. `slip`: how often one presses anything."""
     H, a, crew = p["hunters"], app._tm_boss(p), [u for u in app._tm_active(p) if not p["hunters"][u]["down"]]

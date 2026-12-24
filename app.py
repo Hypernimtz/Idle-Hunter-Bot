@@ -36978,7 +36978,7 @@ def _tm_close_round(p: dict, rng=random) -> list:
         if u in going and u not in waiting and H[u]["role"] == "runner":
             n = (H[u]["x"] + going[u][0], H[u]["y"] + going[u][1])
             if n not in at and (not p["dog"] or (p["dog"]["x"], p["dog"]["y"]) != n) \
-                    and all(_ex_dist(*n, *w) > TEAM_NOTICE for w in wild) and n not in _tm_strike(p):
+                    and (_tm_boss(p) or all(_ex_dist(*n, *w) > TEAM_NOTICE for w in wild)) and n not in _tm_strike(p):
                 waiting.add(u)
                 go(u, going[u])
                 waiting.discard(u)
@@ -38659,11 +38659,13 @@ async def teams_recover() -> None:
 #   the animal: {..., "boss": True, "hp", "hp_max"}, p["st"]["strike"] = [[x, y], ...]
 FEATURE_TEAM_BOSS = _flag("FEATURE_TEAM_BOSS")
 TEAM_BOSS_LEVEL   = 100
-# measured with test players that follow a plan (tests/test_endgame.py): they win 6 to 8 of 10; with one random press in five, 2 to 4 of 10
+# measured with test players that follow a plan (tests/test_endgame.py): alone they win 5 of 10, together 8 to 9;
+# with one random press in seven 3 of 10 alone and 4 to 6 together
 TEAM_BOSS_HEARTS  = {1: 3, 2: 2, 3: 3, 4: 3}        # by number of hunters (two have to walk the most, so it has fewer)
 TEAM_BOSS_NEED    = {1: 2, 2: 2, 3: 2, 4: 3}        # rings; alone the dog is the second one
 TEAM_BOSS_ROUNDS  = 10
 TEAM_BOSS_JUMP    = 1                               # how far it moves after a hit
+TEAM_BOSS_WALK    = 2                               # only to where two of them can be on two sides of it after this many steps
 
 
 def _tm_boss(p: dict) -> dict | None:
@@ -38749,6 +38751,15 @@ def _tm_boss_room(free, c) -> list:
     return spots if len(spots) >= 6 and _tm_two_sides({"x": c[0], "y": c[1]}, spots) else []
 
 
+def _tm_boss_walk(p: dict, free, c: tuple) -> int:
+    """How many rounds of walking until two of them (or the hunter and the dog) can hit it at c from two sides."""
+    a, H = {"x": c[0], "y": c[1]}, p["hunters"]
+    who = [(H[u]["x"], H[u]["y"]) for u in _tm_active(p)] + ([(p["dog"]["x"], p["dog"]["y"])] if p["dog"] else [])
+    spots, ways = _tm_boss_room(free, c), [_tm_paths(free, w, {c}) for w in who]
+    return min((max(v[s], w[t]) for i, v in enumerate(ways) for w in ways[:i] for s in spots if s in v for t in spots
+                if t in w and s != t and _tm_two_sides(a, (s, t))), default=99)
+
+
 def _tm_two_sides(a: dict, spots) -> bool:
     """Do two of these places look at it from different sides (at least 60 degrees apart)?"""
     v = [(x - a["x"], y - a["y"]) for x, y in spots]
@@ -38814,9 +38825,11 @@ def _tm_boss_turn(p: dict, a: dict, standing: list, news: list, rng=random) -> N
         people = [(H[u]["x"], H[u]["y"]) for u in _tm_active(p)]
         to = [c for c, n in _tm_paths(free, (a["x"], a["y"]), _tm_taken(p) - {(a["x"], a["y"])}).items()
               if 0 < n <= TEAM_BOSS_JUMP and all(_ex_dist(*c, *h) > 1 for h in people) and _tm_boss_room(free, c)]
+        far = {c: _tm_boss_walk(p, free, c) for c in to}
+        # not where they can fire again at once, and never into a corner that they can not get around in time
+        to = [c for c in to if far[c] <= TEAM_BOSS_WALK]
         if to:
-            best = {c: sum(_tm_sees(p, {"x": h[0], "y": h[1]}, {"x": c[0], "y": c[1]}) for h in people) + rng.random() * 1.5 for c in to}
-            a["x"], a["y"] = min(to, key=best.get)
+            a["x"], a["y"] = max(to, key=lambda c: (min(far[c], 2), rng.random()))
     a["held"] = 0
     _tm_boss_aim(p, a, rng)
 
@@ -38944,7 +38957,7 @@ def _tm_boss_snap(p: dict) -> dict | None:
 def _tm_put_strike(canvas, d, T: int, boss: dict | None) -> None:
     """The squares it hits next: red with a thick frame and a "!", so it does not depend on the colour."""
     for x, y in (boss or {}).get("strike", ()):
-        d.rectangle([x * T + 2, y * T + 2, x * T + T - 3, y * T + T - 3], fill=(200, 30, 20, 95), outline=(255, 255, 255, 255), width=2)
+        d.rectangle([x * T + 2, y * T + 2, x * T + T - 3, y * T + T - 3], fill=(225, 25, 25, 150), outline=(255, 255, 255, 255), width=2)
         d.text((x * T + 13, y * T + T - 16), "!", font=_ex_font(int(T * .42)), fill=(255, 235, 60, 255), anchor="mm", stroke_width=4, stroke_fill=(30, 10, 10, 255))
 
 
