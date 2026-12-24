@@ -1145,6 +1145,99 @@ def test_an_old_token_falls_back_to_the_next_address():
     run(go())
 
 
+# ── stop and take pay ────────────────────────────────────────
+
+async def _running_pair(dc, rounds=4):
+    """A and B in field 2, field 1 is done, `rounds` rounds of field 2 are played."""
+    p = await _go(dc, A)
+    await _press(dc, p, B, "join")
+    p.update(field=1, fields=_fields({A: 6, B: 6})[:1])
+    app._tm_new_field(p, random.Random(1))
+    p.update(rounds=rounds, round=rounds + 1, got=1, caught=[["Red Fox", [A], [A, B], False]])
+    p["field_t0"] = time.time() - 35
+    for u in (A, B):
+        p["hunters"][u].update(played=[6, rounds, 0], moved=[1, 1, 0])
+    return p
+
+
+def test_stop_and_take_pay_pays_once_and_the_others_go_on():
+    async def go():
+        tr._reset()
+        await _ready(A, B, C)
+        with Disc() as dc:
+            p = await _running_pair(dc)
+            want = app._tm_money_now(p, A)
+            card = _text(app.build_team_components(p))
+            assert want > 0 and f"◈ {app._short_num(want)} so far" in card and "Stop and take pay" in json.dumps(app.build_team_components(p))
+            before = {u: app.data[u]["money"] for u in (A, B)}
+            await asyncio.gather(*[_press(dc, p, A, "stop") for _ in range(3)])
+            got = p["pay"][A]
+            assert abs(got["money"] - want) <= want * .02 and app.data[A]["money"] >= before[A] + got["money"]
+            assert app.data[A]["tm_settled"] == [app._tm_key(p)] and app.data[B]["money"] == before[B]
+            assert any("You stopped" in t for t in dc.eph()) and any("already" in t for t in dc.eph())
+            assert app._tm_active(p) == [B] and p["dog"] and p["phase"] == "plan" and A not in app._team_of
+            assert "took the pay and left" in _text(dc.log[-1].comps)
+            # no way back into this trip: only into the next one
+            money = app.data[A]["money"]
+            await _press(dc, p, A, "fire")
+            assert "Join" in dc.eph()[-1] and app._tm_active(p) == [B]
+            await _press(dc, p, A, "join")
+            assert app._tm_active(p) == [B] and p["next"] == [[A, "Name1"]]
+            await _finish_trip(dc, p, [B])
+            assert p["phase"] == "over" and app.data[A]["money"] == money and p["pay"][B]["money"] > 0, "the end pays only B"
+            assert len(app.data[A]["tm_settled"]) == 1
+            # a restart from the state before the end pays A nothing again
+            await _press(dc, p, B, "again")
+            assert p["seats"] == {A: "Name1"} and p["trip"] == 2
+            await _press(dc, p, A, "stay")
+            assert A in app._tm_active(p) and not p["hunters"][A].get("out")
+    run(go())
+
+
+def test_the_last_one_who_stops_ends_the_trip():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc() as dc:
+            p = await _running_pair(dc)
+            app._tm_sit(p, B)
+            await _press(dc, p, A, "stop")
+            assert p["phase"] == "over" and set(p["pay"]) == {A, B} and "Again" in json.dumps(dc.log[-1].comps), "who sat down is paid too"
+            q = [app.data[u]["money"] for u in (A, B)]
+            await app._tm_finish(p)
+            assert q == [app.data[u]["money"] for u in (A, B)]
+            # somebody was about to walk in: the hunt goes on with them
+            app._teams.clear(), app._team_of.clear(), app._tm_started.clear()
+            p = await _go(dc, A)
+            p["rounds"] = 1
+            p["joining"].append([B, "Bo"])
+            app._team_of[B] = p["id"]
+            await _press(dc, p, A, "stop")
+            assert app._tm_active(p) == [B] and p["phase"] == "plan" and "no pay" in dc.eph()[-1]
+    run(go())
+
+
+def test_stop_when_the_save_fails_is_paid_at_the_end():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc() as dc:
+            p = await _running_pair(dc)
+            before, keep = app.data[A]["money"], app.backend._flush_atomic
+
+            async def broken(*a, **k):
+                raise app.backend.SaveFailed("disk full")
+            app.backend._flush_atomic = broken
+            try:
+                await _press(dc, p, A, "stop")
+            finally:
+                app.backend._flush_atomic = keep
+            assert app.data[A]["money"] == before and "when the hunt ends" in dc.eph()[-1] and app._tm_active(p) == [B]
+            await _press(dc, p, B, "stop")
+            assert p["phase"] == "over" and app.data[A]["money"] > before and app.data[A]["tm_settled"] == [app._tm_key(p)]
+    run(go())
+
+
 # ── again, restart ───────────────────────────────────────────
 
 def test_again_keeps_the_places_and_the_animal_that_got_away():
