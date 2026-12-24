@@ -5431,7 +5431,7 @@ def _own_named_emojis(guilds) -> dict[str, str]:
     """Pictures the game may pick up by name: only from the owner's own servers. The bot is in many servers, and a stranger's
     "crown" or "heart" must not end up in everybody's game. (The bot's own uploads are added by the caller.)"""
     return {e.name: str(e) for g in guilds
-            if g.id == STAFF_GUILD_ID or str(getattr(g, "owner_id", "")) in {str(a) for a in BOT_ADMIN_ID} for e in g.emojis}
+            if g.id == _STAFF_GUILD_ID or str(getattr(g, "owner_id", "")) in {str(a) for a in BOT_ADMIN_ID} for e in g.emojis}
 
 
 def _tribe_emblem(td: dict) -> str:
@@ -38533,6 +38533,9 @@ async def on_ready():
         # Registry keys still on a unicode placeholder switch to an uploaded emoji
         # of the same name (name it exactly like the key, e.g. `heart`).
         _uploaded_art.update(_named_emojis)
+        _foreign = sorted({e.name for e in bot.emojis if e.name in EMOJI and e.name not in _named_emojis and not EMOJI[e.name].startswith("<")})
+        if _foreign:
+            print(f"🎨 Not used, they are in servers that are not yours: {_foreign[:20]}")
         _adopted = adopt_named_emojis(_named_emojis)
         if _adopted:
             print(f"🎨 Adopted {len(_adopted)} uploaded emoji by name: {sorted(_adopted)[:20]}"
