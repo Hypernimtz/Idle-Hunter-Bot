@@ -419,12 +419,180 @@ def test_a_jump_warns_the_staff_once_and_normal_play_does_not():
         app._adm_jump_told.clear()
 
 
+# ── a tribe's name and text ───────────────────────────────────
+
+def _tribe_world():
+    _reset()
+    app.tribe_data.clear()
+    for u in ("3001", "3002", "3003", "3009"):
+        tr._mk_user(u)
+    td = tr._mk_tribe("Rude: Name", "3001", ("3002",), ("3003",))
+    td["description"] = "something nasty"
+    app.data["3009"]["tribe_inv"] = "Rude: Name"
+    app._territory.update(influence={"forest": {"Rude: Name": {"pts": 5.0, "hunters": {"3001": 5.0}}}},
+                          owners={"village": {"tribe": "Rude: Name", "until_ts": 1, "score": 1}}, pending=[{"tribe": "Rude: Name", "xp": 1, "text": ""}])
+
+    async def save():
+        async with app.multi_user_transaction("3001", "3002", "3003", "3009", atomic=True):
+            pass
+        async with app.tribe_only_transaction("Rude: Name"):
+            pass
+    run(save())
+    return td
+
+
+def _saved_tribes():
+    async def go():
+        async with backend._pool.execute("SELECT name FROM tribes") as c:
+            tribes = {r[0] for r in await c.fetchall()}
+        async with backend._pool.execute("SELECT data FROM users") as c:
+            return tribes, {json.loads(r[0]).get("tribe") for r in await c.fetchall()}
+    return run(go())
+
+
+def test_a_new_tribe_name_moves_everybody_in_one_write():
+    td = _tribe_world()
+    td["treasury"]["money"] = 777
+    tr._mk_tribe("Taken", OTHER)
+    with Desk() as k:
+        t = k.press(f"insp:tribe:3002:{ADMIN}")
+        _check(k.h.panels[-1])
+        assert "Rude: Name" in t and "something nasty" in t
+        k.press(f"insp:aform:trname-3002:{ADMIN}")
+        for bad in ("x", "Taken", "y" * 40):
+            assert "is **" not in k.fill(bad, "rude") and "Rude: Name" in app.tribe_data
+        assert "Write down why" in k.fill("Good Name", " ") and not k.log
+        assert "**Good Name** now" in k.fill("  Good   Name ", "rude")
+        assert "tribe is gone" in k.fill("Another", "rude")                 # the same form again
+        assert len(k.log) == 1 and k.log[0][1] == "tribe_rename" and "3001" in k.log[0][2]
+    new = app.tribe_data["Good Name"]
+    assert "Rude: Name" not in app.tribe_data and new["treasury"]["money"] == 777 and new["roles"]["leader"] == "3001"
+    assert {app.data[u]["tribe"] for u in ("3001", "3002", "3003")} == {"Good Name"} and app.data["3009"]["tribe_inv"] == "Good Name"
+    assert "Rude" not in json.dumps(app._territory) and app.tribe_role_of("3002", "Good Name") == "officer"
+    assert "Good Name" in app.data["3001"]["inbox"][-1]["t"]
+    tribes, of = _saved_tribes()
+    assert "Good Name" in tribes and "Rude: Name" not in tribes and "Rude: Name" not in of
+
+
+def test_a_rename_that_cannot_be_saved_changes_nothing():
+    _tribe_world()
+    old = backend._flush_atomic
+
+    async def broken(*a, **k):
+        raise backend.SaveFailed("disk full")
+    backend._flush_atomic = broken
+    try:
+        note = run(app.adm_tribe_rename("Rude: Name", "Good Name", ADMIN, "rude"))
+    finally:
+        backend._flush_atomic = old
+    assert "nothing changed" in note and "Rude: Name" in app.tribe_data and "Good Name" not in app.tribe_data
+    assert {app.data[u]["tribe"] for u in ("3001", "3002", "3003")} == {"Rude: Name"}
+    assert app._territory["owners"]["village"]["tribe"] == "Rude: Name"
+
+
+def test_the_tribe_text_goes():
+    _tribe_world()
+    with Desk() as k:
+        k.press(f"insp:aform:trtext-3001:{ADMIN}")
+        assert "text is gone" in k.fill("rude") and app.tribe_data["Rude: Name"]["description"] == ""
+        assert "something nasty" in k.log[0][2]
+        _check(k.h.panels[-1])
+
+
+# ── deleting a player ─────────────────────────────────────────
+
+def _everywhere(uid):
+    """Tables that still hold this ID."""
+    async def go():
+        out = []
+        async with backend._pool.execute("SELECT name FROM sqlite_master WHERE type = 'table'") as c:
+            tables = [r[0] for r in await c.fetchall()]
+        for t in tables:
+            async with backend._pool.execute(f"SELECT * FROM {t}") as c:
+                if uid in str(await c.fetchall()):
+                    out.append(t)
+        return out
+    return run(go())
+
+
+def test_deleting_a_player_leaves_nothing_behind():
+    _reset()
+    app.tribe_data.clear()
+    app._adm_errors.clear()
+    friend = "223456789012345678"
+    tr._mk_user(BIG, money=5)
+    tr._mk_user(friend)
+    td = tr._mk_tribe("Pack", BIG, members=(friend,))
+    td["contrib_lifetime"] = {BIG: 5, friend: 7}
+    td["treasury"]["deposited"] = {BIG: 100}
+    app._tribe_log(td, f"<@{BIG}> did something")
+    app._adm_error("Button failed", "x", BIG)
+
+    async def fill():
+        app.spend_money(BIG, 1, "gift send", f"to {friend}")
+        app.add_money(friend, 1, "gift receive", f"from {BIG}")
+        await asyncio.sleep(0.05)
+        backend.log_item_event(BIG, "crate", "Rare Crate", 1, 1, "x")
+        p = backend._pool
+        await p.execute("INSERT INTO analytics_events (user_id, event, metadata) VALUES (?, 'hunt', '')", (BIG,))
+        await p.execute("INSERT INTO guild_contributions (guild_id, user_id, week_tag) VALUES ('1', ?, 'w')", (BIG,))
+        await p.execute("INSERT INTO referral_codes (user_id, code) VALUES (?, 'ABC')", (BIG,))
+        await p.execute("INSERT INTO referrals (referred_id, referrer_id, code) VALUES (?, ?, 'ABC')", (friend, BIG))
+        await p.execute("INSERT INTO referrals (referred_id, referrer_id, code) VALUES (?, ?, 'DEF')", (BIG, friend))
+        for u, n in ((BIG, 40), ("deleted", 2)):
+            await p.execute("INSERT INTO economy_user_totals (currency, source, user_id, earned, spent) VALUES ('money', 'sell', ?, ?, 0)", (u, n))
+        await p.commit()
+        async with app.user_tribe_transaction(BIG, "Pack"):
+            pass
+    run(fill())
+    assert len(_everywhere(BIG)) >= 6
+    try:
+        sec, note = run(app._admin_apply("delete_account", {"target": BIG}, ADMIN))
+        assert "Deleted everything" in note and "start fresh" in note, note
+        assert "Pack" in backend._dirty_tribes                             # the running bot writes these (no saver in a test)
+        run(backend.bulk_save_tribes({"Pack": app.tribe_data["Pack"]}))
+        assert BIG not in app.data and _everywhere(BIG) == [], _everywhere(BIG)
+        assert app.tribe_role_of(friend, "Pack") == "leader" and BIG not in json.dumps(app.tribe_data["Pack"])
+        assert app.tribe_data["Pack"]["contrib_lifetime"] == {friend: 7}
+        assert BIG not in str(app._adm_errors)
+
+        async def sums():
+            async with backend._pool.execute("SELECT earned FROM economy_user_totals WHERE user_id = 'deleted'") as c:
+                a = await c.fetchall()
+            async with backend._pool.execute("SELECT COUNT(*) FROM referrals WHERE referrer_id = ?", (friend,)) as c:
+                return a, await c.fetchall()
+        assert run(sums()) == ([(42,)], [(1,)])                           # the sums stay right
+        run(backend.referral_undelivered())
+    finally:
+        run(backend._pool.execute("DELETE FROM referrals"))
+        run(backend._pool.execute("DELETE FROM guild_contributions"))
+        run(backend._pool.commit())
+        app._adm_errors.clear()
+
+
+def test_deleting_does_not_lift_a_ban_or_hurt_a_running_game():
+    _reset()
+    tr._mk_user(BIG, money=10 ** 9, ban={"active": True, "reason": "cheats", "expires_ts": None})
+    _sec, note = run(app._admin_apply("delete_account", {"target": BIG}, ADMIN))
+    assert "only the ban stays" in note and app.data[BIG]["ban"]["active"] and app.data[BIG]["money"] < 10 ** 6
+    app._team_of[BIG] = "x"
+    try:
+        _sec, note = run(app._admin_apply("delete_account", {"target": BIG}, ADMIN))
+        assert "Team Hunt" in note and BIG in app.data
+    finally:
+        app._team_of.pop(BIG, None)
+    tr._mk_user("3005")                                                    # the last one in a tribe: the tribe goes too
+    tr._mk_tribe("Alone", "3005")
+    run(app._admin_apply("delete_account", {"target": "3005"}, ADMIN))
+    assert "3005" not in app.data and "Alone" not in app.tribe_data
+
+
 # ── who may press ─────────────────────────────────────────────
 
 PRESSES = [f"admin:nav:switches:{ADMIN}", f"admin:swpage:hunt:{ADMIN}", f"admin:swpick:hunt:{ADMIN}",
            f"admin:aform:off-FEATURE_CROWN:{ADMIN}", f"admin:nav:today:{ADMIN}", f"admin:errors:0:{ADMIN}", f"admin:usage:0:{ADMIN}",
            f"insp:what:{OTHER}:0:{ADMIN}", f"insp:gback:{OTHER}:{ADMIN}", f"insp:aform:msg-{OTHER}:{ADMIN}", f"insp:aform:back-{OTHER}-e1:{ADMIN}",
-           f"insp:aform:op-{OTHER}:{ADMIN}"]
+           f"insp:aform:op-{OTHER}:{ADMIN}", f"insp:tribe:{OTHER}:{ADMIN}", f"insp:aform:trname-{OTHER}:{ADMIN}", f"insp:aform:trtext-{OTHER}:{ADMIN}"]
 
 
 # ── what happened to a player ─────────────────────────────────

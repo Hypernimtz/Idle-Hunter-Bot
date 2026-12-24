@@ -34401,22 +34401,16 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
         return "danger", (f"`♻️` Reset <@{target}> — gear, level, money, boosts and materials wiped, gems capped at "
                            f"{gems:,}. Prestige count unchanged (no prestige given); badges, titles, tribe and trophies were kept.")
     if op == "delete_account":
-        if _fd_staked(target):
-            return sec, f"{emoji('warning')} <@{target}> is in a Trail Standoff — wait for it to end, then delete."
-        if target in data:
-            async with user_transaction(target):          # nothing parked may wait for them if they play again
-                await market_purge_for_reset(target)
-                lottery_forget(target)
-                _bj_state.pop(target, None)
-        data.pop(target, None)
-        _dirty_users.discard(target)
         try:
-            await _backend_delete_user(target)
+            if why := await adm_forget_player(target):
+                return sec, f"{emoji('warning')} {why}"
         except Exception as e:
-            logger.exception("delete_account backend delete failed")
-            return "danger", f"{emoji('warning')} Dropped <@{target}> from memory, but the DB delete failed: {e}"
+            logger.exception("delete_account failed")
+            return "danger", f"{emoji('warning')} Not everything of <@{target}> could be deleted, press it again: {e}"
         admin_audit(admin_id, "delete_account", target)
-        return "danger", f"{emoji('trash')} Deleted all stored data for `{target}`. They start fresh if they play again."
+        return "danger", (f"{emoji('trash')} Deleted everything stored about `{target}`."
+                          + (" They are banned, so only the ban stays." if target in data else " They start fresh if they play again.")
+                          + "\n-# Older backups still have it, for about 14 days. The list of admin actions keeps the ID.")
 
     if op == "ban":
         days, reason = params["days"], params["reason"]
@@ -34669,9 +34663,9 @@ class AdminUserIdModal(_V2Modal):
             "reset_account":   (f"`♻️` **RESET <@{target}>** — level, money, gear, biome, materials and all boosts "
                                 f"are wiped and gems are capped at {RESET_GEM_CAP}. Prestige is NOT changed. "
                                 f"Badges, titles, tribe and trophies are kept. Cannot be undone."),
-            "delete_account":  (f"{emoji('trash')} **DELETE <@{target}>** — erases their row from the database "
-                                f"entirely. If they use the bot again they start from zero. "
-                                f"Cannot be undone."),
+            "delete_account":  (f"{emoji('trash')} **DELETE <@{target}>**: account, tribe place, market offers and history. "
+                                f"Their tribe gets a new leader if they lead it. A ban stays. "
+                                f"If they use the bot again they start from zero. Cannot be undone."),
         }
         await _admin_stage(interaction, self.admin_id, self.op,
                            {"target": target}, summaries.get(self.op, "…"))
@@ -35263,7 +35257,8 @@ def _adm_player_rows(admin_id: str, uid: str) -> list:
     names = {op: label for acts in _ADMIN_SECTION_ACTIONS.values() for op, _icon, label in acts}
     ops = [(op, names[op]) for op in _ADM_PLAYER_OPS if op in names]
     return [_admin_row(_admin_btn("What happened", f"insp:what:{uid}:0:{a}", 1, "search_alt"),
-                       _admin_btn("Write to them", f"insp:aform:msg-{uid}:{a}", 1, "mailbox")),
+                       _admin_btn("Write to them", f"insp:aform:msg-{uid}:{a}", 1, "mailbox"),
+                       *([_admin_btn("Their tribe", f"insp:tribe:{uid}:{a}", emoji_key="tribe")] if data[uid].get("tribe") in tribe_data else [])),
             {"type": 1, "components": [{"type": 3, "custom_id": f"insp:aform:op-{uid}:{a}", "placeholder": "Do something for or against this player",
                 "min_values": 1, "max_values": 1, "options": [{"label": label[:100], "value": op} for op, label in ops]}]}]
 
@@ -35417,7 +35412,7 @@ async def adm_write_to(uid: str, admin_id: str, words: str) -> str:
 async def _adm_insp(interaction: discord.Interaction, parts: list[str], values: list) -> bool:
     """The insp:... buttons of this block (the admin right is already checked). False = not one of them."""
     kind, a, picked = parts[1], parts[-1], (values[0] if values else "")
-    if kind not in ("what", "gback", "aform"):
+    if kind not in ("what", "gback", "aform", "tribe"):
         return False
     what, _, arg = parts[2].partition("-")
     uid = arg.partition("-")[0] if kind == "aform" else parts[2]
@@ -35425,6 +35420,8 @@ async def _adm_insp(interaction: discord.Interaction, parts: list[str], values: 
         await send_ephemeral_v2(interaction, "That player no longer exists.", 0xE74C3C)
     elif kind == "what":
         await smart_update_v2(interaction, await build_admin_what(a, uid, int(parts[3]) if parts[3].isdigit() else 0))
+    elif kind == "tribe":
+        await smart_update_v2(interaction, build_admin_tribe(a, uid))
     elif kind == "gback":
         await smart_update_v2(interaction, await build_admin_giveback(a, uid, picked))
     elif what == "op":
@@ -35433,7 +35430,8 @@ async def _adm_insp(interaction: discord.Interaction, parts: list[str], values: 
             form.uid_in.default = uid                  # discord.py gives every form its own copy of its fields
             await interaction.response.send_modal(form)
     elif what in _ADM_FORMS:
-        await interaction.response.send_modal(AdminToolModal(a, what, arg))
+        # the form keeps which tribe it is about: the player may be in another one when it is sent
+        await interaction.response.send_modal(AdminToolModal(a, what, f"{uid}-{data[uid].get('tribe') or ''}" if what in ("trname", "trtext") else arg))
     return True
 
 
@@ -35489,12 +35487,152 @@ async def _jwte(error): print("Jump warning task error:", error)
 _V2_BACKGROUND_TASKS.append(jump_warning_task)
 
 
+# ── A TRIBE'S NAME AND TEXT, AND DELETING A PLAYER ──
+
+def build_admin_tribe(admin_id: str, uid: str, note: str = "") -> list:
+    """The tribe of this player, for a rude name or text."""
+    a, name = admin_id, data[uid].get("tribe")
+    td = tribe_data.get(name)
+    if not td:
+        return _adm_panel((f"{note}\n\n" if note else "") + f"{get_username(uid)} is in no tribe.", [_admin_row(_admin_btn("◀ Player", f"insp:user:{uid}:{a}"))])
+    roster = tribe_roster(name)
+    text = (td.get("description") or "").strip()
+    return _adm_panel(f"## {emoji('tribe')} {name}\n" + (f"{note}\n\n" if note else "")
+                      + f"Leader: **{get_username(roster[0][0]) if roster else '?'}** (`{roster[0][0] if roster else '?'}`), {len(roster)} players, "
+                      f"level {td.get('level', 1)}\nText: {text or '*none*'}\n\n"
+                      "-# Players keep everything when you change the name. The leader gets a line about it.", [
+        _admin_row(_admin_btn("New name", f"insp:aform:trname-{uid}:{a}", 1), {**_admin_btn("Clear the text", f"insp:aform:trtext-{uid}:{a}", 4), "disabled": not text},
+                   _admin_btn("◀ Player", f"insp:user:{uid}:{a}"))])
+
+
+async def adm_tribe_text(name: str, admin_id: str, why: str) -> str:
+    async with tribe_only_transaction(name):
+        td = tribe_data.get(name)
+        if not td or not td.get("description"):
+            return f"{emoji('warning')} There is no text any more."
+        old, td["description"] = td["description"], ""
+        _tribe_log(td, f"{emoji('wrench')} The bot team removed the tribe text.")
+        leader = str(td.get("roles", {}).get("leader", ""))
+    admin_audit(admin_id, "tribe_text", f"{name}: {old[:150]!r}, leader {leader}: {why[:200]}")
+    return f"{emoji('check_mark')} The text is gone."
+
+
+async def adm_tribe_rename(old: str, new: str, admin_id: str, why: str) -> str:
+    """Every member and the tribe itself move to the new name in one write, so a crash can't split them."""
+    new = " ".join(new.split())
+    if not why:
+        return f"{emoji('cross_mark')} Write down why."
+    if not 2 <= len(new) <= 32:
+        return f"{emoji('cross_mark')} A tribe name has 2 to 32 characters."
+    members = [u for u, d in data.items() if d.get("tribe") == old]
+    extra, moved = [], False
+    try:
+        async with multi_user_transaction(*members, extra=extra, atomic=True):
+            async with tribe_lock:
+                td = tribe_data.get(old)
+                if td is None:
+                    return f"{emoji('cross_mark')} That tribe is gone."
+                if new in tribe_data:
+                    return f"{emoji('cross_mark')} That name is taken."
+                if sorted(u for u, d in data.items() if d.get("tribe") == old) != sorted(members):
+                    return f"{emoji('warning')} Somebody just joined or left. Try again."
+                # from here to the end nothing waits, so nobody can see a half renamed tribe
+                _tribe_log(td, f"{emoji('wrench')} The bot team changed the tribe name.")
+                tribe_data[new] = tribe_data.pop(old)
+                for u, d in data.items():
+                    if d.get("tribe") == old:
+                        d["tribe"] = new
+                    if d.get("tribe_inv") == old:
+                        d["tribe_inv"] = new
+                        mark_user_dirty(u)
+                _adm_territory_rename(old, new)
+                leader = str(td.get("roles", {}).get("leader", ""))
+                if leader in members:
+                    notify_player(leader, f"{emoji('tribe')} The bot team changed your tribe's name to **{new}**.")
+                extra += [(backend._TRIBE_UPSERT, backend._tribe_row(new, td)), ("DELETE FROM tribes WHERE name = ?", (old,))]
+                moved = True
+    except backend.SaveFailed:                       # the players are back on the old name, so the tribe has to be as well
+        if moved and new in tribe_data:
+            tribe_data[old] = tribe_data.pop(new)
+            _adm_territory_rename(new, old)
+        return f"{emoji('cross_mark')} It could not be saved, so nothing changed. Try again."
+    admin_audit(admin_id, "tribe_rename", f"{old!r} -> {new!r}, leader {leader}: {why[:200]}")
+    return f"{emoji('check_mark')} **{old}** is **{new}** now."
+
+
+def _adm_territory_rename(old: str, new: str) -> None:
+    for by in _territory["influence"].values():
+        if old in by:
+            by[new] = by.pop(old)
+    for o in [*_territory["owners"].values(), *_territory.get("pending", [])]:
+        if o.get("tribe") == old:
+            o["tribe"] = new
+
+
+def _adm_scrub_id(x, uid: str):
+    """The same data without this player: keys, list entries and mentions. Who a tribe has banned stays."""
+    if isinstance(x, dict):
+        return {k: v if k == "banned" else _adm_scrub_id(v, uid) for k, v in x.items() if k != uid}
+    if isinstance(x, list):
+        return [_adm_scrub_id(v, uid) for v in x if v != uid and not (isinstance(v, dict) and str(v.get("uid", "")) == uid)]
+    if isinstance(x, str) and uid in x:
+        return re.sub(rf"<@!?{uid}>|(?<!\d){uid}(?!\d)", "a deleted player", x)
+    return x
+
+
+async def adm_forget_player(uid: str) -> str:
+    """Delete a player for good: account, tribe place, market, lottery and every log that holds the ID. "" = done, else why not."""
+    if _fd_staked(uid) or uid in _team_of:
+        return f"<@{uid}> is in a {'Trail Standoff' if _fd_staked(uid) else 'Team Hunt'}. Wait for it to end, then delete."
+    if uid in data and (name := data[uid].get("tribe")) in tribe_data:
+        rest = [u for u, _role in tribe_roster(name) if u != uid and u in data]
+        ok, why = await _tribe_leave(uid, name, rest[0] if rest and tribe_role_of(uid, name) == "leader" else None)
+        if not ok:
+            return f"They could not leave **{name}**: {why}"
+    ban = dict((data.get(uid) or {}).get("ban") or {})
+    if uid in data:
+        async with user_transaction(uid):                       # nothing parked may wait for them if they play again
+            await market_purge_for_reset(uid)
+            lottery_forget(uid)
+            _bj_state.pop(uid, None)
+    data.pop(uid, None)
+    _dirty_users.discard(uid)
+    _inv_touched.pop(uid, None)
+    _inv_shadow.pop(uid, None)
+    await _backend_delete_user(uid)
+    await backend.forget_user(uid)
+    for name in [n for n, td in tribe_data.items() if uid in json.dumps(td)]:
+        async with tribe_only_transaction(name):
+            td = tribe_data.get(name)
+            if td is not None:
+                clean = _adm_scrub_id(td, uid)
+                td.clear()
+                td.update(clean)
+    for by in _territory["influence"].values():
+        for rec in by.values():
+            rec.get("hunters", {}).pop(uid, None)
+    if str((lottery_data.get("last_winner") or {}).get("user_id", "")) == uid:
+        lottery_data["last_winner"] = None
+        _write_text("lottery.json", json.dumps(lottery_data, indent=4, default=str))
+    if any(e["user"] == uid for e in _adm_errors):
+        for e in _adm_errors:
+            e["user"] = "" if e["user"] == uid else e["user"]
+        _write_text(ADM_ERROR_FILE, "".join(json.dumps(e) + "\n" for e in _adm_errors))
+    if ban.get("active"):                                       # or everybody banned would ask for this
+        init_user(uid)
+        async with user_transaction(uid):
+            data[uid]["ban"] = ban
+    return ""
+
+
 # ── the form behind every tool here, and the buttons ──
 
 # what -> (title, [(label, placeholder, required, max length, long text)])
 _ADM_FORMS = {
     "on":  ("Switch it on",  [("Why? (for the admin log)", "e.g. fixed in the last update", True, 200, False)]),
     "off": ("Switch it off", [("Why? (for the admin log)", "e.g. the map does not open", True, 200, False)]),
+    "trname": ("New tribe name", [("The new name", "2 to 32 characters", True, 32, False), ("Why? (for the admin log)", "e.g. rude name", True, 200, False)]),
+    "trtext": ("Clear the tribe text", [("Why? (for the admin log)", "e.g. rude text", True, 200, False)]),
     "msg": ("Write to this player", [("They see it at their next command", "Short and friendly", True, 240, True)]),
     "back": ("Give it back", [("Why? (for the admin log)", "e.g. the bot crashed during the fight", True, 200, False),
                               ("A line for the player (or empty)", "e.g. Sorry for the trouble!", False, 200, False)]),
@@ -35523,6 +35661,10 @@ class AdminToolModal(_V2Modal, title="Admin"):
 
 async def _adm_submit(a: str, what: str, arg: str, v: list[str]) -> list:
     """One filled-in form (the admin right is already checked) -> the screen to show."""
+    if what in ("trname", "trtext"):
+        uid, _, name = arg.partition("-")
+        note = await (adm_tribe_rename(name, v[0], a, v[1]) if what == "trname" else adm_tribe_text(name, a, v[0]))
+        return build_admin_tribe(a, uid, note) if uid in data else build_inspect_home(a, note)
     if what in ("msg", "back"):
         uid, _, ref = arg.partition("-")
         if uid not in data:

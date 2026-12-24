@@ -3115,3 +3115,41 @@ def admin_jumps(conn, now: float, secs: float, least: dict[str, int]) -> list[tu
         if sum(n for _s, n in won) >= least[cur]:
             out.append((uid, cur, sum(n for _s, n in won), won))
     return out
+
+
+async def forget_user(user_id: str) -> None:
+    """Take a deleted player out of every table. What the game needs as a sum (money made, invited friends) stays without
+    the player's ID."""
+    uid = str(user_id)
+    await flush_economy_buffer()
+    await flush_item_buffer()
+    await flush_analytics_buffer()
+    if _pool is None:
+        return
+    gone = f"deleted:{os.urandom(6).hex()}"
+
+    def work(conn):
+        conn.execute("SAVEPOINT forget")
+        try:
+            for sql, args in (
+                    ("DELETE FROM users WHERE user_id = ?", (uid,)),
+                    ("DELETE FROM item_log WHERE user_id = ?", (uid,)),
+                    ("DELETE FROM analytics_events WHERE user_id = ?", (uid,)),
+                    ("DELETE FROM guild_contributions WHERE user_id = ?", (uid,)),
+                    ("DELETE FROM referral_codes WHERE user_id = ?", (uid,)),
+                    ("UPDATE referrals SET referred_id = ?, code = '', referred_paid = 1 WHERE referred_id = ?", (gone, uid)),
+                    ("UPDATE referrals SET referrer_id = ?, code = '', referrer_paid = 1 WHERE referrer_id = ?", (gone, uid)),
+                    ("UPDATE economy_log SET user_id = 'deleted', detail = '' WHERE user_id = ?", (uid,)),
+                    ("UPDATE economy_log SET detail = REPLACE(detail, ?, 'a deleted player') WHERE detail LIKE ?", (uid, f"%{uid}%")),
+                    ("INSERT INTO economy_user_totals (currency, source, user_id, earned, spent, last_at) "
+                     "SELECT currency, source, 'deleted', earned, spent, last_at FROM economy_user_totals WHERE user_id = ? "
+                     "ON CONFLICT(currency, source, user_id) DO UPDATE SET earned = earned + excluded.earned, spent = spent + excluded.spent", (uid,)),
+                    ("DELETE FROM economy_user_totals WHERE user_id = ?", (uid,))):
+                conn.execute(sql, args)
+            conn.execute("RELEASE forget")
+            conn.commit()
+        except BaseException:
+            conn.execute("ROLLBACK TO forget")
+            conn.execute("RELEASE forget")
+            raise
+    await _pool._execute(work, _pool._conn)
