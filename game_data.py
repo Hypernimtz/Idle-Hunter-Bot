@@ -965,8 +965,18 @@ _EMOJI_FALLBACK_ART = {
     "video_game": "badge_game_master_gold", "bug": "badge_bug_hunter",
     # mythic-fight buttons (FIGHT_ACTIONS in app.py)
     "fight_punch": "fist_punch", "fight_kick": "leg",
-    "fight_taunt": "face_triumph", "fight_flee": "runner",
+    "fight_taunt": "face_triumph", "fight_flee": "runner", "fight_defend": "shield", "fight_shoot": "bow",
+    # animals that borrow a lookalike until their own picture is uploaded (docs/art-list.md)
+    "british_grey_wolf": "grey_wolf", "scandinavian_wolf": "grey_wolf", "carpathian_wolf": "grey_wolf",
+    "anatolian_wolf": "grecian_wolf", "anatolian_hyena": "striped_hyena",
+    "nordic_brown_bear": "brown_bear", "carpathian_bear": "brown_bear",
+    "boreal_lynx": "eurasian_lynx", "carpathian_lynx": "eurasian_lynx",
+    "carpathian_red_deer": "red_deer", "carpathian_boar": "eurasian_boar",
 }
+# Signs the owner is still drawing (docs/art-list.md): a plain emoji until a picture with this name is uploaded.
+for _bk, _bv in {"daily_trap": "🪤", "crown": "👑", "team_dog": "🐕", "camp_visit": "⛺", "mythic_trail": "🗺️", "tune_tool": "🔧",
+                 "look_shop": "🎨", "hunt_picture": "📷"}.items():
+    EMOJI.setdefault(_bk, _bv)
 # Badge keys that had no registry entry at all (SPECIAL_BADGES referenced them).
 # Unicode placeholders so upload-by-name (event fox / anchor / duck, recruiter,
 # master recruiter) adopts the real art on the next restart.
@@ -1566,6 +1576,17 @@ UPGRADE_EMOJI = EMOJI["upgrade"]
 
 RARITY_KEYS = ("common", "uncommon", "rare", "epic", "legendary", "mythic")
 RARITY_ICONS = {r: EMOJI[f"rarity_{r}"] for r in RARITY_KEYS}
+# The one colour table for rarity: cards, crates and the pictures all read it. Every colour has a contrast of 3:1 or
+# more on Discord's dark (#2B2D31) and light (#FFFFFF) cards, and the six stay apart for colour-blind eyes. The sign
+# and the word (rarity_text) always stand next to the colour, so the colour is never the only hint.
+RARITY_RGB = {"common": 0x8D95AA, "uncommon": 0x039F62, "rare": 0x3D98EE,
+              "epic": 0x9C64AC, "legendary": 0xCF7103, "mythic": 0xFD5A7A}
+RARITY_WORDS = {r: r.capitalize() for r in RARITY_KEYS}
+
+def rarity_text(rarity: str) -> str:
+    """The one way to write a rarity: its sign, then its word."""
+    return f"{RARITY_ICONS.get(rarity, '')} {RARITY_WORDS.get(rarity, str(rarity).capitalize())}".strip()
+
 # A "shard" is just the rarity icon; a "crystal" has its own art.
 SHARD_ICONS   = dict(RARITY_ICONS)
 CRYSTAL_ICONS = {r: EMOJI[f"crystal_{r}"] for r in RARITY_KEYS}
@@ -3589,32 +3610,32 @@ CRATE_TIERS = {
     "Common Crate": {
         "rarity": "common", "emoji": _CRATE_PLACEHOLDER_EMOJI, "crystal_cost": CRATE_CRYSTAL_COST,
         "description": "A basic crate. Contains modest rewards.",
-        "color": 0x95A5A6,
+        "color": RARITY_RGB["common"],
     },
     "Uncommon Crate": {
         "rarity": "uncommon", "emoji": _CRATE_PLACEHOLDER_EMOJI, "crystal_cost": CRATE_CRYSTAL_COST,
         "description": "A step up. Better odds on boosts and gems.",
-        "color": 0x2ECC71,
+        "color": RARITY_RGB["uncommon"],
     },
     "Rare Crate": {
         "rarity": "rare", "emoji": _CRATE_PLACEHOLDER_EMOJI, "crystal_cost": CRATE_CRYSTAL_COST,
         "description": "A rarer crate with better loot.",
-        "color": 0x3498DB,
+        "color": RARITY_RGB["rare"],
     },
     "Epic Crate": {
         "rarity": "epic", "emoji": _CRATE_PLACEHOLDER_EMOJI, "crystal_cost": CRATE_CRYSTAL_COST,
         "description": "An epic crate. Rare boosts and big rewards.",
-        "color": 0x9B59B6,
+        "color": RARITY_RGB["epic"],
     },
     "Legendary Crate": {
         "rarity": "legendary", "emoji": _CRATE_PLACEHOLDER_EMOJI, "crystal_cost": CRATE_CRYSTAL_COST,
         "description": "A legendary crate. Permanent boosts possible.",
-        "color": 0xF39C12,
+        "color": RARITY_RGB["legendary"],
     },
     "Mythic Crate": {
         "rarity": "mythic", "emoji": _CRATE_PLACEHOLDER_EMOJI, "crystal_cost": CRATE_CRYSTAL_COST,
         "description": "The rarest crate. Exclusive titles, massive rewards and the biggest boosts.",
-        "color": 0xE74C3C,
+        "color": RARITY_RGB["mythic"],
     },
 }
 
@@ -4791,14 +4812,8 @@ ACHIEVEMENT_TITLES: dict[str, dict[str, str]] = {
 # ANIMALS
 # ─────────────────────────────────────────────
 
-# Live animals whose art is a shared regional lookalike (no dedicated upload).
-ANIMAL_EMOJI_ALIAS = {
-    "British Grey Wolf": "grey_wolf", "Scandinavian Wolf": "grey_wolf", "Carpathian Wolf": "grey_wolf",
-    "Anatolian Wolf": "grecian_wolf", "Anatolian Hyena": "striped_hyena",
-    "Nordic Brown Bear": "brown_bear", "Carpathian Bear": "brown_bear",
-    "Boreal Lynx": "eurasian_lynx", "Carpathian Lynx": "eurasian_lynx",
-    "Carpathian Red Deer": "red_deer", "Carpathian Boar": "eurasian_boar",
-}
+# Animals without a picture of their own borrow one in _EMOJI_FALLBACK_ART, until art with their own name is uploaded.
+ANIMAL_EMOJI_ALIAS: dict[str, str] = {}
 
 def animal_emoji(animal: str) -> str:
     # custom art (by slug/alias) wins; the row's unicode "emoji" is the fallback

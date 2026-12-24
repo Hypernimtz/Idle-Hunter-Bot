@@ -1,0 +1,692 @@
+"""Pictures of Idle Hunter: the hunt picture, the profile card and everything the look shop sells.
+
+Pure drawing and data. Nothing in here knows about Discord, players or the database, so it can run in a worker thread
+and be tried alone. app.py collects the facts (names, numbers, the animal's art) and calls hunt_png() or card_png().
+
+HOW TO ADD A BANNER FROM YOUR OWN PICTURE
+  1. Save the picture as  assets/banners/<name>.png  (next to app.py). Best size: 800 x 200, at most 1 MB. Only pictures
+     you made or may use. Small letters, digits and _ in the name.
+  2. Add ONE line to LOOKS below, for example
+         "my_banner": dict(kind="banner", name="My Banner", price=5_000_000, file="my_banner.png"),
+  3. Commit both files. The Raspberry Pi gets them with the next update (it pulls the whole repository).
+  A file that is missing or broken is no problem: the banner is then drawn as the plain meadow.
+"""
+import functools
+import io
+import math
+import os
+import random
+import threading
+import unicodedata
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+    OK = True
+except Exception:                      # no Pillow: the bot shows text instead of pictures
+    OK = False
+
+BANNER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "banners")
+
+# ─────────────────────────────────────────────
+# THE LOOK SHOP: one table
+# ─────────────────────────────────────────────
+# kind: "banner", "style" (the colours of the card) or "frame".
+# price = coins, gems = gems (real money, 100 gems are about 1 US dollar: keep these small), earn = not for sale:
+#   "region" finish a region, "myth" beat a Mythical, "myth5" beat 5 different ones, "crown" win a crown,
+#   "off" not sold any more (only its buyers see it; do that instead of deleting a line).
+#   None of the three: everybody has it.
+# A banner is drawn from scene= (a region of SCENES), art= (a pattern of _PATTERNS) or file= (a picture, see the top).
+# The key is saved with the player, so never change or reuse one. The order here is the order in the shop.
+# A price should stay a goal: about 100 hunts of a beginner for the first, some 10,000 hunts of a top player for the last.
+LOOKS = {
+    "meadow":       dict(kind="banner", name="Green Meadow", scene="village"),
+    "forest_path":  dict(kind="banner", name="Forest Path", scene="forest", price=40_000),
+    "paper_hills":  dict(kind="banner", name="Evening Hills", art="hills", price=200_000),
+    "snowy_woods":  dict(kind="banner", name="Snowy Woods", scene="woods", price=750_000),
+    "desert_sun":   dict(kind="banner", name="Desert Sun", scene="small_desert", price=2_500_000),
+    "quiet_coast":  dict(kind="banner", name="Quiet Coast", scene="sunken_coast", price=8_000_000),
+    "north_lights": dict(kind="banner", name="Northern Lights", scene="tundra", price=25_000_000),
+    "deep_jungle":  dict(kind="banner", name="Deep Jungle", scene="jungle", price=80_000_000),
+    "red_volcano":  dict(kind="banner", name="Red Volcano", scene="volcanic_highlands", price=350_000_000),
+    "rainbow_land": dict(kind="banner", name="Rainbow Land", scene="rainbow", price=2_000_000_000),
+    "sky_peaks":    dict(kind="banner", name="Sky Peaks", scene="celestial_peaks", price=10_000_000_000),
+    "paw_prints":   dict(kind="banner", name="Paw Prints", art="paws", gems=50),
+    "falling_star": dict(kind="banner", name="Falling Stars", art="stars", gems=100),
+    "old_map":      dict(kind="banner", name="Old Map", art="map", earn="region"),
+    "red_eyes":     dict(kind="banner", name="Eyes in the Dark", art="eyes", earn="myth"),
+    "royal":        dict(kind="banner", name="Royal Red", art="royal", earn="crown"),
+
+    "night":        dict(kind="style", name="Night", colors=("20242F", "2B3140", "F4F6FB", "A9B3C6", "5FD38D")),
+    "paper":        dict(kind="style", name="Old Paper", price=150_000, colors=("EFE2C4", "E0CFA6", "3B2A18", "7A6243", "A4552A")),
+    "pine":         dict(kind="style", name="Pine Green", price=1_500_000, colors=("14302A", "1E443A", "EFFAF2", "9CC7B0", "F2C14E")),
+    "ocean":        dict(kind="style", name="Deep Ocean", price=15_000_000, colors=("0E2A47", "163C63", "EEF7FF", "93BCE0", "4FD8EB")),
+    "ember":        dict(kind="style", name="Ember", price=150_000_000, colors=("2E1414", "471E1A", "FFF1E6", "DDA28C", "FF8A3C")),
+    "gold":         dict(kind="style", name="Black and Gold", price=5_000_000_000, colors=("15130E", "2A2415", "FFF3CC", "CDB67A", "FFC93C")),
+    "candy":        dict(kind="style", name="Candy", gems=80, colors=("FFE3EF", "FFC9DF", "57203F", "9A5479", "E5488E")),
+
+    "none":         dict(kind="frame", name="No frame"),
+    "wood":         dict(kind="frame", name="Wood", price=75_000, colors=("6B4423", "9C6B3C", "3E2612")),
+    "rope":         dict(kind="frame", name="Rope", price=1_000_000, colors=("8A6A3A", "D9B77A", "5A4322")),
+    "silver":       dict(kind="frame", name="Silver", price=30_000_000, colors=("8D99A8", "E6EDF5", "4D5866")),
+    "gold_frame":   dict(kind="frame", name="Gold", price=1_000_000_000, colors=("B8860B", "FFE38A", "6E4F05")),
+    "leaves":       dict(kind="frame", name="Leaves", gems=60, colors=("2F6B3A", "7CC46B", "1B3F23")),
+    "claws":        dict(kind="frame", name="Claw Marks", earn="myth5", colors=("3A1220", "D23B4F", "160609")),
+}
+KINDS = ("banner", "style", "frame")
+DEFAULT = {"banner": "meadow", "style": "night", "frame": "none"}
+
+
+def is_free(key: str) -> bool:
+    it = LOOKS[key]
+    return not (it.get("price") or it.get("gems") or it.get("earn"))
+
+
+# ─────────────────────────────────────────────
+# SMALL TOOLS
+# ─────────────────────────────────────────────
+
+def _rgb(h) -> tuple:
+    h = int(h, 16) if isinstance(h, str) else int(h)
+    return h >> 16 & 255, h >> 8 & 255, h & 255
+
+
+def _mix(a, b, t: float) -> tuple:
+    return tuple(int(x + (y - x) * t) for x, y in zip(a, b))
+
+
+@functools.lru_cache(maxsize=64)
+def _font(size: int, wide: bool = False):
+    """The font inside Pillow. wide=True: a font of the system with more letters (Cyrillic, Greek ...), or None."""
+    if not wide:
+        return ImageFont.load_default(size=size)
+    for name in ("DejaVuSans.ttf", "NotoSans-Regular.ttf", "FreeSans.ttf", "arial.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return None
+
+
+@functools.lru_cache(maxsize=4096)
+def _has(ch: str, wide: bool = False) -> bool:
+    f = _font(24, wide)
+    if f is None:
+        return False
+    if ch == " ":
+        return True
+    got = f.getmask(ch)
+    return got.getbbox() is not None and bytes(got) != bytes(f.getmask("\U000F0000"))
+
+
+def clean(text: str, spare: str = "") -> tuple:
+    """(text, wide): the text with only what the font can draw. Fancy letters become plain ones, emoji go away. When most
+    of a name can't be drawn (Chinese letters on a Pi without such a font), `spare` is used: a Discord user name is always plain."""
+    s = unicodedata.normalize("NFKC", str(text or ""))
+    s = " ".join("".join(c if c.isprintable() else " " for c in s).split())
+    want = sum(c.isalnum() for c in s)
+    for wide in (False, True):
+        out = " ".join("".join(c for c in s if _has(c, wide)).split())
+        if out and sum(c.isalnum() for c in out) >= max(1, want * .7):
+            return out, wide
+    return (clean(spare)[0] if spare else "", False)
+
+
+def _fit(d, text: str, width: float, size: int, least: int, wide: bool = False, bold: int = 0):
+    """(font, text): the biggest size up to `size` that fits; at the smallest one the end is cut off with dots."""
+    while size > least and d.textlength(text, font=_font(size, wide)) + 2 * bold > width:
+        size -= 2
+    f = _font(size, wide)
+    if d.textlength(text, font=f) + 2 * bold > width:
+        while text and d.textlength(text + "...", font=f) + 2 * bold > width:
+            text = text[:-1]
+        text = text.rstrip() + "..."
+    return f, text
+
+
+def _write(d, xy, text: str, font, fill, bold: int = 1, anchor: str = "ls", shadow=None) -> None:
+    if shadow:
+        d.text((xy[0] + 2, xy[1] + 2), text, font=font, fill=shadow, anchor=anchor, stroke_width=bold, stroke_fill=shadow)
+    d.text(xy, text, font=font, fill=fill, anchor=anchor, stroke_width=bold, stroke_fill=fill)
+
+
+def _wrap(d, text: str, width: float, font, bold: int) -> list:
+    lines = [""]
+    for word in text.split():
+        t = (lines[-1] + " " + word).strip()
+        if lines[-1] and d.textlength(t, font=font) + 2 * bold > width:
+            lines.append(word)
+        else:
+            lines[-1] = t
+    return lines
+
+
+def _coin(d, x: float, y: float, r: float, fill) -> None:
+    """The money sign of the game: a diamond in a diamond."""
+    d.polygon([(x, y - r), (x + r, y), (x, y + r), (x - r, y)], outline=fill, width=max(2, int(r * .22)))
+    k = r * .45
+    d.polygon([(x, y - k), (x + k, y), (x, y + k), (x - k, y)], fill=fill)
+
+
+def _star(d, x: float, y: float, r: float, fill, points: int = 5, inner: float = .45, turn: float = -90) -> None:
+    d.polygon([(x + (r if i % 2 == 0 else r * inner) * math.cos(math.radians(turn + i * 180 / points)),
+                y + (r if i % 2 == 0 else r * inner) * math.sin(math.radians(turn + i * 180 / points))) for i in range(points * 2)], fill=fill)
+
+
+def _paw(d, x: float, y: float, r: float, fill) -> None:
+    for dx, dy, k in ((0, .3, .55), (-.75, -.25, .26), (-.28, -.7, .28), (.28, -.7, .28), (.75, -.25, .26)):
+        d.ellipse([x + (dx - k) * r, y + (dy - k) * r, x + (dx + k) * r, y + (dy + k) * r], fill=fill)
+
+
+def _crown(d, x: float, y: float, r: float, fill) -> None:
+    d.polygon([(x - r, y + r * .6), (x - r, y - r * .5), (x - r * .5, y), (x, y - r * .8), (x + r * .5, y), (x + r, y - r * .5), (x + r, y + r * .6)], fill=fill)
+
+
+def _png(im, limit: int = 150_000) -> bytes:
+    """As a PNG of at most about `limit` bytes: a big one goes down to 256 colours."""
+    buf = io.BytesIO()
+    im.save(buf, "PNG", compress_level=4)
+    if buf.tell() > limit:
+        buf = io.BytesIO()
+        im.quantize(256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE).save(buf, "PNG", compress_level=6)
+    return buf.getvalue()
+
+
+# ─────────────────────────────────────────────
+# REGION SCENES
+# ─────────────────────────────────────────────
+# sky (top, bottom), far hills, near hills, ground, plants; what stands there, what hangs in the sky, what is in the air
+SCENES = {
+    "village":            dict(sky=("6EC1F2", "DDF3FA"), far="8FC79A", mid="5FA85C", ground="4B8F45", plant="2F6B3A", prop="round", light="sun", air="clouds"),
+    "forest":             dict(sky=("7FC3D8", "E3F2D8"), far="6FA582", mid="3F7F55", ground="35683F", plant="1F4A32", prop="pine", light="sun", air="clouds"),
+    "woods":              dict(sky=("8FB4D6", "EAF3FA"), far="B9CFDF", mid="93B2C8", ground="E9F2F8", plant="2D5A5A", prop="pine", light="", air="snow"),
+    "small_desert":       dict(sky=("F59E58", "FCE7B2"), far="D98E5A", mid="E0AE68", ground="D3994F", plant="5B7A3C", prop="cactus", light="sun", air=""),
+    "sunken_coast":       dict(sky=("4FA3D9", "FBE3C0"), far="3F88B5", mid="2F739F", ground="E2CD98", plant="3C7A58", prop="palm", light="sun", air="clouds", sea=True),
+    "tundra":             dict(sky=("0F1E45", "3E6C93"), far="7FA3C4", mid="A9C6DE", ground="E4EEF7", plant="23405A", prop="pine", light="moon", air="aurora"),
+    "jungle":             dict(sky=("5FB08A", "D8EDB4"), far="4B9468", mid="2A7348", ground="245C38", plant="123D26", prop="palm", light="sun", air=""),
+    "swamp":              dict(sky=("5A6B57", "B9BE8C"), far="6D7C59", mid="4E6143", ground="3E4E33", plant="232F22", prop="bare", light="moon", air="fireflies"),
+    "volcanic_highlands": dict(sky=("3A1220", "E8622C"), far="4A2430", mid="33191F", ground="271518", plant="160B0E", prop="bare", light="", air="embers", peak=True),
+    "cursed_ruins":       dict(sky=("2B2450", "8D6FA8"), far="5A4B7A", mid="463A60", ground="3A3A44", plant="1F1B2C", prop="ruin", light="moon", air="fireflies"),
+    "halloween_land":     dict(sky=("23123F", "E8792E"), far="4A2A63", mid="331C49", ground="2A1838", plant="140A1E", prop="bare", light="moon", air="stars"),
+    "rainbow":            dict(sky=("76B8F5", "FBE4F2"), far="9FD6C8", mid="6FC4A0", ground="54AE88", plant="3A7F92", prop="round", light="", air="rainbow"),
+    "abyssal_depths":     dict(sky=("04142E", "14587E"), far="0F3E5E", mid="0B2F4A", ground="0A2438", plant="061726", prop="coral", light="", air="bubbles"),
+    "celestial_peaks":    dict(sky=("3A3C8C", "F4C6DD"), far="A7A3DC", mid="C9C6EE", ground="ECEAFB", plant="5D5FA6", prop="crystal", light="moon", air="stars", peak=True),
+}
+
+
+def _ridge(rnd, w: int, base: float, high: float, wild: float) -> list:
+    a, b, c = (rnd.random() * 6.28 for _ in range(3))
+    return [(x, base - high * (.55 * math.sin(x / w * 5 * wild + a) + .3 * math.sin(x / w * 11 * wild + b) + .15 * math.sin(x / w * 23 * wild + c)))
+            for x in range(-20, w + 40, 20)]
+
+
+def _plant(d, kind: str, x: float, y: float, h: float, c, c2, rnd) -> None:
+    """One tree (or what a region has instead), standing on (x, y), h high."""
+    if kind == "pine":
+        d.rectangle([x - h * .04, y - h * .2, x + h * .04, y], fill=c)
+        for i in range(4):
+            t, half = y - h + i * h * .2, h * (.13 + .075 * i)
+            d.polygon([(x, t), (x + half, t + h * .32), (x - half, t + h * .32)], fill=c if i % 2 else _mix(c, c2, .25))
+    elif kind == "round":
+        d.rectangle([x - h * .05, y - h * .45, x + h * .05, y], fill=c)
+        for dx, dy, r, k in ((-.2, -.55, .23, 0), (.2, -.55, .23, 0), (0, -.74, .28, .18), (0, -.5, .25, .1)):
+            d.ellipse([x + (dx - r) * h, y + (dy - r) * h, x + (dx + r) * h, y + (dy + r) * h], fill=_mix(c, c2, k))
+    elif kind == "palm":
+        lean = h * .16 * rnd.choice((-1, 1))
+        d.line([(x, y), (x + lean * .4, y - h * .45), (x + lean, y - h * .82)], fill=c, width=max(3, int(h * .07)), joint="curve")
+        tx, ty = x + lean, y - h * .82
+        for a in (-200, -165, -125, -60, -15, 20):
+            ex, ey = tx + math.cos(math.radians(a)) * h * .42, ty + math.sin(math.radians(a)) * h * .2 + h * .12
+            mx, my = (tx + ex) / 2, (ty + ey) / 2 - h * .15
+            d.polygon([(tx, ty), (mx, my - h * .05), (ex, ey), (mx, my + h * .06)], fill=c)
+    elif kind == "cactus":
+        r = h * .09
+        d.rounded_rectangle([x - r, y - h * .8, x + r, y + 4], radius=r, fill=c)
+        for s, up in ((-1, .5), (1, .62)):
+            d.line([(x, y - h * (up - .16)), (x + s * h * .24, y - h * (up - .16)), (x + s * h * .24, y - h * up)], fill=c, width=int(r * 1.5), joint="curve")
+    elif kind == "bare":
+        d.line([(x, y), (x + h * .03, y - h * .5), (x - h * .04, y - h * .9)], fill=c, width=max(3, int(h * .07)), joint="curve")
+        for dy, ex, ey in ((.45, .3, .75), (.5, -.32, .78), (.68, .22, .98), (.7, -.2, 1.0)):
+            d.line([(x, y - h * dy), (x + h * ex, y - h * ey)], fill=c, width=max(2, int(h * .035)))
+    elif kind == "ruin":
+        for i in range(rnd.choice((1, 2))):
+            px, ph = x + i * h * .3, h * rnd.uniform(.4, .85)
+            d.rectangle([px - h * .08, y - ph, px + h * .08, y], fill=c)
+            d.rectangle([px - h * .12, y - ph - h * .06, px + h * .12, y - ph], fill=_mix(c, c2, .3))
+            d.rectangle([px - h * .12, y - h * .05, px + h * .12, y], fill=_mix(c, c2, .2))
+    elif kind == "coral":
+        for a in (-135, -112, -90, -68, -45):
+            ex, ey = x + math.cos(math.radians(a)) * h * .5, y + math.sin(math.radians(a)) * h * .8
+            d.line([(x, y), (x + (ex - x) * .3, y - h * .3), (ex, ey)], fill=c, width=max(3, int(h * .08)), joint="curve")
+            d.ellipse([ex - h * .07, ey - h * .07, ex + h * .07, ey + h * .07], fill=c)
+    elif kind == "crystal":
+        for dx, k, t in ((-.16, .55, 0), (.16, .65, .3), (0, 1, .15)):
+            px, ph, half = x + dx * h, h * k, h * .11
+            d.polygon([(px - half, y), (px - half, y - ph * .75), (px, y - ph), (px + half, y - ph * .75), (px + half, y)], fill=_mix(c, c2, t))
+            d.polygon([(px, y), (px, y - ph), (px + half, y - ph * .75), (px + half, y)], fill=_mix(c, c2, t + .25))
+
+
+def _sky(w: int, h: int, top, bottom):
+    strip = Image.new("RGB", (1, h))
+    strip.putdata([_mix(top, bottom, y / max(1, h - 1)) for y in range(h)])
+    return strip.resize((w, h), Image.Resampling.NEAREST)
+
+
+@functools.lru_cache(maxsize=6)
+def _scene(region: str, w: int, h: int, clear: bool = True):
+    """A region as a picture. Drawn at double size and shrunk, so the edges are smooth. The last few are kept. Shared: copy first.
+    clear=True leaves the middle free of trees (an animal stands there)."""
+    s = SCENES.get(region) or SCENES["village"]
+    W, H = w * 2, h * 2
+    rnd = random.Random(f"{region}:{w}:{h}")
+    top, low = _rgb(s["sky"][0]), _rgb(s["sky"][1])
+    horizon = int(H * (.70 if clear else .82))
+    im = Image.new("RGB", (W, H), low)
+    im.paste(_sky(W, horizon, top, low), (0, 0))
+    d = ImageDraw.Draw(im, "RGBA")
+    air, light = s["air"], s["light"]
+    if light:
+        lx, ly, r = W * (.445 if clear else .82), H * (.14 if clear else .2), H * (.06 if clear else .085)
+        glow = (255, 240, 190) if light == "sun" else (225, 235, 255)
+        for k in (3.2, 2.4, 1.7):
+            d.ellipse([lx - r * k, ly - r * k, lx + r * k, ly + r * k], fill=glow + (26,))
+        d.ellipse([lx - r, ly - r, lx + r, ly + r], fill=glow + (255,))
+    if air == "stars" or region in ("tundra", "cursed_ruins"):
+        for _ in range(60):
+            x, y, r = rnd.random() * W, rnd.random() * horizon * .8, rnd.choice((1.5, 2, 3))
+            d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255, rnd.randint(110, 230)))
+    if air == "aurora":
+        for i, c in enumerate(((90, 240, 170), (80, 200, 230), (170, 120, 240))):
+            pts = _ridge(rnd, W, H * (.2 + .07 * i), H * .07, .8)
+            for k in range(6):
+                d.line([(x, y + k * H * .02) for x, y in pts], fill=c + (62 - k * 9,), width=int(H * .03), joint="curve")
+    if air == "rainbow":
+        for i, c in enumerate(("F25C5C", "F7A541", "F9E04B", "6CCB6A", "4FA3E3", "8B6AD6")):
+            r = H * (.80 - i * .035)
+            d.arc([W * .5 - r * 1.15, H * .82 - r, W * .5 + r * 1.15, H * .82 + r], 180, 360, fill=_rgb(c) + (200,), width=int(H * .037))
+    if air == "clouds":
+        for _ in range(4):
+            x, y, r = rnd.random() * W * .75, rnd.uniform(.08, .3) * H, H * rnd.uniform(.03, .055)
+            for dx, k in ((-1.5, .8), (-.4, 1.2), (.8, 1), (1.8, .7)):
+                d.ellipse([x + (dx - k) * r, y - k * r, x + (dx + k) * r, y + k * r * .7], fill=(255, 255, 255, 205))
+    far, mid, ground, plant = (_rgb(s[k]) for k in ("far", "mid", "ground", "plant"))
+    if s.get("peak"):
+        for cx, k in ((.24, .75), (.7, 1.0)):
+            px, ph, half = W * cx, horizon - H * .46 * k, W * .22 * k
+            d.polygon([(px - half, horizon), (px - half * .12, ph), (px + half * .12, ph), (px + half, horizon)], fill=far)
+            tip = (255, 140, 50) if region == "volcanic_highlands" else (250, 250, 255)
+            d.polygon([(px - half * .12, ph), (px + half * .12, ph), (px + half * .3, ph + H * .1), (px + half * .1, ph + H * .06),
+                       (px - half * .05, ph + H * .12), (px - half * .27, ph + H * .08)], fill=tip)
+    if s.get("sea"):
+        d.rectangle([0, horizon - H * .16, W, horizon + H * .06], fill=far)
+        for _ in range(26):
+            x, y = rnd.random() * W, horizon - H * rnd.uniform(0, .14)
+            d.line([(x, y), (x + rnd.uniform(20, 70), y)], fill=(255, 255, 255, 95), width=3)
+    else:
+        d.polygon(_ridge(rnd, W, horizon - H * .12, H * .07, 1) + [(W + 40, H), (-20, H)], fill=far)
+        for _ in range(11):                                                       # the trees far away
+            _plant(d, s["prop"], rnd.random() * W, horizon + H * .02, H * rnd.uniform(.1, .17), _mix(mid, plant, .35), mid, rnd)
+        d.polygon(_ridge(rnd, W, horizon - H * .015, H * .025, 1.3) + [(W + 40, H), (-20, H)], fill=mid)
+    d.polygon(_ridge(rnd, W, horizon + H * .055, H * .014, 1.7) + [(W + 40, H), (-20, H)], fill=ground)
+    tuft = _mix(ground, plant, .35)
+    for _ in range(70):
+        x, y = rnd.random() * W, rnd.uniform(horizon + H * .09, H)
+        r = 6 + (y - horizon) / H * 22
+        d.line([(x - r * .5, y - r), (x, y), (x + r * .5, y - r)], fill=tuft, width=3)
+    spots = (-.01, .06, .13, .9, .97) if clear else (.02, .1, .17, .31, .52, .66, .79, .9, .98)
+    for x in spots:                                                               # the big ones near you, at the sides
+        big = rnd.uniform(.42, .72) if clear else rnd.uniform(.3, .62)
+        _plant(d, s["prop"], x * W, horizon + H * rnd.uniform(.05, .13), H * big, plant, mid, rnd)
+    if air == "snow":
+        for _ in range(90):
+            x, y, r = rnd.random() * W, rnd.random() * H, rnd.choice((3, 4, 6))
+            d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255, 215))
+    elif air in ("fireflies", "embers", "bubbles"):
+        c = {"fireflies": (240, 250, 130), "embers": (255, 165, 60), "bubbles": (190, 235, 255)}[air]
+        for _ in range(34):
+            x, y, r = rnd.random() * W, rnd.random() * H * .9, rnd.choice((4, 5, 8))
+            if air == "bubbles":
+                d.ellipse([x - r * 1.6, y - r * 1.6, x + r * 1.6, y + r * 1.6], outline=c + (170,), width=3)
+            else:
+                d.ellipse([x - r * 2.4, y - r * 2.4, x + r * 2.4, y + r * 2.4], fill=c + (45,))
+                d.ellipse([x - r, y - r, x + r, y + r], fill=c + (230,))
+    return im.reduce(2)
+
+
+# ─────────────────────────────────────────────
+# BANNERS
+# ─────────────────────────────────────────────
+
+def _p_hills(d, W, H, rnd) -> None:
+    for i, c in enumerate(("F6B26B", "E8875B", "C45E5E", "8E4468", "5A335F", "352248")):
+        d.polygon(_ridge(rnd, W, H * (.36 + .13 * i), H * .08, 1 + i * .2) + [(W + 40, H), (-20, H)], fill=_rgb(c))
+
+
+def _p_paws(d, W, H, rnd) -> None:
+    for i in range(11):
+        x, y = (i + .5) * W / 11, H * (.36 if i % 2 else .66)
+        _paw(d, x, y, H * .13, (255, 255, 255, 60))
+        _paw(d, x, y - 4, H * .11, (255, 226, 170, 235))
+
+
+def _p_stars(d, W, H, rnd) -> None:
+    for _ in range(110):
+        x, y, r = rnd.random() * W, rnd.random() * H, rnd.choice((1.5, 2, 3))
+        d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255, rnd.randint(90, 230)))
+    for fx, fy, k in ((.18, .5, 1), (.44, .3, .7), (.67, .62, .85), (.88, .34, 1.1)):
+        x, y = fx * W, fy * H
+        for i in range(12):
+            t = i / 12
+            r = H * .035 * k * (1 - t)
+            px, py = x + t * H * .8 * k, y - t * H * .42 * k
+            d.ellipse([px - r, py - r, px + r, py + r], fill=(255, 226, 150, int(150 * (1 - t))))
+        _star(d, x, y, H * .085 * k, (255, 236, 170, 255))
+
+
+def _p_map(d, W, H, rnd) -> None:
+    ink = (122, 84, 46)
+    for i in range(1, 12):
+        d.line([(i * W / 12, 0), (i * W / 12, H)], fill=ink + (45,), width=2)
+    for i in range(1, 4):
+        d.line([(0, i * H / 4), (W, i * H / 4)], fill=ink + (45,), width=2)
+    for cx, cy, r in ((.16, .55, .3), (.52, .42, .36), (.84, .6, .28)):
+        pts = [(cx * W + math.cos(a / 14 * 6.283) * r * H * rnd.uniform(1.2, 1.8), cy * H + math.sin(a / 14 * 6.283) * r * H * rnd.uniform(.75, 1.1))
+               for a in range(14)]
+        d.polygon(pts, fill=(201, 168, 112, 255), outline=ink + (255,), width=5)
+    path = [(.17, .56), (.27, .4), (.38, .62), (.5, .42), (.63, .58), (.74, .44), (.84, .6)]
+    pts = [(x * W, y * H) for x, y in path]
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        for i in range(5):
+            a, b = i / 5, i / 5 + .11
+            d.line([(x0 + (x1 - x0) * a, y0 + (y1 - y0) * a), (x0 + (x1 - x0) * b, y0 + (y1 - y0) * b)], fill=(178, 52, 40, 255), width=9)
+    x, y, r = pts[-1][0], pts[-1][1], H * .08
+    for s in (1, -1):
+        d.line([(x - r, y - r * s), (x + r, y + r * s)], fill=(178, 40, 32, 255), width=16)
+    x, y, r = W * .36, H * .2, H * .14
+    _star(d, x, y, r, ink + (255,), 4, .28)
+    d.ellipse([x - r * .75, y - r * .75, x + r * .75, y + r * .75], outline=ink + (255,), width=4)
+
+
+def _p_eyes(d, W, H, rnd) -> None:
+    for i in range(16):
+        _plant(d, "bare", rnd.random() * W, H * 1.02, H * rnd.uniform(.6, 1), (10, 10, 18), (28, 26, 44), rnd)
+    for fx, fy, k in ((.13, .42, .7), (.33, .62, 1), (.57, .36, 1.3), (.76, .64, .8), (.92, .4, .6)):
+        for s in (-1, 1):
+            x, y, r = fx * W + s * H * .1 * k, fy * H, H * .055 * k
+            d.ellipse([x - r * 2.2, y - r * 2.2, x + r * 2.2, y + r * 2.2], fill=(255, 60, 40, 40))
+            d.polygon([(x - r * 1.5, y - r * .5 * -s), (x, y - r * .8), (x + r * 1.5, y - r * .5 * s), (x, y + r * .8)], fill=(255, 84, 56, 255))
+            d.ellipse([x - r * .22, y - r * .7, x + r * .22, y + r * .7], fill=(30, 4, 4, 255))
+
+
+def _p_royal(d, W, H, rnd) -> None:
+    for i in range(14):
+        for j in range(4):
+            x, y = (i + (j % 2) * .5) * W / 13, (j + .5) * H / 4
+            _crown(d, x, y, H * .055, (244, 196, 72, 70))
+    for y in (H * .06, H * .94):
+        d.line([(0, y), (W, y)], fill=(244, 196, 72, 255), width=8)
+    _crown(d, W * .5, H * .5, H * .24, (110, 14, 32, 255))
+    _crown(d, W * .5, H * .49, H * .21, (250, 206, 84, 255))
+    for dx in (-.5, 0, .5):
+        d.ellipse([W * .5 + dx * H * .21 - 8, H * .56 - 8, W * .5 + dx * H * .21 + 8, H * .56 + 8], fill=(196, 40, 60, 255))
+
+
+# art name: (colour at the top, at the bottom, what is drawn on it)
+_PATTERNS = {"hills": ("FCE1A8", "F2A65E", _p_hills), "paws": ("7A4A2E", "C07B45", _p_paws), "stars": ("0B1038", "46307E", _p_stars),
+             "map": ("EAD5A6", "DCC08A", _p_map), "eyes": ("0A0C1C", "2C2348", _p_eyes), "royal": ("8E1530", "5E0C22", _p_royal)}
+
+
+@functools.lru_cache(maxsize=6)
+def banner(key: str, w: int, h: int):
+    """A banner of the look shop, w x h. Shared: copy before drawing on it."""
+    it = LOOKS.get(key) or LOOKS["meadow"]
+    if it.get("file"):
+        try:
+            with Image.open(os.path.join(BANNER_DIR, os.path.basename(it["file"]))) as src:
+                if src.width * src.height > 4_000_000:
+                    raise ValueError("too big")
+                src = src.convert("RGB")
+            f = max(w / src.width, h / src.height)
+            src = src.resize((max(w, round(src.width * f)), max(h, round(src.height * f))), Image.Resampling.LANCZOS)
+            x, y = (src.width - w) // 2, (src.height - h) // 2
+            return src.crop((x, y, x + w, y + h))
+        except Exception:
+            return _scene("village", w, h, False)
+    if it.get("art") in _PATTERNS:
+        top, low, draw = _PATTERNS[it["art"]]
+        im = _sky(w * 2, h * 2, _rgb(top), _rgb(low))
+        draw(ImageDraw.Draw(im, "RGBA"), w * 2, h * 2, random.Random(key))
+        return im.reduce(2)
+    return _scene(it.get("scene", "village"), w, h, False)
+
+
+# ─────────────────────────────────────────────
+# FRAMES
+# ─────────────────────────────────────────────
+
+FRAME_W = 16
+
+
+@functools.lru_cache(maxsize=3)
+def _frame(key: str, w: int, h: int):
+    """A frame as a see-through picture, or None."""
+    it = LOOKS.get(key) or {}
+    if not it.get("colors"):
+        return None
+    a, b, c = (_rgb(x) for x in it["colors"])
+    k = 2
+    W, H, F = w * k, h * k, FRAME_W * k
+    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    rnd = random.Random(key)
+
+    def bars(fill, x0, x1):                                       # a band all the way round, from x0 to x1 pixels inside
+        for box in ([x0, x0, W - x0, x1], [x0, H - x1, W - x0, H - x0], [x0, x0, x1, H - x0], [W - x1, x0, W - x0, H - x0]):
+            d.rectangle(box, fill=fill + (255,))
+    bars(a, 0, F)
+    if key == "wood":
+        for _ in range(130):
+            long, off, t = rnd.randint(60, 260), rnd.randint(5, F - 5), _mix(a, rnd.choice((b, c)), rnd.uniform(.2, .7)) + (255,)
+            x, y = rnd.randint(0, W), rnd.randint(0, H)
+            d.line([(x, off), (x + long, off)] if rnd.random() < .5 else [(x, H - off), (x + long, H - off)], fill=t, width=3)
+            d.line([(off, y), (off, y + long)] if rnd.random() < .5 else [(W - off, y), (W - off, y + long)], fill=t, width=3)
+        for x in (F / 2, W - F / 2):
+            for y in (F / 2, H - F / 2):
+                d.ellipse([x - 7, y - 7, x + 7, y + 7], fill=c + (255,))
+    elif key == "rope":
+        n = F * .9
+        for i in range(int(W / n) + 1):
+            for y in (0, H - F):
+                d.polygon([(i * n, y + F), (i * n + n * .45, y + F), (i * n + n, y), (i * n + n * .55, y)], fill=b + (255,))
+        for i in range(int(H / n) + 1):
+            for x in (0, W - F):
+                d.polygon([(x, i * n + n), (x, i * n + n * .55), (x + F, i * n), (x + F, i * n + n * .45)], fill=b + (255,))
+    elif key == "leaves":
+        for i in range(0, 2 * (W + H), 30):
+            x, y = ((i, F * .5) if i < W else (W - F * .5, i - W) if i < W + H else (i - W - H, H - F * .5) if i < 2 * W + H else (F * .5, i - 2 * W - H))
+            r, turn = F * rnd.uniform(.5, .75), rnd.random() * 6.28
+            tip = (x + math.cos(turn) * r, y + math.sin(turn) * r)
+            tail = (x - math.cos(turn) * r, y - math.sin(turn) * r)
+            side = (math.sin(turn) * r * .45, -math.cos(turn) * r * .45)
+            d.polygon([tip, (x + side[0], y + side[1]), tail, (x - side[0], y - side[1])], fill=_mix(a, b, rnd.random()) + (255,))
+            d.line([tip, tail], fill=c + (255,), width=2)
+    elif key == "claws":
+        for x0, y0, sx, sy in ((0, 0, 1, 1), (W, 0, -1, 1)):
+            for i in range(3):
+                off = i * F * 1.15
+                d.polygon([(x0 + sx * (F * .3 + off), y0 + sy * F * .2), (x0 + sx * (F * 1.1 + off), y0 + sy * F * .2),
+                           (x0 + sx * (F * 3.4 + off), y0 + sy * F * 4.6)], fill=b + (255,))
+    else:                                                          # metal: light on one half, dark on the other
+        bars(b, 4, F // 2 - 2)
+        for x in (F * .9, W - F * .9):
+            for y in (F * .9, H - F * .9):
+                _star(d, x, y, F * .8, b + (255,), 4, .4)
+                _star(d, x, y, F * .42, c + (255,), 4, .4)
+    bars(c, F - 4, F)
+    bars(c, 0, 3)
+    return im.reduce(2)
+
+
+# ─────────────────────────────────────────────
+# THE HUNT PICTURE
+# ─────────────────────────────────────────────
+
+HUNT_W, HUNT_H = 720, 400
+RARITY = ("common", "uncommon", "rare", "epic", "legendary", "mythic")
+
+
+def _art(im, size: int):
+    """The animal's art, as big as fits in size x size, empty edges cut off."""
+    box = im.getbbox()
+    im = im.crop(box) if box else im
+    f = size / max(im.size)
+    return im.resize((max(1, round(im.width * f)), max(1, round(im.height * f))), Image.Resampling.BICUBIC)
+
+
+def _pill(d, x: float, y: float, text: str, size: int, fill, ink, sign=None) -> float:
+    """A small label, its top left corner at (x, y). Returns where it ends."""
+    f = _font(size)
+    pad, h = size * .55, size * 1.55
+    w = d.textlength(text, font=f) + 2 * pad + (size * 1.05 if sign else 0) + 2
+    d.rounded_rectangle([x, y, x + w, y + h], radius=h / 2, fill=fill)
+    if sign:
+        sign(d, x + pad + size * .35, y + h / 2, size * .48, ink)
+    _write(d, (x + w - pad, y + h / 2), text, f, ink, int(size > 21), "rm")
+    return x + w
+
+
+def hunt_png(p: dict, art=None) -> bytes:
+    """The picture of one catch. p: animal, rarity, region, region_name, color (the rarity's, an int), hunter, spare (a plain
+    user name), money, perfect, new (first of its kind), won (a Mythical was beaten). art: the animal's RGBA picture or None."""
+    w, h = HUNT_W, HUNT_H
+    rank = RARITY.index(p["rarity"]) if p.get("rarity") in RARITY else 0
+    col = _rgb(p.get("color", 0xB4BCC4))
+    im = _scene(p.get("region", "village"), w, h).copy()
+    d = ImageDraw.Draw(im, "RGBA")
+    # the animal, on its circle
+    cx, foot = 192, 304
+    d.ellipse([cx - 152, foot - 40, cx + 152, foot + 34], fill=(12, 14, 20, 190))
+    d.ellipse([cx - 146, foot - 35, cx + 146, foot + 29], fill=col + (255,))
+    d.ellipse([cx - 133, foot - 28, cx + 133, foot + 22], fill=(12, 14, 20, 190))
+    d.ellipse([cx - 131, foot - 26, cx + 131, foot + 20], fill=col + (95,))
+    if art is not None:
+        pic = _art(art, 244)
+        im.paste(pic, (int(cx - pic.width / 2), int(foot + 4 - pic.height)), pic)
+    else:
+        d.ellipse([cx - 92, foot - 196, cx + 92, foot - 12], fill=_mix(col, (20, 24, 32), .45) + (255,), outline=(255, 255, 255, 230), width=5)
+        _paw(d, cx, foot - 100, 52, (255, 255, 255, 255))
+    for i in range(rank):                                         # the dots of the maps: more white dots, more rare
+        a = math.radians(90 + (i - (rank - 1) / 2) * 15)
+        x, y = cx + 139 * math.cos(a), foot - 3 + 28 * math.sin(a)
+        d.ellipse([x - 9, y - 9, x + 9, y + 9], fill=(12, 14, 20, 255))
+        d.ellipse([x - 6.5, y - 6.5, x + 6.5, y + 6.5], fill=(255, 255, 255, 255))
+    # the words
+    x0, x1, pad = 368, w - 26, 22
+    d.rounded_rectangle([x0, 34, x1, 322], radius=20, fill=(14, 17, 24, 214))
+    d.rounded_rectangle([x0, 34, x0 + 9, 322], radius=4, fill=col + (255,))
+    white, soft, dark = (255, 255, 255), (196, 204, 218), (16, 18, 24)
+    left, wide = x0 + pad + 6, x1 - x0 - 2 * pad - 4
+    end = _pill(d, left, 52, p.get("rarity", "common").upper(), 23, col + (255,), dark if sum(col) > 380 else white)
+    name = p.get("animal", "")
+    size = 48
+    while size > 28 and (len(_wrap(d, name, wide, _font(size), 1)) > 2 or max(d.textlength(s, font=_font(size)) for s in name.split() or [""]) > wide - 4):
+        size -= 2
+    lines, y = _wrap(d, name, wide, _font(size), 1)[:2], 104 + size * .82
+    for ln in lines:
+        f, ln = _fit(d, ln, wide, size, 24, bold=1)
+        _write(d, (left, y), ln, f, white, 1)
+        y += size * 1.08
+    y = y - size * 1.08 + 46
+    if p.get("money"):
+        f, t = _fit(d, f"{int(p['money']):,}", wide - 34, 32, 20, bold=1)
+        _coin(d, left + 12, y - 11, 13, (255, 209, 92, 255))
+        _write(d, (left + 34, y), t, f, (255, 209, 92), 1)
+    if p.get("won") or p.get("perfect"):
+        _pill(d, left, 270, "I BEAT IT" if p.get("won") else "PERFECT CATCH", 22, (255, 214, 64, 255), dark, _crown if p.get("won") else _star)
+    if p.get("new"):
+        _pill(d, end + 10, 52, "NEW", 23, (120, 226, 150, 255), dark, _paw)
+    # who and where
+    d.rectangle([0, h - 58, w, h], fill=(12, 14, 20, 225))
+    who, w2 = clean(p.get("hunter", ""), p.get("spare", ""))
+    place = p.get("region_name", "")
+    fp = _font(23)
+    room = w - 56 - d.textlength(place, font=fp) - 24
+    f, who = _fit(d, who or "A hunter", room, 28, 18, w2, 1)
+    _write(d, (28, h - 29), who, f, white, 1, "lm")
+    d.text((w - 28, h - 29), place, font=fp, fill=soft, anchor="rm")
+    d.rectangle([0, 0, w - 1, h - 1], outline=(12, 14, 20), width=9)
+    d.rectangle([2, 2, w - 3, h - 3], outline=col, width=5)
+    return _png(im)
+
+
+# ─────────────────────────────────────────────
+# THE PROFILE CARD
+# ─────────────────────────────────────────────
+
+CARD_W, CARD_H, BANNER_H = 800, 460, 190
+
+
+def card_png(p: dict, art=None, badges=()) -> bytes:
+    """The picture on /profile. p: banner, style, frame (keys of LOOKS), name, spare, title, level, animal (the favourite, or
+    ""), stats [(number, word), ...] at most 4, tag (a small word over the banner, for the shop). badges: RGBA pictures."""
+    w, h = CARD_W, CARD_H
+    st = LOOKS.get(p.get("style")) or {}
+    back, box, ink, soft, hot = (_rgb(c) for c in (st.get("colors") or LOOKS["night"]["colors"]))
+    im = Image.new("RGB", (w, h), back)
+    im.paste(banner(p.get("banner", "meadow"), w, BANNER_H), (0, 0))
+    d = ImageDraw.Draw(im, "RGBA")
+    d.rectangle([0, BANNER_H, w, BANNER_H + 5], fill=hot)
+    # the favourite animal in a round window
+    cx, cy, r = 128, BANNER_H + 4, 88
+    big = Image.new("L", (r * 4, r * 4), 0)
+    ImageDraw.Draw(big).ellipse([0, 0, r * 4 - 1, r * 4 - 1], fill=255)
+    disc = Image.new("RGB", (r * 2, r * 2), box)
+    if art is not None:
+        pic = _art(art, 134)
+        disc.paste(pic, (r - pic.width // 2, r - pic.height // 2), pic)
+    else:
+        _paw(ImageDraw.Draw(disc), r, r + 4, 46, soft)
+    ring = Image.new("RGB", (r * 2 + 16, r * 2 + 16), hot)
+    im.paste(ring, (cx - r - 8, cy - r - 8), big.resize(ring.size, Image.Resampling.LANCZOS))
+    im.paste(disc, (cx - r, cy - r), big.resize(disc.size, Image.Resampling.LANCZOS))
+    # level, name, title
+    f, lv = _font(27), f"Level {int(p.get('level', 1)):,}"
+    lw = d.textlength(lv, font=f) + 36
+    d.rounded_rectangle([w - 32 - lw, BANNER_H + 22, w - 32, BANNER_H + 64], radius=21, fill=hot)
+    _write(d, (w - 32 - lw / 2, BANNER_H + 43), lv, f, (16, 18, 24) if sum(hot) > 330 else (255, 255, 255), 1, "mm")
+    left = cx + r + 30
+    name, w2 = clean(p.get("name", ""), p.get("spare", ""))
+    f, name = _fit(d, name or "A hunter", w - 32 - lw - 18 - left, 42, 24, w2, 1)
+    _write(d, (left, BANNER_H + 58), name, f, ink, 1)
+    title, w2 = clean(p.get("title", ""))
+    if title:
+        f, title = _fit(d, title, w - 34 - left, 25, 17, w2)
+        d.text((left, BANNER_H + 92), title, font=f, fill=soft, anchor="ls")
+    # the proud numbers
+    y0, y1, n = BANNER_H + 114, BANNER_H + 196, max(1, len(p.get("stats", ())[:4]))
+    gap, x = 12, 32.0
+    bw = (w - 64 - gap * (n - 1)) / n
+    for num, word in p.get("stats", ())[:4]:
+        d.rounded_rectangle([x, y0, x + bw, y1], radius=14, fill=box)
+        f, t = _fit(d, str(num), bw - 20, 34, 18, bold=1)
+        _write(d, (x + bw / 2, y0 + 41), t, f, ink, 1, "ms")
+        f, t = _fit(d, str(word), bw - 14, 20, 13)
+        d.text((x + bw / 2, y0 + 67), t, font=f, fill=soft, anchor="ms")
+        x += bw + gap
+    # favourite and badges on the last line
+    y = (y1 + h - FRAME_W) / 2 + 2
+    x = w - 32.0
+    for b in list(badges)[:8][::-1]:
+        b = _art(b, 40)
+        x -= 46
+        im.paste(b, (int(x + 23 - b.width / 2), int(y - b.height / 2)), b)
+    if p.get("animal"):
+        lead = "Favourite: "
+        f = _font(23)
+        d.text((34, y), lead, font=f, fill=soft, anchor="lm")
+        at = 34 + d.textlength(lead, font=f)
+        f, t = _fit(d, p["animal"], x - at - 14, 23, 16, bold=1)
+        _write(d, (at, y), t, f, ink, 1, "lm")
+    fr = _frame(p.get("frame", "none"), w, h)
+    if fr is not None:
+        im.paste(fr, (0, 0), fr)
+    return _png(im)
