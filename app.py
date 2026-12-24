@@ -1141,6 +1141,24 @@ def _get_tool(user_id: str, tool: str) -> None:
         d["_new_tool"] = {"tool": tool, "old": old, "left": NEW_TOOL_HUNTS}
 
 
+# ── THE TOOL LADDER ──  A tool for gems needs the last tool for coins first, so coins always have something to buy. Nobody is
+# stuck: from TOOL_LADDER_LEVEL on, and with any tool above it in the bag, the gem tools are open. The two tools that can
+# also be bought with coins after a prestige (TOOL_MONEY_PRICE) stay open for coins.
+FEATURE_TOOL_LADDER = _flag("FEATURE_TOOL_LADDER")
+TOOL_LADDER_TOOL    = "Gravity Trap"
+TOOL_LADDER_LEVEL   = 450
+
+
+def tool_missing(user_id: str, tool: str) -> str:
+    """What this player still needs before they can buy the tool with gems, in one sentence. "" when nothing is missing."""
+    d = data[user_id]
+    if (not FEATURE_TOOL_LADDER or TOOLS[tool]["currency"] != "gems" or d.get("level", 1) >= TOOL_LADDER_LEVEL
+            or best_tool_tier(user_id) >= TOOLS[TOOL_LADDER_TOOL]["tier"]):
+        return ""
+    return (f"First buy the **{TOOL_LADDER_TOOL}** (◈ {_short_num(TOOLS[TOOL_LADDER_TOOL]['price'])}), or reach level {TOOL_LADDER_LEVEL}. "
+            f"You are level {d.get('level', 1):,}.")
+
+
 def new_tool_line(user_id: str) -> str:
     """Once per hunt: "Your Spear would earn about ◈ 660 a hunt. The Shortbow: about ◈ 1,010.", for the first hunts."""
     d = data[user_id]
@@ -11794,7 +11812,7 @@ def next_worth_tool(user_id: str) -> str | None:
     now = max(1, tool_hunt_money(user_id, best))
     for t in sorted((t for t, v in TOOLS.items() if tier < v["tier"] < 100), key=get_tool_tier):
         if get_tool_tier(t) >= shut or tool_hunt_money(user_id, t) >= now * (1 + TOOL_WORTH):
-            return t
+            return TOOL_LADDER_TOOL if tool_missing(user_id, t) else t
     return None
 
 
@@ -17294,6 +17312,10 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                 if d.get("level", 1) < _need_lv:
                     detail_line = f"Opens at **level {_need_lv:,}** (you are level {d.get('level', 1):,})."
                     acc_label, acc_style, acc_dis = f"Lv {_need_lv:,}", 2, True
+                    acc_emoji = emoji_partial("lock")
+                elif tool_missing(user_id, name):
+                    detail_line = tool_missing(user_id, name)
+                    acc_label, acc_style, acc_dis = "Locked", 2, True
                     acc_emoji = emoji_partial("lock")
                 elif can_afford:
                     detail_line = needs_line
@@ -24931,6 +24953,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 elif data[owner_id].get("level", 1) < tool_min_level(tool_name):
                     ok, err = False, (f"{emoji('lock')} **{tool_name}** needs **level {tool_min_level(tool_name):,}** "
                                       f"— you're level {data[owner_id].get('level', 1):,}.")
+                elif not by_money and tool_missing(owner_id, tool_name):
+                    ok, err = False, f"{emoji('lock')} {tool_missing(owner_id, tool_name)}"
                 elif by_money and data[owner_id].get("prestige", 0) < TOOL_MONEY_PRESTIGE:
                     ok, err = False, f"{emoji('lock')} Buying **{tool_name}** with ◈ opens at **Prestige {TOOL_MONEY_PRESTIGE}**."
                 else:
@@ -24970,6 +24994,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 elif data[owner_id].get("level", 1) < tool_min_level(tool_name):
                     ok, err = False, (f"{emoji('lock')} **{tool_name}** needs **level {tool_min_level(tool_name):,}** "
                                       f"— you're level {data[owner_id].get('level', 1):,}.")
+                elif tool_missing(owner_id, tool_name):
+                    ok, err = False, f"{emoji('lock')} {tool_missing(owner_id, tool_name)}"
                 else:
                     ok, err = _shop_purchase(owner_id, t["currency"], t["price"], "shop tool", tool_name)
                 if ok:

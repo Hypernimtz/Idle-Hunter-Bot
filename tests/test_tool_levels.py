@@ -52,6 +52,7 @@ def test_a_low_level_player_can_buy_any_tool_they_can_afford():
     assert "Shotgun" in d["owned_tools"] and d["money"] == 10 ** 9 - gd.TOOLS["Shotgun"]["price"]
     _buy("Hunting Rifle", "tool_buy")
     assert "Hunting Rifle" in d["owned_tools"]
+    _buy("Gravity Trap")                                      # the gem tools ask for it (or level 450), see test_endgame
     _buy("Cosmic RPG")
     assert "Cosmic RPG" in d["owned_tools"]
 
