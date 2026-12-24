@@ -15705,8 +15705,13 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         every = {b["custom_id"].rsplit(":", 1)[0]: b for r in rows for b in r["components"]}
         now = [b for k, b in every.items() if k.startswith(("hunt:claim", "crate:", "world:go", "share:"))][:2]
         explore = [dict(every["explore:on"], style=1)] if "explore:on" in every else []
-        more = (_team_btns([]) or _play_too_btns(user_id)) + explore
-        keep = [every["hunt:again"], every["hunt:sell_all"], *now, *more[len(now):], dict(every["nav:menu"], label="Home")]
+        team = _team_btns([]) or _play_too_btns(user_id)
+        if now and _ix_public.get():           # friends can see this card: their button stays longest
+            explore = []
+        elif now:
+            team = []
+        more = team + explore if len(now) < 2 else []
+        keep = [every["hunt:again"], every["hunt:sell_all"], *now, *more, dict(every["nav:menu"], label="Home")]
         comps += [{"type": 1, "components": keep}]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
