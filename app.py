@@ -1167,7 +1167,7 @@ def tool_missing(user_id: str, tool: str) -> str:
 FEATURE_TUNE  = _flag("FEATURE_TUNE")
 TUNE_MIN_TIER = 12
 TUNE_PCT      = 2                              # money per step
-TUNE_HUNTS    = (25, 50, 100, 200, 400)        # what each step costs, in the player's own hunts
+TUNE_HUNTS    = (75, 150, 300, 600, 1200)        # what each step costs, in the player's own hunts
 TUNE_DRIFT    = 1.10                           # a price on an old screen still counts while today's price is at most this much higher
 
 
@@ -14014,7 +14014,7 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
 #   d["mtrail_day"] = the UTC day the last trail was paid
 #   d["myth_first"] = {server: {Mythical this player beat before anybody else there: the team hunt it was in, or ""}}, saved with the win
 FEATURE_MYTH_TRAIL = _flag("FEATURE_MYTH_TRAIL")
-TRAIL_HUNTS    = 20
+TRAIL_HUNTS    = 60
 TRAIL_SECONDS  = 600
 TRAIL_BREAK_S  = 15            # a pause longer than this counts as this much
 TRAIL_TEAM_MAX = 240           # one team hunt counts at most this many seconds

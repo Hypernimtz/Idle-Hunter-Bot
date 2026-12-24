@@ -133,7 +133,7 @@ def test_tuning_costs_own_hunts_and_pays_two_percent_a_step():
     for level, tool in ((320, "Gravity Trap"), (940, "Cosmic RPG")):
         d = _rich(level=level, tool=tool, money=10 ** 12)
         base, spent, one = app.tool_hunt_money(U, tool), 0, app.one_hunt_money(U)
-        for i, hunts in enumerate((25, 50, 100, 200, 400)):
+        for i, hunts in enumerate(app.TUNE_HUNTS):
             before, price = d["money"], app.tune_price(U, tool)
             assert abs(price / (hunts * app.one_hunt_money(U)) - 1) < .01
             _tune(tool)
@@ -266,7 +266,7 @@ def test_a_trail_is_paid_once_a_day_in_a_finished_open_region():
     d = _veteran()
     assert app.trail_regions(U) == ["swamp", "forest"]
     price = app.trail_price(U)
-    assert abs(price / (20 * app.one_hunt_money(U)) - 1) < .01
+    assert abs(price / (app.TRAIL_HUNTS * app.one_hunt_money(U)) - 1) < .01
     for bad in (f"mtrail:buy:village:{price}:{U}", f"mtrail:buy:forest:0:{U}", f"mtrail:buy:forest:{price // 2}:{U}", f"mtrail:buy:nowhere:{price}:{U}"):
         _press(bad)
         assert d["money"] == 10 ** 9 and not d.get("mtrail"), bad
