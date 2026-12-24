@@ -34828,6 +34828,7 @@ _SW_INFO: dict[str, tuple[str, str, str, str]] = {
     "FEATURE_REMIND_ME":        ("screen", "Vote reminders", "No Remind me buttons, no vote DMs. Daily reminders that are on go on.", ""),
     "FEATURE_GUILD_WELCOME":    ("screen", "Hello card in a new server", "The bot says nothing when it is added.", ""),
     "FEATURE_OWNER_SCREEN":     ("screen", "For server owners", "The button is gone.", ""),
+    "FEATURE_JUMP_WARNING":     ("screen", "Warning: a lot of money at once", "No warnings in the staff channel.", ""),
     "FEATURE_ANALYTICS":        ("screen", "Counting", "Players notice nothing. The numbers in How it goes stop.", ""),
 }
 _SW_TODO = "New, nobody has checked yet if it is safe to switch while people play."
@@ -35203,7 +35204,7 @@ async def build_admin_today(admin_id: str) -> list:
              + (f"\n{emoji('warning')} Counting is switched off, so the numbers above stand still." if not FEATURE_ANALYTICS else "")
              + f"\n-# Running since <t:{int(_boot_ts)}:R> · code {_CODE_VERSION or '?'} · update v{ver} · counted <t:{int(got['ts'])}:R>. Testers are left out.")
     return _adm_panel(f"## {emoji('chart_with_upwards_trend')} How it goes\n{body}", [
-        _admin_row(_admin_btn("Errors", f"admin:errors:0:{a}", 1, "warning"), _admin_btn("New systems", f"admin:usage:0:{a}", 1, "sparkles"),
+        _admin_row(_admin_btn("Errors", f"admin:errors:0:{a}", 1, "warning"), _admin_btn("Who uses what", f"admin:usage:0:{a}", 1, "sparkles"),
                    _admin_btn("Money sources", f"insp:eco:money:{a}", 1, "money_bag"), _admin_btn("New players", f"admin:modal:funnel:{a}", 1)),
         _admin_row(_admin_btn("Refresh", f"admin:nav:today:{a}", emoji_key="refresh"), _admin_btn("Switches", f"admin:nav:switches:{a}", emoji_key="wrench"),
                    _admin_btn("◀ Overview", f"admin:home:{a}"))])
@@ -35434,6 +35435,58 @@ async def _adm_insp(interaction: discord.Interaction, parts: list[str], values: 
     elif what in _ADM_FORMS:
         await interaction.response.send_modal(AdminToolModal(a, what, arg))
     return True
+
+
+# ── SUDDEN MONEY ──────────────────────────────
+# A trick to make money shows as one player winning far more than hunting pays. Then one line goes to the staff status channel.
+FEATURE_JUMP_WARNING = _flag("FEATURE_JUMP_WARNING")
+ADM_JUMP_MONEY   = 2_000_000        # never warn below this ...
+ADM_JUMP_HOURS   = 48               # ... nor below what this many hours of hunting pay this player
+ADM_JUMP_GEMS    = 400
+ADM_JUMP_WINDOW  = 3600             # all of it within one hour
+ADM_JUMP_QUIET   = 12 * 3600        # one warning per player and currency in this time
+_adm_jump_told: dict[tuple[str, str], float] = {}
+
+
+async def adm_jump_check() -> int:
+    """Look at the last hour, warn about jumps. Returns how many warnings went out."""
+    now, sent = time.time(), 0
+    for k in [k for k, t in _adm_jump_told.items() if now - t > ADM_JUMP_QUIET]:
+        del _adm_jump_told[k]
+    jumps = await backend.admin_read(lambda c: backend.admin_jumps(c, now, ADM_JUMP_WINDOW, {"money": ADM_JUMP_MONEY, "gems": ADM_JUMP_GEMS}))
+    for uid, cur, won, by in jumps or []:
+        d = data.get(uid)
+        if d is None or d.get("is_tester") or uid in BOT_ADMIN_ID or (uid, cur) in _adm_jump_told:
+            continue
+        extra = ""
+        if cur == "money":
+            hour = max(1.0, hunt_income_per_min(uid) * 60)
+            if won < ADM_JUMP_HOURS * hour:
+                continue
+            extra = f" That is as much as **{won / hour:,.0f} hours** of hunting for them."
+        icon = _KIND_ICON[cur]
+        if await status_post(f"{emoji('warning')} A lot of {cur} at once",
+                             f"**{get_username(uid)}** (`{uid}`, level {d.get('level', 1):,}) got {icon} **{won:,}** in the last hour.{extra}\n"
+                             f"From: {', '.join(f'{s} {icon} {_short_num(n)}' for s, n in by[:4])}\n"
+                             f"-# It may be fine. To look: `/inspect`, find `{uid}`, What happened.", 0xF1C40F):
+            _adm_jump_told[(uid, cur)] = now
+            sent += 1
+    return sent
+
+
+@tasks.loop(minutes=10)
+async def jump_warning_task():
+    if not FEATURE_JUMP_WARNING:
+        return
+    try:
+        await adm_jump_check()
+    except Exception as e:
+        print("jump warning error:", e)
+
+@jump_warning_task.error
+async def _jwte(error): print("Jump warning task error:", error)
+
+_V2_BACKGROUND_TASKS.append(jump_warning_task)
 
 
 # ── the form behind every tool here, and the buttons ──

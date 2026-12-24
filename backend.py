@@ -3096,3 +3096,22 @@ def admin_event(conn, user_id: str, ref: str) -> tuple[dict | None, list[dict]]:
     near = [dict(zip(_ADMIN_ROW, r)) for sql in (_ADMIN_ECO, _ADMIN_ITEM) for r in conn.execute(
         sql + "AND created_at BETWEEN datetime(?, '-2 seconds') AND datetime(?, '+2 seconds') LIMIT 20", (str(user_id), row[1], row[1]))]
     return dict(zip(_ADMIN_ROW, row)), [r for r in near if r["ref"] != ref]
+
+
+def admin_jumps(conn, now: float, secs: float, least: dict[str, int]) -> list[tuple[str, str, int, list[tuple[str, int]]]]:
+    """[(player, currency, won in the last ``secs``, [(source, amount), biggest first])] for everybody over ``least``. A source
+    counts as a whole (the first word: "slots", "market", "gift"), so bets and what they win are one number."""
+    who: dict[tuple[str, str], dict[str, int]] = {}
+    for cur in least:
+        for uid, source, total in conn.execute(
+                "SELECT user_id, source, SUM(delta) FROM economy_log WHERE currency = ? AND created_at >= ? "
+                "AND source NOT LIKE 'admin%' GROUP BY user_id, source", (cur, _utc(now - secs))):
+            word = source.replace(":", " ").replace("_", " ").split(" ")[0]
+            by = who.setdefault((uid, cur), {})
+            by[word] = by.get(word, 0) + total
+    out = []
+    for (uid, cur), by in who.items():
+        won = sorted(((s, n) for s, n in by.items() if n > 0), key=lambda r: -r[1])
+        if sum(n for _s, n in won) >= least[cur]:
+            out.append((uid, cur, sum(n for _s, n in won), won))
+    return out

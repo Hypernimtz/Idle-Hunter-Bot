@@ -371,6 +371,54 @@ def test_the_error_pages_fit_with_a_lot_of_trouble():
     app._adm_errors.clear()
 
 
+# ── a lot of money at once ────────────────────────────────────
+
+def test_a_jump_warns_the_staff_once_and_normal_play_does_not():
+    _reset()
+    app._adm_jump_told.clear()
+    rich, poor, tester = "2001", "2002", "2003"
+    for u in (rich, poor, tester):
+        tr._mk_user(u, level=20)
+    app.data[tester]["is_tester"] = True
+    hour = app.hunt_income_per_min(rich) * 60
+    big = int(max(app.ADM_JUMP_MONEY, app.ADM_JUMP_HOURS * hour) + 10)
+    posts, old = [], app.status_post
+
+    async def post(title, body, color, **k):
+        posts.append(body)
+        return True
+    app.status_post = post
+
+    def put(uid, cur, delta, source, ago=60):
+        run(backend._pool.execute("INSERT INTO economy_log (user_id, currency, delta, source, balance_after, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+                                  (uid, cur, delta, source, backend._utc(time.time() - ago))))
+        run(backend._pool.commit())
+    try:
+        put(poor, "money", int(big * .9), "sell all")                     # under the line
+        put(poor, "money", big, "sell all", 2 * 3600)                     # too long ago
+        put(poor, "money", big * 5, "slots")                              # bets and wins cancel out
+        put(poor, "money", -big * 5, "slots")
+        put(poor, "money", big * 5, "admin grant")
+        put(tester, "money", big * 5, "sell all")
+        put(ADMIN, "gems", 10 ** 6, "vote")
+        put(poor, "gems", app.ADM_JUMP_GEMS - 1, "crate")
+        assert run(app.adm_jump_check()) == 0 and not posts, posts
+        put(rich, "money", big, "gift receive")
+        put(rich, "gems", app.ADM_JUMP_GEMS, "crate")
+        assert run(app.adm_jump_check()) == 2 and all(rich in p for p in posts)
+        assert "gift ◈" in posts[0] and "hours** of hunting" in posts[0]
+        assert run(app.adm_jump_check()) == 0 and len(posts) == 2          # not again
+        app._adm_jump_told[(rich, "gems")] -= app.ADM_JUMP_QUIET + 1
+        assert run(app.adm_jump_check()) == 1
+        app.FEATURE_JUMP_WARNING = False
+        app._adm_jump_told.clear()
+        run(app.jump_warning_task.coro())
+        assert len(posts) == 3
+    finally:
+        app.status_post, app.FEATURE_JUMP_WARNING = old, True
+        app._adm_jump_told.clear()
+
+
 # ── who may press ─────────────────────────────────────────────
 
 PRESSES = [f"admin:nav:switches:{ADMIN}", f"admin:swpage:hunt:{ADMIN}", f"admin:swpick:hunt:{ADMIN}",
