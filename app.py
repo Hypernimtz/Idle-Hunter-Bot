@@ -10676,7 +10676,7 @@ def explore_fire(user_id: str) -> dict:
     for c in (res or {}).get("catches", []):
         st.setdefault("bag", []).append({"name": c["animal"], "value": c["sell_value"], "perfect": bool(c.get("is_rare"))})
         lines.append(f"{emoji('target')} **You caught {animal_emoji(c['animal'])} {c['animal']}!** "
-                     f"◈ {c['sell_value']:,} · +{c['xp_earned']:,} XP · Walking bonus ×{c.get('explore_mult', 1):g}"
+                     f"◈ {c['sell_value']:,}" + (" with your Explore bonus" if c.get("explore_mult", 1) > 1 else "") + f" · +{c['xp_earned']:,} XP"
                      + (" · ✨ Perfect Catch" if c.get("is_rare") else "")
                      + (" · 🆕 **NEW SPECIES!**" if c.get("is_new_species")
                         else " · 🏆 Personal best!" if c.get("is_personal_best") else ""))
@@ -11832,6 +11832,10 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
     if over:
         news.append(_ex_summary(st))
     around = list(nearby)
+    if seen and not in_reach and not over:                  # nothing to shoot at yet: say how far the tool shoots
+        rng, near = tool_range(tool), min(_ex_dist(a["x"], a["y"], px, py) for a in seen)
+        around.append(f"-# Your **{tool}** reaches **{rng}** tile{'s' if rng != 1 else ''}. " + (
+            "Walk closer." if near > rng else "It can't hit from this side. Take a step."))
     if not nearby and not over:
         around.append("-# Nothing nearby — keep wandering.")
     sky = _ex_weather(st)
@@ -12714,7 +12718,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
             drop_line += "\n" + region_found_line(user_id, outcome["region_found"])
         if outcome.get("region_decor"):
             drop_line += f"\n-# 🏆 **Region complete!** You earned the {outcome['region_decor']} decoration for your profile."
-        bonus_note = (f" · Walking bonus ×{outcome['explore_mult']:g}"
+        bonus_note = (" · with your Explore bonus"
                       if outcome.get("explore") and outcome.get("explore_mult", 0) > ANIMAL_ENCOUNTER_REWARD_MULT else "")
         body = (
             f"### {ico} {name}: caught!\n"
@@ -15045,8 +15049,9 @@ def build_menu_components(user_id: str, display_name: str) -> list:
     else:
         (text, button), rest = _menu_goal(user_id), todo
     now = f"**Do this now**\n{text}"
-    if rest:
-        now += "\n-# Also ready: " + ", ".join(t[1] for t in rest[:4]) + "."
+    rest = [t for t in rest if t[2]["custom_id"] != button["custom_id"]][:5]        # every name here has its button below
+    ready = [{"type": 10, "content": "**Also ready:** " + ", ".join(t[1] for t in rest)},
+             {"type": 1, "components": [dict(t[2], style=1) for t in rest]}] if rest else []
     news = [f"-# {event_banner_line()}"] if get_active_event() else []
     if daily_theme_line(user_id):
         news.append(f"-# {daily_theme_line(user_id)}")
@@ -15066,6 +15071,7 @@ def build_menu_components(user_id: str, display_name: str) -> list:
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 10, "content": now},
         {"type": 1, "components": top},
+        *ready,
         *([{"type": 10, "content": "\n".join(news)}] if news else []),
         {"type": 1, "components": [_mbtn("Inventory", f"nav:inv:{user_id}", "inventory"), _mbtn("Shop", f"nav:shop:{user_id}", "shop"),
                                    _mbtn("World", f"nav:world:{user_id}", "earth")]},
@@ -16160,7 +16166,7 @@ def build_onboarding_components(user_id: str, tour: int | None = None) -> list:
         body = (
             f"# {emoji('bow')} IDLE HUNTER\n"
             "**1.** Hunt animals.\n**2.** Sell them for ◈ (money).\n**3.** Buy a better tool.\n\n"
-            "Press **Start Hunting**. You learn it in one minute."
+            "Press **Go!** You learn it in one minute."
         )
         rows = [{"type": 1, "components": [
             _onb_btn(user_id, "hunt", "Go!", 3, "bow"),
@@ -22009,7 +22015,8 @@ def _resolve_crate_reward(user_id: str, crate_name: str, earned_level: int | Non
     if reward["type"] == "temp_boost" and reward["stat"] == "sell":      # nobody can feel "+15%", so say what it is worth
         now_sell = get_total_boosts(user_id)["sell"] - reward["amount"]
         worth = hunt_income_per_min(user_id) * reward["minutes"] * reward["amount"] / (100 + max(0, now_sell))
-        reward["note"] = f"worth about ◈ {_short_num(worth)} if you keep hunting"
+        reward["note"] = (f"This is not money. For {reward['minutes']} minutes your animals sell for {reward['amount']}% more. "
+                          f"If you hunt all that time, you earn about ◈ {_short_num(worth)} more.")
 
     data[user_id]["stats"]["crates_opened"] = data[user_id]["stats"].get("crates_opened", 0) + 1
     _hp_result = hunters_path_maybe_complete(user_id)

@@ -103,6 +103,44 @@ def test_use_fresh_tracks_is_one_press_and_offers_a_hunt():
     assert _btns(card)[f"hunt:again:{U}"] == "Hunt"
 
 
+# ── 2. first screen, Home, Explore, crate ────────────────────
+def test_the_first_screen_names_its_own_button():
+    _user()
+    app.data[U]["onboarding"] = {"version": 2, "completed": False, "step": "intro", "starter_pack": None}
+    comps = app.build_onboarding_components(U)
+    said = re.search(r"Press \*\*(.+?)\*\*", _text(comps)).group(1)
+    assert said in _btns(comps).values()
+
+
+def test_home_has_a_button_for_everything_that_is_ready():
+    for path in (False, True):                                    # a beginner's step comes first, the rest is "also ready"
+        d = _user(30, last_daily_date="", tribe_inv="")
+        d["hunters_path"] = {} if path else {"completed": True}
+        d["quests"] = [{"completed": True, "claimed": False, "progress": 1, "target": 1, "description": "x", "xp_reward": 1}]
+        d["idle"].update(active=True, stacks=3, started_at=time.time() - 9 * 86400)
+        panel = app.build_menu_components(U, "Dora")
+        todo, cids = app.menu_todo(U), [c.get("custom_id") for c in _walk(panel) if c.get("type") == 2]
+        assert len(todo) >= 3 and "Also ready:" in _text(panel)
+        assert all(t[2]["custom_id"] in cids for t in todo), (cids, todo)
+        assert len(cids) == len(set(cids)) and sum(1 for c in _walk(panel) if "type" in c) <= 40
+
+
+def test_explore_says_how_far_the_tool_reaches():
+    _user(5, "Spear")
+    st = app._ex_state(U)
+    st.update(animals=[{"id": 1, "name": "House Sparrow", "x": st["x"] + 3, "y": st["y"], "clue": 0, "mood": "calm"}])
+    real = app._ex_visible
+    app._ex_visible = lambda s: list(s["animals"])
+    try:
+        text = _text(app.build_explore_components(U))
+        assert "out of reach" in text and f"Your **Spear** reaches **{app.tool_range('Spear')}** tile" in text and "Walk closer" in text
+        st["animals"][0]["x"] = st["x"] + 1
+        assert "reaches" not in _text(app.build_explore_components(U))
+    finally:
+        app._ex_visible = real
+    assert "Walking bonus" not in open(app.__file__, encoding="utf-8").read()
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())
