@@ -427,7 +427,7 @@
   {
     "key": "2026-12-better-for-servers",
     "title": "Better for servers",
-    "message": "• The weekly server goal now counts hunts, up to 30 a day for each hunter. It starts with the next week.\n• `/leaderboard` opens on your server and shows how much you need to pass the next hunter.\n• `/help` starts with the 6 things you need first.\n• Friendly duels are open from level 1. Until level 5 they are practice.\n• **Show Off** your first Rare animal, your first Epic animal and every finished region.\n• Do you manage a server? Press **For server owners** in `/help`. You can start a drop with your own game money there."
+    "message": "• The weekly server goal now counts hunts, up to 30 a day for each hunter. It starts with the next week.\n• `/leaderboard` opens on your server and shows how much you need to pass the next hunter.\n• `/help` starts with the 6 things you need first.\n• Friendly duels are open from level 1. Until level 5 they are practice.\n• **Show Off** your first Rare animal, your first Epic animal and every finished region.\n• Did something of yours get lost? We can now see what happened and give it back.\n• Do you manage a server? Press **For server owners** in `/help`. You can start a drop with your own game money there."
   },
   {
     "key": "2026-12-open-all-crates",
