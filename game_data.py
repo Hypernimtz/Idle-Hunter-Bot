@@ -4963,7 +4963,7 @@ QUEST_TEMPLATES = [
     {
         "id":          "catch_any",
         "description": "Catch **{count}** animals (any kind).",
-        "icon":        emoji('collection'),
+        "icon":        emoji('bow'),
         "stat":        "animals_caught",
         "base_count":  15,
         "base_xp":     500,

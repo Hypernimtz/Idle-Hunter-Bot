@@ -6907,8 +6907,8 @@ IDLE_VISITORS = [("Old Marta the trapper", "swaps a tale for a bandage"), ("Pip 
                  ("Rook the wandering cook", "stirs a pot and leaves a scent lure"), ("Sister Wren the herbalist", "presses a herb poultice into your hand"),
                  ("Big Ned the fisher", "pays in silver for a place by the fire")]
 IDLE_DECORATIONS = [(1, f"{emoji('fire')} Campfire"), (3, f"{emoji('idle_camp')} Second Tent"), (6, "🏮 Lanterns"), (10, "🚩 Camp Banner"), (15, "🪑 Storyteller's Bench")]
-_IDLE_AWAY_LINES = ["Your hunters spotted something unusual overnight.", "A quiet stretch — the hunters sharpened their tools.",
-                    "The hunters swapped stories by the fire while the haul grew.", "Tracks crossed the camp at dawn; nobody can say whose."]
+_IDLE_AWAY_LINES = ["Your hunters saw something strange in the night.", "It was quiet. The hunters cared for their tools.",
+                    "The hunters told stories by the fire.", "In the morning there were tracks in the camp. Nobody knows whose."]
 
 
 def camp_look_line(user_id: str) -> str:
