@@ -369,8 +369,17 @@ LOTTERY_CHANNEL_ID    = 1505064052391673958
 # ─────────────────────────────────────────────
 # Every V2 system is gated so a broken piece can be switched off from the host
 # env without reverting code. Default ON; set e.g. FEATURE_TRACKING=0 to disable.
+# /bot, Switches can change one while the bot runs: that is kept in config.json (save_config) and wins over the env.
+try:
+    with open("config.json", encoding="utf-8") as _f:
+        _flag_saved = {k: v for k, v in (json.load(_f).get("features") or {}).items() if isinstance(v, dict) and "on" in v}
+except (OSError, ValueError, AttributeError):
+    _flag_saved = {}                       # flag -> {"on", "by", "ts", "why"}
+_flag_normal: dict[str, bool] = {}         # every flag there is -> what the env (or the code) says
+
 def _flag(name: str, default: str = "1") -> bool:
-    return os.getenv(name, default).strip() not in ("0", "false", "False", "no", "off", "")
+    _flag_normal[name] = os.getenv(name, default).strip() not in ("0", "false", "False", "no", "off", "")
+    return bool(_flag_saved[name]["on"]) if name in _flag_saved else _flag_normal[name]
 
 FEATURE_ANALYTICS        = _flag("FEATURE_ANALYTICS")
 FEATURE_ONBOARDING_V2    = _flag("FEATURE_ONBOARDING_V2")
@@ -4329,6 +4338,7 @@ def save_config():
         },
         "updates": UPDATE,
         "season_banner_url": globals().get("SEASON_BANNER_URL", ""),
+        "features": _flag_saved,
     })
 
 def load_config() -> dict:
@@ -22881,6 +22891,8 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
         return True
     if a == "admin" and b in ("modal", "act"):
         return True
+    if a in ("admin", "insp") and b == "aform":      # the forms of the ADMIN TOOLS block
+        return True
     if a == "updadm" and b in ("add", "edit"):
         return True
     if a == "announce":
@@ -23210,6 +23222,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if not is_admin(interaction):
             await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Admins only.", 0xE74C3C)
             return
+        if await _adm_component(interaction, parts, values):          # the ADMIN TOOLS block
+            return
         admin_id = parts[-1]
         kind     = parts[1] if len(parts) > 1 else "home"
         arg      = parts[2] if len(parts) > 3 else ""
@@ -23251,8 +23265,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 await smart_update_v2(interaction, build_admin_panel(admin_id, "events", note))
                 return
             if arg == "stop":
-                stop_active_event()
                 admin_audit(admin_id, "event_stop", active_event_key() or "?")
+                stop_active_event()
                 await smart_update_v2(interaction, build_admin_panel(
                     admin_id, "events", "`⏹️` Event stopped."))
                 return
@@ -33767,6 +33781,9 @@ def build_admin_panel(admin_id: str, section: str = "home", note: str = "") -> l
             f"-# 👥 {len(data):,} users · 🏕️ {len(tribe_data):,} tribe{'s' if len(tribe_data) != 1 else ''} · 🔨 {banned:,} banned\n\n"
             "Pick a section above to change a player (it asks for their ID), or use a button."})
         blocks.append(_admin_row(
+            _admin_btn("Switches", f"admin:nav:switches:{a}", 1, emoji_key="wrench"),
+        ))
+        blocks.append(_admin_row(
             _admin_btn("Events", f"admin:nav:events:{a}", 1, emoji_key="party_popper"),
             _admin_btn("Maintenance", f"admin:nav:maint:{a}", 1, emoji_key="wrench"),
             _admin_btn("Server Info", f"admin:nav:info:{a}", 1, emoji_key="bar_chart"),
@@ -34750,6 +34767,262 @@ async def admin_cmd(interaction: discord.Interaction):
 
 _add_staff_command(admin_cmd)
 
+# ═════════════════════════════════════════════
+# ADMIN TOOLS  ·  what the admin was missing (rework/admin_day.md)
+#   /bot: Switches (a system off and on while the bot runs), How it goes (players, money, errors, speed)
+#   /inspect, a player: What happened, Give back, Traded with, Write to them, their tribe
+#   a warning in the staff channel when one player gets a lot at once
+# Every button and form here goes through _adm_component / _adm_insp / AdminToolModal, and each of them checks the
+# admin right itself.
+# ═════════════════════════════════════════════
+
+# ── SWITCHES ──────────────────────────────────
+# flag -> (page, name, what players notice when it is off, why it is NOT offered: "" = safe to switch at any moment).
+# A flag that is missing here shows up as "not checked yet" and can't be switched. Before you add one, make sure that
+# (1) the code reads it when it is used, not only when the bot starts, and (2) nobody loses anything in the middle of it.
+_SW_PAGES = {"hunt": "Hunting", "social": "Together", "reward": "Rewards", "screen": "Screens and messages"}
+_SW_INFO: dict[str, tuple[str, str, str, str]] = {
+    "FEATURE_EXPLORE":          ("hunt", "Explore Mode", "Hunt is the quick hunt for everybody. An open map waits until it is back.", ""),
+    "FEATURE_EXPLORE_WALK":     ("hunt", "Explore: long walks", "One arrow press is one step.", ""),
+    "FEATURE_TRIP_BACK":        ("hunt", "Explore: go on or new trip", "The map just opens again after a break.", ""),
+    "FEATURE_HALLOWEEN":        ("hunt", "Halloween Land", "The region closes. Players there are back in their own region.", ""),
+    "FEATURE_TRACKING":         ("hunt", "Tracking a Mythical", "A Mythical starts the fight at once. Trails that are open go on.", ""),
+    "FEATURE_TRACK_CLUES":      ("hunt", "Tracking: clues", "The scene no longer changes which move is right.", ""),
+    "FEATURE_BIOME_RULES":      ("hunt", "Region rules", "Every region plays the same in tracking and fights.", ""),
+    "FEATURE_GEAR_ROLES":       ("hunt", "Tool roles", "Quiet, power and capture tools are just tools.", ""),
+    "FEATURE_ANIMAL_COMBAT":    ("hunt", "Dangerous animals", "No new animal fights. Fights that are open go on.", ""),
+    "FEATURE_WORLD_CONDITIONS": ("hunt", "Region weather", "The bonuses of all regions stop at once.", ""),
+    "FEATURE_WORLD_SIGHTINGS":  ("hunt", "Sightings", "No sightings. The time of a running one goes on.", ""),
+    "FEATURE_REGION_FOUND":     ("hunt", "Region finished line", "No line when all animals of a region are found.", ""),
+    "FEATURE_ONBOARDING_V2":    ("hunt", "Tutorial", "", "Whoever joins while it is off never gets the tutorial and the starter pack."),
+    "FEATURE_HUNTERS_PATH":     ("hunt", "Beginner Track", "", "Whoever joins while it is off loses the Beginner Track for good."),
+    "FEATURE_TEAM_HUNT":        ("social", "Team Hunt", "Running hunts end now. Everybody is paid for what was caught.", ""),
+    "FEATURE_GOT_AWAY":         ("social", "The one that got away", "No new ones. Fights that are open go on.", ""),
+    "FEATURE_HELP_FRIEND":      ("social", "Help in a fight", "No Help button on Mythical fights.", ""),
+    "FEATURE_CROWN":            ("social", "Crowns", "Nobody wins or loses a crown.", ""),
+    "FEATURE_STOP_BY":          ("social", "Stop by at a camp", "Nobody can help at a camp.", ""),
+    "FEATURE_EXPEDITIONS":      ("social", "Tribe expeditions", "Running ones wait. Their time is added again when you switch it on.", ""),
+    "FEATURE_SERVER_GOALS":     ("social", "Server goals", "Hunts do not count for the weekly goal.", ""),
+    "FEATURE_GOAL_ON_CARDS":    ("social", "Server goal on hunt cards", "The goal still counts, hunt cards do not show it.", ""),
+    "FEATURE_JOIN_IN":          ("social", "Play too", "No Play too button. A new player who presses a button of somebody else gets the normal answer.", ""),
+    "FEATURE_SHARE_CARDS":      ("social", "Show Off", "No Show Off buttons.", ""),
+    "FEATURE_SHARE_FIRSTS":     ("social", "Show Off for firsts", "Show Off only for the big things.", ""),
+    "FEATURE_OWN_DROPS":        ("social", "Drops by server owners", "No new ones. A running drop goes on and pays.", ""),
+    "FEATURE_REFERRALS":        ("social", "Referrals", "No codes. Friends who qualify now are paid when it is on again.", ""),
+    "FEATURE_SEASON":           ("reward", "Season", "No season tasks and no claiming. Rewards wait. The season end stays the same.", ""),
+    "FEATURE_DAILY_GIFT":       ("reward", "Daily gift", "The daily has no gift to pick. A gift that waits can still be picked.", ""),
+    "FEATURE_PACKED_CRATES":    ("reward", "Packed crates", "No items on top. The first crate of a new player is an ordinary one.", ""),
+    "FEATURE_HUNT_CLAIM":       ("reward", "Claim on the hunt card", "Quests are claimed in the quest screen.", ""),
+    "FEATURE_CLAIM_BOTH":       ("reward", "One Claim all", "Quests and season rewards are claimed one after the other.", ""),
+    "FEATURE_BIG_BET_CHECK":    ("reward", "Big bet question", "Big bets are played without asking again.", ""),
+    "FEATURE_AUTO_EVENTS":      ("reward", "Events start by themselves", "Only you start events. A running event goes on.", ""),
+    "FEATURE_EVENT_CARRY":      ("reward", "Story events: choices count later", "A choice has no effect on later scenes.", ""),
+    "FEATURE_QUIET_CHAT":       ("screen", "Quiet chat", "Menu, help and settings are public again.", ""),
+    "FEATURE_RETURN_CARD":      ("screen", "Welcome back line", "No line about what waits after a day away.", ""),
+    "FEATURE_REMIND_ME":        ("screen", "Vote reminders", "No Remind me buttons, no vote DMs. Daily reminders that are on go on.", ""),
+    "FEATURE_GUILD_WELCOME":    ("screen", "Hello card in a new server", "The bot says nothing when it is added.", ""),
+    "FEATURE_OWNER_SCREEN":     ("screen", "For server owners", "The button is gone.", ""),
+    "FEATURE_ANALYTICS":        ("screen", "Counting", "Players notice nothing. The numbers in How it goes stop.", ""),
+}
+_SW_TODO = "New, nobody has checked yet if it is safe to switch while people play."
+
+
+def _sw_info(name: str) -> tuple[str, str, str, str]:
+    return _SW_INFO.get(name) or ("screen", name.replace("FEATURE_", "").replace("_", " ").capitalize(), "", _SW_TODO)
+
+
+def _sw_on(name: str) -> bool:
+    return bool(globals().get(name))
+
+
+def _sw_names(page: str) -> list[str]:
+    new = [f for f in _flag_normal if f not in _SW_INFO and f.startswith("FEATURE_")]
+    return [n for n in [*_SW_INFO, *new] if n in _flag_normal and _sw_info(n)[0] == page]
+
+
+def _adm_panel(body: str, rows: list, color: int = ADMIN_ACCENT) -> list:
+    return [{"type": 17, "accent_color": color, "spoiler": False, "components": [
+        {"type": 10, "content": body[:3800]}, {"type": 14, "divider": True, "spacing": 1}, *rows]}]
+
+
+def _sw_changed_line(name: str) -> str:
+    rec = _flag_saved.get(name)
+    return f"by <@{rec.get('by', '?')}> <t:{int(rec.get('ts', 0))}:R>: {_clip(str(rec.get('why', '')), 80)}" if rec else ""
+
+
+def build_admin_switches(admin_id: str, page: str = "hunt", note: str = "") -> list:
+    a = admin_id
+    page = page if page in _SW_PAGES else "hunt"
+    names = _sw_names(page)
+    lines = []
+    for n in names:
+        _p, label, _off, locked = _sw_info(n)
+        lines.append(f"{emoji('green_ball') if _sw_on(n) else emoji('red_ball')} **{label}**" + (" 🔒" if locked else "")
+                     + (f"\n-# Switched {'on' if _sw_on(n) else 'off'} {_sw_changed_line(n)}" if n in _flag_saved else ""))
+    others = [_sw_info(n)[1] for n in _flag_saved if n in _flag_normal and n not in names]
+    body = (f"## {emoji('wrench')} Switches: {_SW_PAGES[page]}\n" + (f"{note}\n\n" if note else "")
+            + "Something is broken? Switch it off here. It works at once and stays after a restart.\n\n" + "\n".join(lines)
+            + (f"\n\n-# Changed on other pages: {', '.join(others)}" if others else "")
+            + ("\n-# 🔒 can't be switched while people play. Open it to see why." if any(_sw_info(n)[3] for n in names) else ""))
+    return _adm_panel(body, [
+        {"type": 1, "components": [{"type": 3, "custom_id": f"admin:swpick:{page}:{a}", "placeholder": "Open one", "min_values": 1, "max_values": 1,
+            "options": [{"label": _sw_info(n)[1][:100], "value": n, "description": ("On" if _sw_on(n) else "Off") + (", locked" if _sw_info(n)[3] else "")}
+                        for n in names][:25]}]},
+        _admin_row(*[_admin_btn(label, f"admin:swpage:{p}:{a}", 1 if p == page else 2) for p, label in _SW_PAGES.items()]),
+        _admin_row(_admin_btn("◀ Overview", f"admin:home:{a}"))])
+
+
+def build_admin_switch_card(admin_id: str, name: str) -> list:
+    a, on = admin_id, _sw_on(name)
+    page, label, off_text, locked = _sw_info(name)
+    body = (f"## {emoji('green_ball') if on else emoji('red_ball')} {label} is {'on' if on else 'off'}\n"
+            + (f"**While it is off:** {off_text}\n" if off_text else "")
+            + (f"🔒 **You can't switch this here.** {locked}\nIt can be set in `token.env`: `{name}={0 if on else 1}`, then restart the bot.\n" if locked else "")
+            + (f"-# Switched {_sw_changed_line(name)}\n" if name in _flag_saved else "")
+            + f"-# Normal: {'on' if _flag_normal.get(name) else 'off'} · `{name}`")
+    return _adm_panel(body, [_admin_row(
+        *([] if locked else [_admin_btn("Switch it off" if on else "Switch it on", f"admin:aform:{'off' if on else 'on'}-{name}:{a}", 4 if on else 3)]),
+        _admin_btn("◀ Switches", f"admin:swpage:{page}:{a}"))])
+
+
+async def _sw_team_hunt(on: bool, _rec: dict | None) -> str:
+    """Off: every running hunt ends the way it does when nobody presses any more, and is paid."""
+    n = 0
+    for p in ([] if on else [p for p in list(_teams.values()) if p["phase"] in ("plan", "busy")]):
+        if p["rounds"]:
+            _tm_bank_field(p)
+        _tm_over(p, "Team Hunt is closed for now. You keep what you caught.")
+        await _tm_finish(p)
+        n += 1
+    return f"{n} running hunt{'s' if n != 1 else ''} ended and paid." if n else ""
+
+
+async def _sw_expeditions(on: bool, rec: dict | None) -> str:
+    """On again: the time it was off is given back."""
+    if not on or not rec:
+        return ""
+    n, since, secs = 0, float(rec.get("ts", 0)), time.time() - float(rec.get("ts", 0))
+    for name, td in list(tribe_data.items()):
+        exp = td.get("expedition")
+        if isinstance(exp, dict) and not exp.get("done"):
+            hit = _shift_expiry(exp, "ends_ts", since, secs)
+            if _shift_expiry(exp, "vote_ends_ts", since, secs) or hit:
+                backend.mark_tribes_dirty(name)
+                n += 1
+    return f"{n} expedition{'s' if n != 1 else ''} got the lost time back." if n else ""
+
+
+async def _sw_vote_reminder(on: bool, _rec: dict | None) -> str:
+    """The setting is in a list that is made when the bot starts."""
+    at = next((i for i, s in enumerate(SETTINGS) if s[1] == "vote_dm"), None)
+    if on and at is None:
+        SETTINGS.insert(next((i + 1 for i, s in enumerate(SETTINGS) if s[1] == "daily_dm"), len(SETTINGS)), _VOTE_DM_SETTING)
+    elif not on and at is not None:
+        SETTINGS.pop(at)
+    return ""
+
+_VOTE_DM_SETTING = next((s for s in SETTINGS if s[1] == "vote_dm"),
+                        ("Messages to you", "vote_dm", "ballot_box", "Vote reminder", "A DM when you can vote again. At most one every 12 hours."))
+_SW_HOOKS = {"FEATURE_TEAM_HUNT": _sw_team_hunt, "FEATURE_EXPEDITIONS": _sw_expeditions, "FEATURE_REMIND_ME": _sw_vote_reminder}
+
+
+def _sw_start_loops(name: str) -> None:
+    """These loops are only started with the bot when their switch is on. (They all do nothing while it is off.)"""
+    loop = {"FEATURE_WORLD_CONDITIONS": "world_condition_task", "FEATURE_WORLD_SIGHTINGS": "world_sighting_task",
+            "FEATURE_AUTO_EVENTS": "automatic_event_scheduler", "FEATURE_REMIND_ME": "vote_reminder_task"}.get(name)
+    task = globals().get(loop) if loop else None
+    if task is not None and not task.is_running():
+        task.start()
+
+
+async def adm_switch(name: str, on: bool, admin_id: str, why: str) -> str:
+    """Switch one system now, remember it for the next start and write it down. Returns what to tell the admin."""
+    if name not in _flag_normal or _sw_info(name)[3]:
+        return f"{emoji('cross_mark')} That one can't be switched here."
+    label = _sw_info(name)[1]
+    if _sw_on(name) == on:
+        return f"{emoji('check_mark')} **{label}** was already {'on' if on else 'off'}."
+    rec = _flag_saved.pop(name, None)
+    if on != _flag_normal[name]:                       # back to normal needs no note, the admin log has it
+        _flag_saved[name] = {"on": on, "by": str(admin_id), "ts": int(time.time()), "why": why[:200]}
+    globals()[name] = on
+    save_config()
+    admin_audit(admin_id, "switch_on" if on else "switch_off", f"{name}: {why[:200]}")
+    more = ""
+    try:
+        if on:
+            _sw_start_loops(name)
+        if name in _SW_HOOKS:
+            more = await _SW_HOOKS[name](on, rec)
+    except Exception:
+        logger.exception("switch %s: the follow-up failed", name)
+        more = f"{emoji('warning')} Not everything that was running could be closed. Look at the errors in **How it goes**."
+    return f"{emoji('check_mark')} **{label}** is {'on' if on else 'off'} now. {more}".strip()
+
+
+# ── the form behind every tool here, and the buttons ──
+
+# what -> (title, [(label, placeholder, required, max length, long text)])
+_ADM_FORMS = {
+    "on":  ("Switch it on",  [("Why? (for the admin log)", "e.g. fixed in the last update", True, 200, False)]),
+    "off": ("Switch it off", [("Why? (for the admin log)", "e.g. the map does not open", True, 200, False)]),
+}
+
+
+class AdminToolModal(_V2Modal, title="Admin"):
+    def __init__(self, admin_id: str, what: str, arg: str):
+        title, fields = _ADM_FORMS[what]
+        super().__init__(title=title)
+        self.admin_id, self.what, self.arg = str(admin_id), what, arg
+        self.inputs = [discord.ui.TextInput(label=l, placeholder=p, required=r, max_length=m,
+                                            style=discord.TextStyle.paragraph if long else discord.TextStyle.short) for l, p, r, m, long in fields]
+        for i in self.inputs:
+            self.add_item(i)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not _adm_ok(interaction, self.admin_id):
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Admins only.", 0xE74C3C)
+            return
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+        v = [(i.value or "").strip() for i in self.inputs]
+        await smart_update_v2(interaction, await _adm_submit(self.admin_id, self.what, self.arg, v))
+
+
+async def _adm_submit(a: str, what: str, arg: str, v: list[str]) -> list:
+    """One filled-in form (the admin right is already checked) -> the screen to show."""
+    note = await adm_switch(arg, what == "on", a, v[0])
+    return build_admin_switches(a, _sw_info(arg)[0], note)
+
+
+def _adm_ok(interaction, admin_id: str) -> bool:
+    """The one who pressed is an admin, and it is their own panel."""
+    return is_admin(interaction) and str(interaction.user.id) == str(admin_id)
+
+
+async def _adm_component(interaction: discord.Interaction, parts: list[str], values: list) -> bool:
+    """The admin:... buttons of the screens in this block. False = not one of them."""
+    kind, arg, a = parts[1] if len(parts) > 1 else "", parts[2] if len(parts) > 3 else "", parts[-1]
+    if kind == "navsel" or kind == "nav":
+        arg = (values[0] if values else "") if kind == "navsel" else arg
+        kind = {"switches": "swpage"}.get(arg, "")
+        arg = "hunt"
+    if kind not in ("swpage", "swpick", "aform"):
+        return False
+    if not _adm_ok(interaction, a):
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Admins only.", 0xE74C3C)
+    elif kind == "aform":
+        what, _, rest = arg.partition("-")
+        await interaction.response.send_modal(AdminToolModal(a, what, rest))
+    elif kind == "swpick" and values and values[0] in _flag_normal:
+        await smart_update_v2(interaction, build_admin_switch_card(a, values[0]))
+    else:
+        await smart_update_v2(interaction, build_admin_switches(a, arg))
+    return True
+
+_ADMIN_SECTIONS.insert(1, ("switches", "wrench", "Switches", "Switch a broken system off, and on again"))
+_ADMIN_SECTION_LABEL["switches"] = f"{emoji('wrench')} Switches"
+
 # ─────────────────────────────────────────────
 # AUTOSAVE & TASKS
 # ─────────────────────────────────────────────
@@ -34979,7 +35252,7 @@ async def _drte(error): print("Daily reminder task error:", error)
 
 @tasks.loop(minutes=5)
 async def vote_reminder_task():
-    if _data_loaded_ok and not _lock_lost:
+    if FEATURE_REMIND_ME and _data_loaded_ok and not _lock_lost:
         await send_vote_reminders()
 
 @vote_reminder_task.error
