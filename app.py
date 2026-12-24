@@ -35652,7 +35652,7 @@ from game_data import RARITY_PICK_WEIGHT, TEAM_FIELD_SEEDS
 FEATURE_TEAM_HUNT = _flag("FEATURE_TEAM_HUNT")
 TEAM_MAX          = 4
 TEAM_MAX_PEOPLE   = 8               # different people in one trip, counting those who left again
-TEAM_ROUNDS       = (7, 7, 8)       # rounds per field
+TEAM_ROUNDS       = (8, 8, 8)       # rounds per field
 TEAM_REACH        = 3               # every tool hits this far
 TEAM_NOTICE       = 2               # an animal runs when a hunter is this close
 TEAM_ROUND_S      = float(os.getenv("TEAM_ROUND_S", "12"))
@@ -35663,8 +35663,8 @@ TEAM_CLOCK_PAD    = 3               # the card counts down to when the next pict
 TEAM_IDLE_END_S   = 300             # nobody pressed for this long: the trip ends and is paid
 TEAM_CHANNEL_MAX, TEAM_BOT_MAX, TEAM_START_GAP_S = 2, 8, 20
 # rings per animal by number of people; the last one of field 3 is the big animal. 1 = alone with the dog
-TEAM_ANIMALS = {1: ((1, 1), (1, 1, 2), (1, 2)), 2: ((1, 1, 2), (1, 1, 2), (1, 2, 2)),
-                3: ((1, 1, 2, 2), (1, 1, 2, 2), (1, 2, 3)), 4: ((1, 1, 2, 2), (1, 1, 2, 2, 2), (1, 2, 2, 3))}
+TEAM_ANIMALS = {1: ((1, 1), (1, 1, 2), (1, 2)), 2: ((1, 1, 2), (1, 1, 2), (1, 1, 2)),
+                3: ((1, 1, 1, 2), (1, 1, 2, 2), (1, 2, 3)), 4: ((1, 1, 2, 2), (1, 1, 2, 2, 2), (1, 2, 2, 3))}
 TEAM_RARITIES = {"one": ("common", "uncommon"), "two": ("uncommon", "rare"), "big": ("rare", "epic", "legendary")}
 TEAM_ROLES = {
     "quiet":   ("🤫", "Quiet", "You can go one step nearer than the others. Your shots scare nobody."),
@@ -36413,7 +36413,7 @@ def _tm_text_field(p: dict) -> str:
 # Everybody earns minutes of their OWN Explore (M), so a level 5 and a level 900 can hunt together and nobody carries
 # anybody: money = Explore's money per minute x M. A field with two people is worth more minutes than one with the dog.
 
-TEAM_PAY = {True: (5.0, 60), False: (2.7, 28)}      # with friends / with the dog: (minutes for 3 full fields, seconds a field takes)
+TEAM_PAY = {True: (5.0, 60), False: (2.85, 28)}      # with friends / with the dog: (minutes for 3 full fields, seconds a field takes)
 TEAM_PAY_FLOOR = .4                                  # the part of a field's pay that is for hunting at all; the rest is for the animals
 TEAM_PAY_CEILING = {True: 1.5, False: 1.18}          # never more than this many Explore minutes per real minute
 TEAM_BOOST_MATE, TEAM_BOOST_TRIP, TEAM_BOOST_TRIP_MAX, TEAM_BOOST_NEW, TEAM_BOOST_MAX = 10, 2, 10, 10, 40
@@ -37010,7 +37010,9 @@ def _tm_let_in(p: dict) -> None:
     joining, p["joining"] = p["joining"], []
     for u, name in joining:
         if u in data and _team_of.get(u) == p["id"] and len(_tm_active(p)) < TEAM_MAX:
+            back = u in p["hunters"]
             _tm_enter(p, u, name)
+            p["news"] = [n for n in p["news"] if n != _tm_sat_line(name)] + [f"👋 **{name}** is {'back' if back else 'here'}."]
 
 
 def _tm_step(p: dict) -> None:
@@ -37028,12 +37030,12 @@ def _tm_step(p: dict) -> None:
     if p["field"] == 2:
         _tm_over(p)
         return
-    news, left = p["news"], p["fields"][-1]["left"]
+    left = p["fields"][-1]["left"]
     p["field"] += 1
     p["seats"] = {}                                                      # after the first field a free place is for anyone
     _tm_let_in(p)
     _tm_new_field(p)
-    p["news"] = news + ([f"💨 {left} animal{'s' if left != 1 else ''} got away."] if left else []) + [
+    p["news"] = p["news"] + ([f"💨 {left} animal{'s' if left != 1 else ''} got away."] if left else []) + [
         f"✅ Field {p['field']} is done. This is field {p['field'] + 1}."]
     p["field_t0"] = time.time()
 

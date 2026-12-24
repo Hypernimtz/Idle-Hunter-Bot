@@ -1132,9 +1132,9 @@ def test_a_friend_who_stops_pressing_does_not_hold_the_others_up():
             await _press(dc, p, A, "stay")
             assert p["rounds"] == 2 and app._tm_active(p) == [A], "a press after the end of the clock plays the round"
             assert any("sits down" in n for n in p["news"]) and "sits down" in _text(dc.log[-1].comps)
-            # said even when a lot happened, and when the field ends in the same round
             await _press(dc, p, B, "stay")
-            await _press(dc, p, B, "stay") if B not in app._tm_active(p) else None
+            assert "sits down" not in " ".join(p["news"]) and "**Name2** is back." in " ".join(p["news"])
+            # said even when a lot happened, and when the field ends in the same round
             p["hunters"][B]["miss"], p["round"] = 1, app.TEAM_ROUNDS[0]
             n = len(p["st"]["animals"])
             p["hunters"][A]["act"], p["hunters"][B]["act"] = ["stay"], None
