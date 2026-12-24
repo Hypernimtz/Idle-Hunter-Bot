@@ -13,6 +13,7 @@ lottery.json
 runtime_state.json
 admin_actions.log
 bot_errors.log
+deleted_players/
 *.tmp
 
 # Python

@@ -34495,15 +34495,17 @@ async def _admin_apply_action(op: str, params: dict, admin_id: str) -> tuple[str
                            f"{gems:,}. Prestige count unchanged (no prestige given); badges, titles, tribe and trophies were kept.")
     if op == "delete_account":
         try:
-            if why := await adm_forget_player(target):
+            name = get_username(target)
+            if why := await adm_forget_player(target, str(params.get("why", ""))):
                 return sec, f"{emoji('warning')} {why}"
         except Exception as e:
             logger.exception("delete_account failed")
             return "danger", f"{emoji('warning')} Not everything of <@{target}> could be deleted, press it again: {e}"
-        admin_audit(admin_id, "delete_account", target)
-        return "danger", (f"{emoji('trash')} Deleted everything stored about `{target}`."
+        admin_audit(admin_id, "delete_account", f"{target} ({name}): {str(params.get('why', ''))[:200]}")
+        return "danger", (f"{emoji('trash')} Deleted everything stored about **{name}** (`{target}`)."
                           + (" They are banned, so only the ban stays." if target in data else " They start fresh if they play again.")
-                          + "\n-# Older backups still have it, for about 14 days. The list of admin actions keeps the ID.")
+                          + f"\n-# To bring them back: section Deleted players, for {ADM_DELETED_DAYS} days. Older backups have them as long. "
+                            "The list of admin actions keeps the ID.")
 
     if op == "ban":
         days, reason = params["days"], params["reason"]
@@ -34756,9 +34758,9 @@ class AdminUserIdModal(_V2Modal):
             "reset_account":   (f"`♻️` **RESET <@{target}>** — level, money, gear, biome, materials and all boosts "
                                 f"are wiped and gems are capped at {RESET_GEM_CAP}. Prestige is NOT changed. "
                                 f"Badges, titles, tribe and trophies are kept. Cannot be undone."),
-            "delete_account":  (f"{emoji('trash')} **DELETE <@{target}>**: account, tribe place, market offers and history. "
+            "delete_account":  (f"{emoji('trash')} **DELETE {get_username(target)}** (<@{target}>, `{target}`): account, tribe place, market offers and history. "
                                 f"Their tribe gets a new leader if they lead it. A ban stays. "
-                                f"If they use the bot again they start from zero. Cannot be undone."),
+                                f"If they use the bot again they start from zero. You are asked once more."),
         }
         await _admin_stage(interaction, self.admin_id, self.op,
                            {"target": target}, summaries.get(self.op, "…"))
@@ -34915,6 +34917,7 @@ _SW_INFO: dict[str, tuple[str, str, str, str]] = {
     "FEATURE_REMIND_ME":        ("screen", "Vote reminders", "No Remind me buttons, no vote DMs. Daily reminders that are on go on.", ""),
     "FEATURE_GUILD_WELCOME":    ("screen", "Hello card in a new server", "The bot says nothing when it is added.", ""),
     "FEATURE_OWNER_SCREEN":     ("screen", "For server owners", "The button is gone.", ""),
+    "FEATURE_PICTURES":         ("screen", "Pictures and look shop", "Text instead of pictures, no look shop. Bought looks are kept.", ""),
     "FEATURE_JUMP_WARNING":     ("screen", "Warning: a lot of money at once", "No warnings in the staff channel.", ""),
     "FEATURE_ANALYTICS":        ("screen", "Counting", "Players notice nothing. The numbers in How it goes stop.", ""),
 }
@@ -35567,6 +35570,7 @@ async def adm_jump_check() -> int:
 
 @tasks.loop(minutes=10)
 async def jump_warning_task():
+    await asyncio.to_thread(_adm_deleted_list)            # throws old copies of deleted players away
     if not FEATURE_JUMP_WARNING:
         return
     try:
@@ -35673,10 +35677,80 @@ def _adm_scrub_id(x, uid: str):
     return x
 
 
-async def adm_forget_player(uid: str) -> str:
-    """Delete a player for good: account, tribe place, market, lottery and every log that holds the ID. "" = done, else why not."""
+ADM_DELETED_DIR  = "deleted_players"
+ADM_DELETED_DAYS = 14                    # as long as the backups on the Raspberry Pi (tools/pi_backup.py) hold the player anyway
+
+
+def _adm_deleted_file(stem: str) -> str:
+    return os.path.join(ADM_DELETED_DIR, f"{stem}.json") if re.fullmatch(r"\d+-\d+", stem) else ""
+
+
+def _adm_deleted_list() -> list[dict]:
+    """The deleted players that can still be brought back, newest first. Throws away the copies that are too old. (Reads files: run it in a thread.)"""
+    out = []
+    try:
+        names = os.listdir(ADM_DELETED_DIR)
+    except OSError:
+        return []
+    for name in names:
+        stem, ext = os.path.splitext(name)
+        path = _adm_deleted_file(stem)
+        if not path or ext != ".json":
+            continue
+        try:
+            if int(stem.split("-")[0]) < time.time() - ADM_DELETED_DAYS * 86400:
+                os.remove(path)
+                continue
+            with open(path, encoding="utf-8") as f:
+                b = json.load(f)
+            out.append({"stem": stem, **{k: b[k] for k in ("uid", "name", "ts", "why", "level", "money", "tribe")}})
+        except (OSError, ValueError, KeyError):
+            print(f"deleted player copy {name} failed to load")
+    return sorted(out, key=lambda b: -b["ts"])
+
+
+async def _adm_copy_player(uid: str, stem: str, gone: str, tribe: list, why: str) -> None:
+    """Everything needed to bring this player back, in one file. Their market offers go back in the bags and lottery tickets,
+    refunds and prizes become money, because deleting takes them out of the market and the lottery. Raises if it can't be written."""
+    d = json.loads(json.dumps(data[uid]))
+    for lst in [l for l in _market.values() if l["seller"] == uid]:
+        bag = d.setdefault(_MARKET_KIND_BAG.get(lst["kind"], "crate_inv"), {})
+        bag[lst["item"]] = int(bag.get(lst["item"], 0)) + int(lst["qty"])
+        if lst["kind"] == "crate" and "lv" in lst:
+            have = d.setdefault("crate_lv", {}).setdefault(lst["item"], {})
+            for lv, n in lst["lv"].items():
+                have[lv] = have.get(lv, 0) + n
+    owed = int(lottery_data.get("tickets", {}).get(uid, 0)) * LOTTERY_TICKET_COST
+    owed += int((lottery_data.get("pending_refunds") or {}).get("amounts", {}).get(uid, 0))
+    prize = lottery_data.get("pending_payout") or {}
+    owed += int(prize["amount"]) if str(prize.get("winner", "")) == uid else 0
+    d["money"] = d.get("money", 0) + owed
+    copy = {"uid": uid, "name": get_username(uid), "ts": int(time.time()), "why": why, "level": d.get("level", 1), "money": d["money"],
+            "tribe": tribe, "gone": gone, "user": d, "rows": await backend.user_rows(uid)}
+
+    def write():
+        os.makedirs(ADM_DELETED_DIR, exist_ok=True)
+        _write_text(_adm_deleted_file(stem), json.dumps(copy))
+    await asyncio.to_thread(write)
+
+
+async def adm_forget_player(uid: str, why: str = "") -> str:
+    """Delete a player: account, tribe place, market, lottery and every log that holds the ID. A copy to bring them back is
+    written first; without it nothing is deleted. "" = done, else why not."""
     if _fd_staked(uid) or uid in _team_of:
         return f"<@{uid}> is in a {'Trail Standoff' if _fd_staked(uid) else 'Team Hunt'}. Wait for it to end, then delete."
+    ts, gone = int(time.time()), f"deleted:{secrets.token_hex(6)}"
+    while os.path.exists(_adm_deleted_file(f"{ts}-{uid}")):      # never write over an older copy
+        ts += 1
+    stem = f"{ts}-{uid}"
+    tribe = [data[uid].get("tribe"), tribe_role_of(uid, data[uid].get("tribe") or "")] if uid in data else []
+    if uid in data:
+        try:
+            async with user_transaction(uid):
+                await _adm_copy_player(uid, stem, gone, tribe, why)
+        except Exception:
+            logger.exception("copy of a player to delete failed")
+            return "No copy of the player could be written, so **nothing was deleted**. Is the disk full?"
     if uid in data and (name := data[uid].get("tribe")) in tribe_data:
         rest = [u for u, _role in tribe_roster(name) if u != uid and u in data]
         ok, why = await _tribe_leave(uid, name, rest[0] if rest and tribe_role_of(uid, name) == "leader" else None)
@@ -35685,6 +35759,7 @@ async def adm_forget_player(uid: str) -> str:
     ban = dict((data.get(uid) or {}).get("ban") or {})
     if uid in data:
         async with user_transaction(uid):                       # nothing parked may wait for them if they play again
+            await _adm_copy_player(uid, stem, gone, tribe, why)     # again: they may have played since
             await market_purge_for_reset(uid)
             lottery_forget(uid)
             _bj_state.pop(uid, None)
@@ -35693,7 +35768,7 @@ async def adm_forget_player(uid: str) -> str:
     _inv_touched.pop(uid, None)
     _inv_shadow.pop(uid, None)
     await _backend_delete_user(uid)
-    await backend.forget_user(uid)
+    await backend.forget_user(uid, gone)
     for name in [n for n, td in tribe_data.items() if uid in json.dumps(td)]:
         async with tribe_only_transaction(name):
             td = tribe_data.get(name)
@@ -35718,12 +35793,91 @@ async def adm_forget_player(uid: str) -> str:
     return ""
 
 
+def build_admin_delete(admin_id: str, uid: str) -> list:
+    """The second question before a player is deleted. The form behind the button wants the name."""
+    a, d = admin_id, data.get(uid) or {}
+    return _adm_panel(f"## {emoji('trash')} Really delete {get_username(uid)}?\n**{get_username(uid)}** (`{uid}`)\n"
+                      f"Level {d.get('level', 1):,}, prestige {d.get('prestige', 0)}, ◈ {d.get('money', 0):,}, {d.get('gems', 0):,} gems, "
+                      f"tribe {d.get('tribe') or 'none'}, joined {d.get('joined_date', '?')}\n\n"
+                      f"To go on, press Delete and type the name. For **{ADM_DELETED_DAYS} days** you can bring them back: "
+                      f"`/bot`, Deleted players. After that they are gone.", [
+        _admin_row(_admin_btn("Delete", f"admin:aform:del-{uid}:{a}", 4, "trash"), _admin_btn("Keep the player", f"admin:nav:danger:{a}"))], 0xE74C3C)
+
+
+async def build_admin_deleted(admin_id: str, note: str = "") -> list:
+    a, gone = admin_id, (await asyncio.to_thread(_adm_deleted_list))[:25]
+    lines = [f"<t:{b['ts']}:R> **{b['name']}** (`{b['uid']}`), level {b['level']:,}" + (f": {_clip(b['why'], 80)}" if b["why"] else "") for b in gone]
+    menu = [{"type": 1, "components": [{"type": 3, "custom_id": f"admin:dpick:0:{a}", "placeholder": "Bring a player back", "min_values": 1, "max_values": 1,
+             "options": [{"label": _clip(f"{b['name']}, level {b['level']}", 100), "value": b["stem"],
+                          "description": f"{b['uid']}, deleted {_fmt_dur(max(0, time.time() - b['ts']))} ago"} for b in gone]}]}] if gone else []
+    return _adm_panel(f"## {emoji('trash')} Deleted players\n" + (f"{note}\n\n" if note else "") + (_clip("\n".join(lines), 3300) or "Nobody.")
+                      + f"\n\n-# A copy is kept for {ADM_DELETED_DAYS} days, then it is gone.", [*menu, _admin_row(_admin_btn("◀ Overview", f"admin:home:{a}"))])
+
+
+async def build_admin_undelete(admin_id: str, stem: str) -> list:
+    a = admin_id
+    b = next((b for b in await asyncio.to_thread(_adm_deleted_list) if b["stem"] == stem), None)
+    if b is None:
+        return await build_admin_deleted(a, f"{emoji('warning')} That copy is gone.")
+    now = data.get(b["uid"])
+    return _adm_panel(f"## Bring {b['name']} back?\n**{b['name']}** (`{b['uid']}`), level {b['level']:,}, ◈ {b['money']:,}\n"
+                      f"Deleted <t:{b['ts']}:R>" + (f": {b['why']}" if b["why"] else "")
+                      + "\n\nThey get everything back as it was. Market offers are in their bag, lottery tickets are money."
+                      + (f" They join **{b['tribe'][0]}** again if it has room" + (", but do not lead it." if b["tribe"][1] == "leader" else ".")
+                         if b["tribe"] and b["tribe"][0] else "")
+                      + (f"\n{emoji('warning')} They have a new account (level {now.get('level', 1):,}). It is replaced. A copy of it is kept here too." if now else ""), [
+        _admin_row(_admin_btn("Bring them back", f"admin:aform:undel-{stem}:{a}", 3), _admin_btn("◀ Back", f"admin:nav:deleted:{a}"))], 0xF1C40F)
+
+
+async def adm_bring_back(stem: str, admin_id: str, why: str) -> str:
+    if not why:
+        return f"{emoji('cross_mark')} Write down why."
+    path = _adm_deleted_file(stem)
+
+    def read():
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    try:
+        b = await asyncio.to_thread(read)
+    except (OSError, ValueError):
+        return f"{emoji('warning')} That copy is gone."
+    uid = b["uid"]
+    if uid in data:                                             # what they have now is deleted the same way, with its own copy
+        if no := await adm_forget_player(uid, "replaced by an older copy"):
+            return f"{emoji('warning')} {no}"
+    if not os.path.exists(path):                                # pressed twice: the other one did it
+        return f"{emoji('warning')} That copy is gone."
+    data[uid] = {**backend.migrate_user_dict(b["user"]), "tribe": None}
+    init_user(uid)
+    async with user_transaction(uid):
+        mark_user_dirty(uid)
+    await backend.bring_back_user(uid, b["rows"], b["gone"])
+    os.remove(path)
+    note, (name, role) = "", (b["tribe"] or [None, None])
+    if name:
+        async with user_tribe_transaction(uid, name):
+            td = tribe_data.get(name)
+            if td is None or len(tribe_roster(name)) >= int(td.get("max_members", 5)) or data[uid].get("tribe"):
+                note = f" Their tribe **{name}** is full or gone, so they are in no tribe."
+            else:
+                _tribe_join_recruit(td, uid)
+                if role != "recruit":                           # they were past the first day already; somebody else may lead now
+                    td["roles"]["recruits"].remove(uid)
+                    td["roles"]["officer" if role == "officer" else "members"].append(uid)
+                data[uid]["tribe"] = name
+    admin_audit(admin_id, "bring_back", f"{uid} ({b['name']}), deleted {backend._utc(b['ts'])}: {why[:200]}")
+    return f"{emoji('check_mark')} **{b['name']}** is back.{note}"
+
+
 # ── the form behind every tool here, and the buttons ──
 
 # what -> (title, [(label, placeholder, required, max length, long text)])
 _ADM_FORMS = {
     "on":  ("Switch it on",  [("Why? (for the admin log)", "e.g. fixed in the last update", True, 200, False)]),
     "off": ("Switch it off", [("Why? (for the admin log)", "e.g. the map does not open", True, 200, False)]),
+    "del": ("Delete this player", [("Type the player's name (or ID)", "Exactly as on the screen before", True, 100, False),
+                                   ("Why? (for the admin log)", "e.g. the player asked for it", True, 200, False)]),
+    "undel": ("Bring this player back", [("Why? (for the admin log)", "e.g. deleted the wrong one", True, 200, False)]),
     "trname": ("New tribe name", [("The new name", "2 to 32 characters", True, 32, False), ("Why? (for the admin log)", "e.g. rude name", True, 200, False)]),
     "trtext": ("Clear the tribe text", [("Why? (for the admin log)", "e.g. rude text", True, 200, False)]),
     "msg": ("Write to this player", [("They see it at their next command", "Short and friendly", True, 240, True)]),
@@ -35754,6 +35908,15 @@ class AdminToolModal(_V2Modal, title="Admin"):
 
 async def _adm_submit(a: str, what: str, arg: str, v: list[str]) -> list:
     """One filled-in form (the admin right is already checked) -> the screen to show."""
+    if what == "del":
+        if v[0].casefold() not in (get_username(arg).casefold(), arg):
+            return build_admin_panel(a, "danger", f"{emoji('cross_mark')} That is not the name of **{get_username(arg)}**. Nothing was deleted.")
+        if not v[1]:
+            return build_admin_panel(a, "danger", f"{emoji('cross_mark')} Write down why. Nothing was deleted.")
+        section, note = await _admin_apply("delete_account", {"target": arg, "why": v[1]}, a)
+        return build_admin_panel(a, section, note)
+    if what == "undel":
+        return await build_admin_deleted(a, await adm_bring_back(arg, a, v[0]))
     if what in ("trname", "trtext"):
         uid, _, name = arg.partition("-")
         note = await (adm_tribe_rename(name, v[0], a, v[1]) if what == "trname" else adm_tribe_text(name, a, v[0]))
@@ -35777,11 +35940,15 @@ def _adm_ok(interaction, admin_id: str) -> bool:
 async def _adm_component(interaction: discord.Interaction, parts: list[str], values: list) -> bool:
     """The admin:... buttons of the screens in this block. False = not one of them."""
     kind, arg, a = parts[1] if len(parts) > 1 else "", parts[2] if len(parts) > 3 else "", parts[-1]
+    if kind == "confirm" and (_admin_pending.get(arg) or {}).get("op") == "delete_account" and _adm_ok(interaction, a):
+        if _admin_pending[arg]["admin_id"] == a:                # the first yes: now the second question
+            await smart_update_v2(interaction, build_admin_delete(a, _admin_pending.pop(arg)["params"]["target"]))
+            return True
     if kind == "navsel" or kind == "nav":
         arg = (values[0] if values else "") if kind == "navsel" else arg
-        kind = {"switches": "swpage", "today": "today"}.get(arg, "")
+        kind = {"switches": "swpage", "today": "today", "deleted": "deleted"}.get(arg, "")
         arg = "hunt"
-    if kind not in ("swpage", "swpick", "aform", "today", "errors", "usage"):
+    if kind not in ("swpage", "swpick", "aform", "today", "errors", "usage", "deleted", "dpick"):
         return False
     if not _adm_ok(interaction, a):
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Admins only.", 0xE74C3C)
@@ -35790,6 +35957,10 @@ async def _adm_component(interaction: discord.Interaction, parts: list[str], val
         await interaction.response.send_modal(AdminToolModal(a, what, rest))
     elif kind == "swpick" and values and values[0] in _flag_normal:
         await smart_update_v2(interaction, build_admin_switch_card(a, values[0]))
+    elif kind == "deleted":
+        await smart_update_v2(interaction, await build_admin_deleted(a))
+    elif kind == "dpick":
+        await smart_update_v2(interaction, await build_admin_undelete(a, values[0] if values else ""))
     elif kind == "today":
         await smart_update_v2(interaction, await build_admin_today(a))
     elif kind == "errors":
@@ -35802,7 +35973,9 @@ async def _adm_component(interaction: discord.Interaction, parts: list[str], val
 
 _ADMIN_SECTIONS[1:1] = [("today", "chart_with_upwards_trend", "How it goes", "Players, money, errors and speed today"),
                         ("switches", "wrench", "Switches", "Switch a broken system off, and on again")]
-_ADMIN_SECTION_LABEL.update(today=f"{emoji('chart_with_upwards_trend')} How it goes", switches=f"{emoji('wrench')} Switches")
+_ADMIN_SECTIONS.append(("deleted", "trash", "Deleted players", "Bring one back"))
+_ADMIN_SECTION_LABEL.update(today=f"{emoji('chart_with_upwards_trend')} How it goes", switches=f"{emoji('wrench')} Switches",
+                            deleted=f"{emoji('trash')} Deleted players")
 
 # ─────────────────────────────────────────────
 # AUTOSAVE & TASKS
@@ -39159,7 +39332,7 @@ async def team_task():
 
 
 @team_task.error
-async def _tmte(error): print("Team hunt task error:", error)
+async def _tehe(error): print("Team hunt task error:", error)
 
 
 def _tm_saved() -> dict:

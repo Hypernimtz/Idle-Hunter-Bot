@@ -515,8 +515,28 @@ def _everywhere(uid):
     return run(go())
 
 
-def test_deleting_a_player_leaves_nothing_behind():
+def _dump():
+    """All rows of the tables beside users and tribes."""
+    async def go():
+        out = {}
+        for flush in (backend.flush_item_buffer, backend.flush_economy_buffer, backend.flush_analytics_buffer):
+            await flush()
+        for t, by in (("item_log", "id"), ("analytics_events", "id"), ("guild_contributions", "user_id"), ("referral_codes", "user_id"),
+                      ("referrals", "code"), ("economy_log", "id"), ("economy_user_totals", "user_id")):
+            async with backend._pool.execute(f"SELECT * FROM {t} ORDER BY {by}") as c:
+                out[t] = [tuple(r) for r in await c.fetchall()]
+        return out
+    return run(go())
+
+
+def _no_copies():
+    import shutil
+    shutil.rmtree(app.ADM_DELETED_DIR, ignore_errors=True)
+
+
+def test_deleting_a_player_leaves_nothing_behind_and_can_be_undone():
     _reset()
+    _no_copies()
     app.tribe_data.clear()
     app._adm_errors.clear()
     friend = "223456789012345678"
@@ -546,6 +566,13 @@ def test_deleting_a_player_leaves_nothing_behind():
             pass
     run(fill())
     assert len(_everywhere(BIG)) >= 6
+    app.data[BIG].update(money=5000, crate_inv={"Rare Crate": 1}, crate_lv={"Rare Crate": {"1": 1}}, level=40)
+    app._market["L1"] = {"id": "L1", "seller": BIG, "kind": "crate", "item": "Rare Crate", "qty": 2, "price": 5, "lv": {"3": 2},
+                         "created_ts": 0, "expires_ts": 0}
+    old_lottery = dict(app.lottery_data)
+    app.lottery_data.clear()
+    app.lottery_data.update(tickets={BIG: 3}, pool=30_000)
+    before = _dump()
     try:
         sec, note = run(app._admin_apply("delete_account", {"target": BIG}, ADMIN))
         assert "Deleted everything" in note and "start fresh" in note, note
@@ -563,11 +590,95 @@ def test_deleting_a_player_leaves_nothing_behind():
                 return a, await c.fetchall()
         assert run(sums()) == ([(42,)], [(1,)])                           # the sums stay right
         run(backend.referral_undelivered())
+        assert "L1" not in app._market and not app.lottery_data["tickets"]
+
+        tr._mk_user(BIG, money=1, level=2)                                # they start again, then the owner undoes it
+        with Desk() as k:
+            t = k.press(f"admin:nav:deleted:{ADMIN}")
+            _check(k.h.panels[-1])
+            stem = app._adm_deleted_list()[0]["stem"]
+            assert stem in t and BIG in t
+            t = k.press(f"admin:dpick:0:{ADMIN}", [stem])
+            _check(k.h.panels[-1])
+            assert "new account (level 2)" in t and "Pack" in t and app.data[BIG]["level"] == 2
+            k.press(f"admin:aform:undel-{stem}:{ADMIN}")
+            assert "is back" in k.fill("wrong player")
+            assert k.log[-1][1] == "bring_back" and "wrong player" in k.log[-1][2]
+            assert "copy is gone" in k.fill("again")                       # once only
+            _check(k.h.panels[-1])
+        d = app.data[BIG]
+        assert d["level"] == 40 and d["money"] == 5000 + 3 * app.LOTTERY_TICKET_COST
+        assert d["crate_inv"] == {"Rare Crate": 3} and d["crate_lv"] == {"Rare Crate": {"1": 1, "3": 2}}
+        assert d["tribe"] == "Pack" and app.tribe_role_of(BIG, "Pack") == "member" and app.tribe_role_of(friend, "Pack") == "leader"
+        after = _dump()
+        for t in ("item_log", "guild_contributions", "referral_codes", "referrals"):
+            assert after[t] == before[t], t
+        assert set(before["economy_log"]) <= set(after["economy_log"]) and set(before["analytics_events"]) <= set(after["analytics_events"])
+        assert {r[2]: r[3] for r in after["economy_user_totals"]} == {BIG: 40, "deleted": 2}
+        assert [b["level"] for b in app._adm_deleted_list()] == [2]       # the small new account has a copy of its own
     finally:
         run(backend._pool.execute("DELETE FROM referrals"))
         run(backend._pool.execute("DELETE FROM guild_contributions"))
+        run(backend._pool.execute("DELETE FROM referral_codes"))
         run(backend._pool.commit())
+        app._market.pop("L1", None)
+        app.lottery_data.clear()
+        app.lottery_data.update(old_lottery)
         app._adm_errors.clear()
+
+
+def test_deleting_asks_twice_and_wants_the_name():
+    _reset()
+    _no_copies()
+    tr._mk_user(BIG, username="Sam Smith", money=77)
+    with Desk() as k:
+        k.press(f"admin:act:danger:{ADMIN}", ["delete_account"])
+        k.modals[-1].uid_in._value = BIG
+        k.h.panels.clear()
+        run(k.modals[-1].on_submit(tr.FakeInteraction(ADMIN, "x")))
+        t = k.text()
+        assert "Sam Smith" in t and BIG in app.data
+        token = next(iter(app._admin_pending))
+        t = k.press(f"admin:confirm:{token}:{ADMIN}")                      # the first yes
+        _check(k.h.panels[-1])
+        assert "Really delete Sam Smith" in t and "77" in t and BIG in app.data
+        k.press(f"admin:confirm:{token}:{ADMIN}")
+        assert BIG in app.data
+        k.press(f"admin:aform:del-{BIG}:{ADMIN}")
+        assert "Nothing was deleted" in k.fill("Sam", "asked") and BIG in app.data
+        assert "Nothing was deleted" in k.fill("Sam Smith", " ") and BIG in app.data
+        assert not k.log and app._adm_deleted_list() == []
+        assert "Deleted everything" in k.fill("sam smith", "asked for it") and BIG not in app.data
+        assert k.log == [(ADMIN, "delete_account", f"{BIG} (Sam Smith): asked for it")]
+    assert app._adm_deleted_list()[0]["name"] == "Sam Smith"
+
+
+def test_without_a_copy_nothing_is_deleted_and_old_copies_go():
+    _reset()
+    _no_copies()
+    app.tribe_data.clear()
+    tr._mk_user(BIG)
+    tr._mk_tribe("Alone", BIG)
+    old = app._write_text
+
+    def full(path, *a, **k):
+        if app.ADM_DELETED_DIR in path:
+            raise OSError("disk full")
+        return old(path, *a, **k)
+    app._write_text = full
+    try:
+        _sec, note = run(app._admin_apply("delete_account", {"target": BIG}, ADMIN))
+    finally:
+        app._write_text = old
+    assert "nothing was deleted" in note and BIG in app.data and app.data[BIG]["tribe"] == "Alone" and "Alone" in app.tribe_data
+    run(app._admin_apply("delete_account", {"target": BIG}, ADMIN))
+    assert BIG not in app.data and "Alone" not in app.tribe_data
+    stem = app._adm_deleted_list()[0]["stem"]
+    aged = f"{int(time.time()) - app.ADM_DELETED_DAYS * 86400 - 60}-{BIG}"
+    os.rename(app._adm_deleted_file(stem), app._adm_deleted_file(aged))
+    assert app._adm_deleted_list() == [] and not os.listdir(app.ADM_DELETED_DIR)
+    for bad in ("../config", "1-2/../../x", "", "abc"):
+        assert app._adm_deleted_file(bad) == "" and "copy is gone" in run(app.adm_bring_back(bad, ADMIN, "x"))
 
 
 def test_deleting_does_not_lift_a_ban_or_hurt_a_running_game():
@@ -592,7 +703,8 @@ def test_deleting_does_not_lift_a_ban_or_hurt_a_running_game():
 PRESSES = [f"admin:nav:switches:{ADMIN}", f"admin:swpage:hunt:{ADMIN}", f"admin:swpick:hunt:{ADMIN}",
            f"admin:aform:off-FEATURE_CROWN:{ADMIN}", f"admin:nav:today:{ADMIN}", f"admin:errors:0:{ADMIN}", f"admin:usage:0:{ADMIN}",
            f"insp:what:{OTHER}:0:{ADMIN}", f"insp:gback:{OTHER}:{ADMIN}", f"insp:aform:msg-{OTHER}:{ADMIN}", f"insp:aform:back-{OTHER}-e1:{ADMIN}",
-           f"insp:aform:op-{OTHER}:{ADMIN}", f"insp:tribe:{OTHER}:{ADMIN}", f"insp:aform:trname-{OTHER}:{ADMIN}", f"insp:aform:trtext-{OTHER}:{ADMIN}"]
+           f"insp:aform:op-{OTHER}:{ADMIN}", f"insp:tribe:{OTHER}:{ADMIN}", f"insp:aform:trname-{OTHER}:{ADMIN}", f"insp:aform:trtext-{OTHER}:{ADMIN}",
+           f"admin:nav:deleted:{ADMIN}", f"admin:dpick:0:{ADMIN}", f"admin:aform:del-{OTHER}:{ADMIN}", f"admin:aform:undel-1-1:{ADMIN}"]
 
 
 # ── what happened to a player ─────────────────────────────────

@@ -3117,16 +3117,67 @@ def admin_jumps(conn, now: float, secs: float, least: dict[str, int]) -> list[tu
     return out
 
 
-async def forget_user(user_id: str) -> None:
+_USER_TABLES = ("item_log", "analytics_events", "guild_contributions", "referral_codes", "economy_user_totals")
+
+
+async def user_rows(user_id: str) -> dict:
+    """Everything the tables outside `users` hold about a player, for bring_back_user."""
+    uid = str(user_id)
+
+    def work(conn):
+        conn.row_factory = sqlite3.Row
+        out = {t: [dict(r) for r in conn.execute(f"SELECT * FROM {t} WHERE user_id = ?", (uid,))] for t in _USER_TABLES}
+        out["referrals"] = [dict(r) for r in conn.execute("SELECT * FROM referrals WHERE referred_id = ? OR referrer_id = ?", (uid, uid))]
+        out["economy_log"] = [list(r) for r in conn.execute("SELECT id, user_id, COALESCE(detail, '') FROM economy_log WHERE user_id = ? OR detail LIKE ?",
+                                                            (uid, f"%{uid}%"))]
+        return out
+    return await admin_read(work) or {}
+
+
+async def bring_back_user(user_id: str, rows: dict, gone: str) -> None:
+    """Undo forget_user with what user_rows saved before it. ``gone``: the stand-in name forget_user was given."""
+    uid = str(user_id)
+    if _pool is None:
+        return
+
+    def work(conn):
+        def put(table, row):
+            cols = [c[1] for c in conn.execute(f"PRAGMA table_info({table})") if c[1] in row]
+            conn.execute(f"INSERT OR IGNORE INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", [row[c] for c in cols])
+        conn.execute("SAVEPOINT back")
+        try:
+            for table in _USER_TABLES:
+                for row in rows.get(table, []):
+                    put(table, row)
+            for row in rows.get("economy_user_totals", []):
+                conn.execute("UPDATE economy_user_totals SET earned = earned - ?, spent = spent - ? WHERE user_id = 'deleted' AND currency = ? AND source = ?",
+                             (row["earned"], row["spent"], row["currency"], row["source"]))
+            for row in rows.get("referrals", []):
+                key = gone if row["referred_id"] == uid else row["referred_id"]
+                if conn.execute("DELETE FROM referrals WHERE referred_id = ? AND ? IN (referred_id, referrer_id)", (key, gone)).rowcount:
+                    put("referrals", row)
+            for rid, owner, detail in rows.get("economy_log", []):
+                conn.execute("UPDATE economy_log SET user_id = CASE WHEN user_id = 'deleted' THEN ? ELSE user_id END, detail = ? WHERE id = ?",
+                             (owner, detail, rid))
+            conn.execute("RELEASE back")
+            conn.commit()
+        except BaseException:
+            conn.execute("ROLLBACK TO back")
+            conn.execute("RELEASE back")
+            raise
+    await _pool._execute(work, _pool._conn)
+
+
+async def forget_user(user_id: str, gone: str = "") -> None:
     """Take a deleted player out of every table. What the game needs as a sum (money made, invited friends) stays without
-    the player's ID."""
+    the player's ID; ``gone`` stands in for it among the invited friends."""
     uid = str(user_id)
     await flush_economy_buffer()
     await flush_item_buffer()
     await flush_analytics_buffer()
     if _pool is None:
         return
-    gone = f"deleted:{os.urandom(6).hex()}"
+    gone = gone or f"deleted:{os.urandom(6).hex()}"
 
     def work(conn):
         conn.execute("SAVEPOINT forget")
