@@ -793,7 +793,7 @@ def test_menu_uses_registry_icons_not_literals():
     # 🏹 / 🎯 / 📬 have custom art in the registry; the menu must use it.
     for glyph in ("🏹", "🎯", "📬", "📦"):
         assert glyph not in blob or glyph in game_data.EMOJI.values(), glyph
-    assert game_data.EMOJI["bow"] in blob and game_data.EMOJI["target"] in blob
+    assert json.dumps(game_data.emoji_partial("bow")) in blob and game_data.EMOJI["target"] in blob
 
 
 def test_text_default_glyphs_get_emoji_presentation():

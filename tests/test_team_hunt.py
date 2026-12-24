@@ -288,7 +288,7 @@ def test_fire_now_names_everybody_who_can_and_nobody_who_pressed():
     p["hunters"][B]["act"] = None
     assert "P1 and P2: press" in app._tm_hint(p)
     lines = [app._tm_plan_line(p, u) for u in (A, C)]
-    assert lines[0].startswith("⏳") and lines[1].startswith("✅") and "ready" in lines[1]
+    assert lines[0].startswith(app.emoji('cooldown')) and lines[1].startswith(app.emoji('check_mark')) and "ready" in lines[1]
 
 
 # ── fields ───────────────────────────────────────────────────

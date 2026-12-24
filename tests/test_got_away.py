@@ -225,7 +225,7 @@ def test_ask_for_help_tell_everyone_and_thanks():
         assert c.out[0][0] == "private" and "You get your boot back" in c.out[0][1]
         thanks = _button(c.out[0][1], "Say thanks")
         c.click(JAY, thanks)
-        assert [n["t"] for n in mika["inbox"]] == ["🙏 **jay** says thanks for the boot!"]
+        assert [n["t"] for n in mika["inbox"]] == ["**jay** says thanks for the boot!"]
         assert "already said thanks" in c.click(JAY, thanks)[0][1] and len(mika["inbox"]) == 1
         c.click(DUY, f"loose:thanks:{MIKA}:{JAY}")                                # not theirs to press
         assert len(mika["inbox"]) == 1
