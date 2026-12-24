@@ -14729,7 +14729,11 @@ def ga_line(user_id: str, panel: list) -> list:
     mark_user_dirty(user_id)
     comps = panel[-1]["components"]
     at = next((i for i, x in enumerate(comps) if x.get("type") == 1), len(comps))
-    return [*panel[:-1], {**panel[-1], "components": [*comps[:at], ui_section(line, btn), *comps[at:]]}]
+    new = {**panel[-1], "components": [*comps[:at], ui_section(line, btn), *comps[at:]]}
+    tag = _pic_tag_box.get()
+    if tag and tag["box"] is panel[-1]:        # the picture of this catch belongs to the new card now
+        _pic_tag_box.set({**tag, "box": new})
+    return [*panel[:-1], new]
 
 
 def _loose_line(user_id: str) -> tuple | None:
@@ -14998,12 +15002,20 @@ def _crown_news_line(user_id: str) -> tuple | None:
     if freed:
         line += f"\n-# You can hold {CROWN_MAX_HELD} crowns at once, so the {BIOME_NAMES[freed]} is free again."
     elif not d.get("_crown_known"):
-        line += "\n-# The rarest animal of the day holds its region. A crown pays nothing, it is only for glory. New crowns every day."
+        line += "\n-# The rarest animal of the day holds its region. New crowns every day. It pays no money."
+    if FEATURE_PICTURES and (d.get("crowns") or {}).get("n", 0) == 1 and not freed:
+        return (line + "\n-# Your first crown brings a banner for your profile: **Royal Red**!",
+                _mbtn("Wear it", f"looks:wear:royal:{user_id}", "look_shop"), _crown_seen(user_id, told, biome, ts))
+    return line, None, _crown_seen(user_id, told, biome, ts)
 
+
+def _crown_seen(user_id: str, told: dict, biome: str, ts: float):
+    """What to remember once the line about a won crown is on screen."""
     def seen():
+        d = data[user_id]
         d["_crown_new"], d["_crown_known"] = None, True
         d["_crown_told"] = {**told, "won": {**told["won"], biome: ts}}
-    return line, None, seen
+    return seen
 
 
 def _crown_other_line(user_id: str) -> tuple | None:
@@ -16047,7 +16059,7 @@ def _profile_tab_rows(active: str, target_id: str, viewer_id=None) -> list:
                                    _b("records", "Records"), _b("log", "Hunt log")]},
         {"type": 1, "components": [_b("leaderboard", "Rankings"), _b("inventory", "Bag"),
                                    *([] if _viewing_other(target_id, viewer_id) else [_b("session", "Session")]),
-                                   *([{"type": 2, "style": 2, "label": "Look", "emoji": emoji_partial("palette"), "custom_id": f"looks:open:banner:{target_id}"}]
+                                   *([{"type": 2, "style": 2, "label": "Look", "emoji": emoji_partial("look_shop"), "custom_id": f"looks:open:banner:{target_id}"}]
                                      if FEATURE_PICTURES and not _viewing_other(target_id, viewer_id) else []),
                                    {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"),
                                     "custom_id": f"nav:menu:{nav_id}"}]},
@@ -28857,8 +28869,7 @@ def season_progress(user_id: str, stat: str, amount: int = 1, *, absolute: bool 
         t["progress"] = min(t["target"], t["progress"] + max(0, int(amount)))
         if t["progress"] >= t["target"]:
             t["done"], t["claimed"] = True, False
-            st["notes"] = (st.get("notes", []) + [f"{SEASON_PASS['emoji']} Season task done: {t['desc']}. "
-                                                  f"Get **+{t['xp']} Season XP** in `/season`."
+            st["notes"] = (st.get("notes", []) + [f"{SEASON_PASS['emoji']} Season task done! **+{t['xp']} Season XP** waits in `/season`."
                                                   + first_time(user_id, "season", " Season tasks are small extra goals. "
                                                                "Season XP brings you free rewards.")])[-SEASON_NOTES_MAX:]
     mark_user_dirty(user_id)
@@ -38146,7 +38157,7 @@ def _tm_new_field(p: dict, rng=random, seed: int | None = None) -> None:
                                                                                                [a["name"] for a in p["st"]["animals"]] + [p.get("rival")])
         p["st"]["animals"].append({"id": i + 1, "name": name, "x": spots[i][0], "y": spots[i][1], "need": need, "pts": need, "big": big,
                                    "held": 0, "mood": "calm", "by": None})
-    p.update(round=1, got=0, max=sum(needs), rounds=0, caught=[])
+    p.update(round=1, got=0, max=sum(needs), rounds=0, caught=[], still=0)
     _tm_boss_field(p, rng)
 
 
@@ -38193,6 +38204,9 @@ def _tm_walk_to(p: dict, h: dict, a: dict) -> list:
     back = _tm_paths(free, goal, block)
     steps = [(back[n], k) for k, (dx, dy) in _EX_DIRS.items() if (n := (me[0] + dx, me[1] + dy)) in back]
     return ["move", min(steps)[1]] if steps else ["stay"]
+
+
+TEAM_STILL_ENDS = 3       # so many rounds in a row in which everybody pressed Stay end a field (the round before says so)
 
 
 def _tm_close_round(p: dict, rng=random) -> list:
@@ -38336,6 +38350,13 @@ def _tm_close_round(p: dict, rng=random) -> list:
         news.append(f"{emoji('eyes')} The **{a['name']}** saw {H[who]['name']} and moved back."
                     + (f" {_tm_names(p, still)} can still hit it." if len(_tm_ringers(p, a)) >= a["need"] else ""))
     p["round"] += 1
+    p["still"] = p.get("still", 0) + 1 if crew and not down_now and not _tm_boss(p) and all(a == ["stay"] for a in acts.values()) else 0
+    if p["still"] >= TEAM_STILL_ENDS and p["st"]["animals"]:            # nobody wants anything here any more: the field is over
+        p["round"], p["still"] = p["st"].get("rounds", TEAM_ROUNDS[f]) + 1, 0
+    elif p["still"] == TEAM_STILL_ENDS - 1:
+        news.append(f"{emoji('cooldown')} Nothing more to do here? " + ("**Stay** once more" if len(crew) == 1 else "If you all **Stay** once more, you")
+                    + (" goes to the next field." if f < 2 and len(crew) == 1 else " go to the next field." if f < 2 else
+                       " ends the hunt." if len(crew) == 1 else " end the hunt."))
     sat = []
     for u in crew:
         H[u]["act"] = None
@@ -39019,7 +39040,7 @@ def _tm_tool_line(p: dict, u: str) -> str:
         return ""
     money = _tm_money_now(p, u) if "wealth" in profile_shown(u) else 0
     return (f"-# {TEAM_ROLES[p['hunters'][u]['role']][0]} {data[u].get('tool', 'Bare Hands')}"
-            + (f" · ◈ {_short_num(money)} so far" if money else ""))
+            + (f" · ◈ {_short_num(money)} if you stop now" if money else ""))
 
 
 def _tm_hint(p: dict) -> str:
@@ -40019,7 +40040,7 @@ def _tm_boss_wish_lines(p: dict) -> list:
         return []
     if low:
         return [f"-# 👻 No Mythical while {_tm_list(low)} is here: everybody must be level {TEAM_BOSS_LEVEL}."]
-    return ["👻 **A Mythical waits on the last field.** Press **Mythical** again for the normal big animal."]
+    return ["-# 👻 A Mythical waits on the last field. (Press **Mythical** again to change that.)"]
 
 
 async def _tm_boss_wish(interaction, p: dict, uid: str) -> None:
@@ -40221,7 +40242,8 @@ def _tm_boss_hint(p: dict, a: dict) -> str:
         out.append("↔️ You and your dog are not on two sides of it yet. Your dog runs there, or you walk round it.")
     hot = [u for u in crew if (H[u]["x"], H[u]["y"]) in strike and not H[u]["down"]]
     if hot:
-        out.append("❗ " + (f"{_tm_names(p, hot)}: you stand" if len(crew) > 1 else "You stand") + " on a square with **!**.")
+        out.append("❗ " + (f"{_tm_names(p, hot)}: you stand" if len(crew) > 1 else "You stand") + " on a square with **!**."
+                   + (" A shot still counts, but then you lie on the ground for one round." if out and "Fire" in out[0] else ""))
     return "\n".join(out)
 
 

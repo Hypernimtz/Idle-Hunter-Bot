@@ -109,6 +109,23 @@ def test_a_shot_reaches_three_tiles_and_stops_at_trees():
         WALLS = frozenset()
 
 
+def test_three_rounds_of_stay_end_a_field_and_the_second_one_says_so():
+    tr._reset()
+    p = _hunt([A, B])
+    _open_field(p, [(0, 6, "quiet"), (6, 6, "quiet")], [(3, 0, 2, False)])
+    stay = {A: ["stay"], B: ["stay"]}
+    assert not any("Stay" in n for n in _play(p, stay)) and not app._tm_field_over(p)
+    assert any("If you all **Stay** once more, you go to the next field." in n for n in _play(p, stay)) and not app._tm_field_over(p)
+    _play(p, {A: ["stay"], B: ["move", "n"]})                          # somebody walks: count again
+    assert p["still"] == 0 and not app._tm_field_over(p)
+    _play(p, {A: ["stay"]})                                            # B did not press: that is not a yes
+    assert p["still"] == 0
+    for _ in range(3):
+        assert not app._tm_field_over(p)
+        _play(p, stay)
+    assert app._tm_field_over(p) and p["rounds"] == 7
+
+
 def test_full_rings_are_a_sure_catch_and_too_few_are_not():
     tr._reset()
     p = _hunt([A, B])
@@ -221,6 +238,7 @@ def test_an_animal_that_moved_back_did_not_run_away():
         rng = random.Random(seed)
         p = _hunt([A]); _open_field(p, [(3, 6, "strong")], [(3, 3, 1, False), (5, 3, 1, False)])
         for _ in range(6):
+            p["still"] = 0            # this is about the animals, not about "Stay three times"
             assert not _play(p, {A: ["stay"]}, rng) and all(a["mood"] == "calm" for a in p["st"]["animals"]), seed
 
 
@@ -1218,7 +1236,7 @@ def test_stop_and_take_pay_pays_once_and_the_others_go_on():
             p = await _running_pair(dc)
             want = app._tm_money_now(p, A)
             card = _text(app.build_team_components(p))
-            assert want > 0 and f"◈ {app._short_num(want)} so far" in card and "Stop and take pay" in json.dumps(app.build_team_components(p))
+            assert want > 0 and f"◈ {app._short_num(want)} if you stop now" in card and "Stop and take pay" in json.dumps(app.build_team_components(p))
             before = {u: app.data[u]["money"] for u in (A, B)}
             await asyncio.gather(*[_press(dc, p, A, "stop") for _ in range(3)])
             got = p["pay"][A]

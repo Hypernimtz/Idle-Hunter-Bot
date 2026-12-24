@@ -451,6 +451,24 @@ def test_animals_without_their_own_picture_borrow_one():
         assert gd.animal_emoji(a).startswith("<:"), a
 
 
+def test_a_card_that_gets_a_crown_line_keeps_its_picture():
+    old = (app._bot_server, app._crown_news_line)
+    app.init_user("5150")
+    app.data["5150"]["onboarding"] = {"done": True}
+    panel = [{"type": 17, "components": [{"type": 10, "content": "x"}, {"type": 1, "components": []}]}]
+    app._bot_server, app._crown_news_line = (lambda: "1"), (lambda u: ("a crown", None, lambda: None))
+    was = app.onboarding_active
+    app.onboarding_active = lambda u: False
+    try:
+        app.pic_tag("5150", panel, {"animal": "Red Fox"})
+        new = app.ga_line("5150", panel)
+        assert new is not panel and app._pic_tag_box.get()["box"] is new[-1]
+    finally:
+        app._bot_server, app._crown_news_line = old
+        app.onboarding_active = was
+        app._pic_tag_box.set(None)
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())
