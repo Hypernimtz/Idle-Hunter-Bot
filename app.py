@@ -1170,6 +1170,8 @@ def explore_pay(user_id: str, tool_name: str, hits: int = 1) -> tuple[float, flo
     """(money, XP) multiplier of ONE animal caught in Explore by a shot that covered `hits` animals."""
     m = (explore_vehicle_mult(user_id) * TOOLS.get(tool_name, {}).get("multi_catch", 1)
          * (1 + EXPLORE_MULTI_GAIN * (hits - 1)) / hits)
+    if tool_range(tool_name) >= EXPLORE_VIEW:              # it reaches every animal in the picture: far more shots a minute
+        m *= EXPLORE_FAR_PAY
     return EXPLORE_MONEY_MULT * m, EXPLORE_REWARD_MULT * m
 
 
@@ -8313,9 +8315,9 @@ def craft_queue_summary(user_id: str) -> str:
 # HUNT LOGIC
 # ─────────────────────────────────────────────
 
-# An Explore shot takes far longer than a Quick Hunt, so each Explore catch rolls for materials this many times: per minute of
+# An Explore shot takes longer than a Quick Hunt, so each Explore catch rolls for materials this many times: per minute of
 # play the two modes drop shards and crates at a similar rate (one roll per catch left Explore players with almost nothing).
-EXPLORE_DROP_ROLLS = 7
+EXPLORE_DROP_ROLLS = 3
 
 
 def roll_hunt_materials(user_id: str, catches: list, tool_name: str, biome: str, *, boosts: dict | None = None) -> tuple:
@@ -9398,11 +9400,14 @@ EXPLORE_EASY_DIST     = (4, 5)   # the first animal of an expedition is a gentle
 EXPLORE_NEW_DIST      = (3, 4)   # every other animal turns up at the edge of the picture or just outside it, so nobody walks through an empty land
 EXPLORE_NEAR_MIN      = 2        # with fewer animals than this inside EXPLORE_CLUE_RADIUS, the next one comes at once
 EXPLORE_FIRST_DIST    = (2, 3)   # ...and on a player's very first expedition it stands in plain sight
-EXPLORE_MONEY_MULT    = 16    # the money multiplier (XP has its own, next line)
-EXPLORE_REWARD_MULT   = 14    # XP multiplier per catch in Explore, PER POINT of the tool's multi_catch. Classic Hunt pays
+EXPLORE_MONEY_MULT    = 7     # the money multiplier (XP has its own, next line)
+EXPLORE_REWARD_MULT   = 6.5   # XP multiplier per catch in Explore, PER POINT of the tool's multi_catch. Classic Hunt pays
                               # multi_catch animals per click; Explore pays one shot at a time and needs attention, so it pays
-                              # up to 2x what the same minutes of Classic Hunt pay (measured with tests/sim_explore_income.py:
-                              # an Explore minute yields ~2.4 catches whatever the tool, a Classic minute ~17 x multi_catch)
+                              # about 2x what the same minutes of Classic Hunt pay (measured with tests/sim_explore_walk.py: an
+                              # Explore minute yields 5 to 8 catches, a Classic minute ~17 x multi_catch). They were 16 and 14 while
+                              # one press was one tile and the animals stood far apart (~2.8 catches a minute): same pay a minute.
+EXPLORE_FAR_PAY       = 0.75  # a tool that reaches EXPLORE_VIEW tiles shoots about a third more often than the others
+EXPLORE_FIGHT_X       = 1.25  # a fight won in Explore pays this much more than a plain catch of the same animal (money and XP)
 EXPLORE_MULTI_GAIN    = 0.5   # a shot that covers several animals pays each a bit less, but the shot as a whole more:
                               # total = one catch's pay x (1 + this x (animals hit - 1))
 EXPLORE_CHEST_TIERS   = ("common", "uncommon", "rare", "epic")        # drawn with the matching crate art
@@ -12549,14 +12554,15 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     mult    = ANIMAL_ENCOUNTER_REWARD_MULT * (1 + healthy_bonus) * bonus_mult
     xp_mult = ANIMAL_ENCOUNTER_XP_MULT * (1 + healthy_bonus) * bonus_mult
     explore_x = 0
-    if from_explore:                                  # a hard-won Explore catch never sells for less than an ordinary Explore catch
+    if from_explore:                                  # a won Explore fight pays EXPLORE_FIGHT_X times the same animal's plain catch
         _tool = data[user_id].get("tool", "Bare Hands")
         _hits = max(1, int(fight_.get("explore_hits", 1)))
-        explore_x, _ = explore_pay(user_id, _tool, _hits)
-        hand_x  = ACTIVE_HUNT_SELL_MULT * tool_pay(_tool) * get_world_modifiers(biome)["sell_mult"]     # as in run_hunt
+        explore_x, explore_xp = explore_pay(user_id, _tool, _hits)
+        _mods   = get_world_modifiers(biome)                                                             # as in run_hunt
+        hand_x  = ACTIVE_HUNT_SELL_MULT * tool_pay(_tool) * _mods["sell_mult"] * EXPLORE_FIGHT_X
+        hand_xp = ACTIVE_HUNT_XP_MULT * theme_xp_mult(user_id) * _mods["xp_mult"] * EXPLORE_FIGHT_X
         mult    = max(mult, explore_x * hand_x * (1 + healthy_bonus) * bonus_mult)
-        xp_mult = max(xp_mult, (EXPLORE_REWARD_MULT * explore_vehicle_mult(user_id) * TOOLS.get(_tool, {}).get("multi_catch", 1)
-                                / _hits) * (1 + healthy_bonus) * bonus_mult)
+        xp_mult = max(xp_mult, explore_xp * hand_xp * (1 + healthy_bonus) * bonus_mult)
     sell_value = int(animal_value * (1 + boosts.get("sell", 0) / 100) * mult * ev_sell_mult())
     xp_earned  = int(animal_xp * (1 + boosts.get("xp", 0) / 100) * xp_mult * ev_xp_mult())
     d = data[user_id]
@@ -36520,8 +36526,8 @@ TEAM_BOOST_MATE, TEAM_BOOST_TRIP, TEAM_BOOST_TRIP_MAX, TEAM_BOOST_NEW, TEAM_BOOS
 TEAM_LEVELS_MAX = 5                                  # one trip never lifts anybody more levels than this
 TEAM_PAY_HAND_UNTIL = 50                             # below this level the pay follows the region and tool in use, not the best ones
 # Explore pays about this many times a Quick Hunt (tests/sim_explore_income.py), measured with this multiplier
-TEAM_EXPLORE_X, _TM_MONEY_MULT_THEN = 2.0, 16        # money, EXPLORE_MONEY_MULT
-TEAM_EXPLORE_XP_X, _TM_XP_MULT_THEN = 1.8, 14        # XP, EXPLORE_REWARD_MULT
+TEAM_EXPLORE_X, _TM_MONEY_MULT_THEN = 2.0, 7        # money, EXPLORE_MONEY_MULT
+TEAM_EXPLORE_XP_X, _TM_XP_MULT_THEN = 1.8, 6.5        # XP, EXPLORE_REWARD_MULT
 
 
 def _tm_xp_per_min(user_id: str) -> float:
