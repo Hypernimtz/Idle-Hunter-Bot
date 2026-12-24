@@ -2265,7 +2265,7 @@ def test_explore_pays_about_twice_classic_per_minute_through_a_per_tool_multipli
         finally:
             random.random = real
         c = out["result"]["catches"][0]
-        assert c["explore_mult"] == 32.0 and "×32" in st["msg"]
+        assert c["explore_mult"] == 32.0 and "Explore bonus" in st["msg"] and "×32" not in st["msg"]
     base = int(gd.ANIMAL_DATA[COMMON]["value"])
     assert c["sell_value"] >= base * 32 * 0.9                                   # (boosts and Perfect Catches only add to it)
     # a cone that takes two animals (Shotgun, 3 catches): the shot pays 16 x 3 x 1.5 in all, shared out
@@ -2571,7 +2571,7 @@ def test_a_new_day_brings_one_private_daily_theme_card():
     try:
         run(app.maybe_notify_daily_theme(It(), U))
         assert not sent and "theme_notice_day" not in d                             # not in a newcomer's very first hunts
-        d["stats"]["lifetime_hunts"] = app.THEME_NOTICE_MIN_HUNTS
+        d["stats"]["lifetime_hunts"] = app.BEGINNER_HUNTS + 1
         run(app.maybe_notify_daily_theme(It(), U))
         assert len(sent) == 1 and sent[0][1] is True
         blob = json.dumps(sent[0][0], ensure_ascii=False)
@@ -3026,6 +3026,7 @@ def test_explore_catches_count_for_season_tasks_and_the_daily_card_mentions_the_
     app.send_v2_followup = fake
     try:
         d["theme_notice_day"], d["shards"], d["level"] = "2000-01-01", {"common": 5}, max(d["level"], 10)
+        d["stats"]["lifetime_hunts"] = 500
         with season_live():
             run(app.maybe_notify_daily_theme(It(), U))
         assert "Season of the Newborn" in sent[0] and "season tasks" in sent[0]
@@ -3165,7 +3166,7 @@ def test_only_explore_catches_complete_a_region_and_old_completions_are_kept():
     assert have == total > 0
     blob = json.dumps(app.build_collection_species_components(U, "village"), ensure_ascii=False)
     assert "caught in Explore" in blob and "🧭" in blob
-    assert "Quick Hunt" in json.dumps(app.build_collection_regions_components(U), ensure_ascii=False)
+    assert "in any mode" in json.dumps(app.build_collection_regions_components(U), ensure_ascii=False)
 
 
 def test_a_fight_won_from_explore_is_an_explore_catch_with_drops_and_a_way_back():

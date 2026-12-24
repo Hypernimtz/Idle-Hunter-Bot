@@ -11666,7 +11666,7 @@ BEGINNER_HUNTS = 30        # hunts, not days: ten hunts spread over a week is st
 def is_beginner(user_id: str) -> bool:
     """The first 30 hunts of a new player: few buttons, one new thing at a time. Never again after a prestige."""
     d = data[user_id]
-    return not d.get("prestige", 0) and d.get("stats", {}).get("lifetime_hunts", 0) <= BEGINNER_HUNTS
+    return not d.get("prestige", 0) and d.get("level", 1) < 25 and d.get("stats", {}).get("lifetime_hunts", 0) <= BEGINNER_HUNTS
 
 
 def _play_too_btns(user_id: str) -> list:
@@ -14269,7 +14269,7 @@ def _crown_news_line(user_id: str) -> tuple | None:
     if freed:
         line += f"\n-# You can hold {CROWN_MAX_HELD} crowns at once, so the {BIOME_NAMES[freed]} is free again."
     elif not d.get("_crown_known"):
-        line += "\n-# The rarest animal of the day holds its region. New crowns every day."
+        line += "\n-# The rarest animal of the day holds its region. A crown pays nothing, it is only for glory. New crowns every day."
 
     def seen():
         d["_crown_new"], d["_crown_known"] = None, True
@@ -14427,11 +14427,11 @@ def camps_here(user_id: str) -> list[str]:
 
 
 def _camp_fill(uid: str) -> str:
-    """"9/15 animals", "full", or "" for somebody who hides their camp on their profile."""
+    """"9/15 animals", "camp full, 15 of 15", or "" for somebody who hides their camp on their profile."""
     if "camp" not in profile_shown(uid):
         return ""
     n, cap = idle_pending_preview(uid), idle_capacity(uid)
-    return "full" if n >= cap else f"{n:,}/{cap:,} animals"
+    return f"camp full, {cap:,} of {cap:,}" if n >= cap else f"{n:,}/{cap:,} animals"
 
 
 def _camp_line(user_id: str) -> tuple | None:
@@ -14463,12 +14463,19 @@ def camp_friends_lines(user_id: str) -> tuple[list, list]:
         n = sum(by.values())
         lines.append(f"🔥 {_join_and([f'**{get_username(u)}**' for u in by])} helped here today: **+{n:,}** animal{'s' if n != 1 else ''}.")
     if here:
-        lines.append("🏕️ Other camps here: " + " · ".join(f"**{get_username(u)}**" + (f" {f}" if (f := _camp_fill(u)) else "")
-                                                         for u in here[:3]))
+        lines.append(f"🏕️ **Visit a friend's camp:** put wood on the fire, their hunters bring more animals and you get a small gift.")
+        me = _stopby(user_id)
+        for u in here[:3]:
+            no = stop_by_refusal(user_id, u)
+            why = ("" if not no else "no room for more animals until they empty it" if idle_pending_preview(u) >= idle_capacity(u)
+                   else "you helped there today" if u in me["to"] else "not possible today" if len(me["to"]) >= STOP_BY_PER_DAY
+                   or len(_stopby(u)["by"]) >= STOP_BY_PER_DAY else f"hunt {STOP_BY_FROM_HUNT} times here first")
+            lines.append(f"- **{get_username(u)}**" + (": " if (bits := [x for x in (_camp_fill(u), why) if x]) else "") + (f"{bits[0]} ({bits[1]})" if len(bits) > 1 else "".join(bits)))
+            btns.append(_mbtn(f"Stop by {_clip(get_username(u), 24)}", f"crew:camp:{u}:{user_id}", "🔥", 2 if no else 1))
         if not _has_camp(user_id):
             lines.append("-# When you have a hunter, friends can stop by and help you too.")
-        if not stop_by_refusal(user_id, here[0]):
-            btns.append(_mbtn(f"Stop by {_clip(get_username(here[0]), 24)}", f"crew:camp:{here[0]}:{user_id}", "🔥"))
+    else:
+        lines.append("-# 🏕️ You can visit the camps of friends who hunt in this server. Nobody else has one here yet.")
     return lines, btns
 
 
@@ -16463,7 +16470,7 @@ def _travel_confirm_components(user_id: str, biome_key: str) -> list:
     if gid := crown_here():
         h = crown_of(gid, biome_key)
         lines.append(f"👑 **{get_username(h[0])}** holds it today with {animal_emoji(h[1])} {h[1]}" if h else
-                     "👑 Nobody holds it yet today. Catch a Rare animal or better here to win the crown.")
+                     "👑 Nobody holds it yet today. Catch a Rare animal or better here to win the crown. It is only for glory.")
     if FEATURE_BIOME_RULES and biome_key in BIOME_RULES and d["level"] >= lvl:
         lines.append(f"-# {biome_rule_line(biome_key)}")
     btns.append({"type": 2, "style": 2, "label": "◀ World", "custom_id": f"travel:cancel:{user_id}"})
@@ -16648,7 +16655,7 @@ def build_world_regions_components(user_id: str, goal_line: str = "") -> list:
                   *([f"**{BIOME_NAMES[b]}:** {get_username(u)}, {animal_emoji(a)} {a}" for b, u, a in held]
                     or ["Nobody has one yet."]),
                   "-# A Rare animal or better wins the crown of its region. A rarer animal takes it. Same rarity: the newer "
-                  "catch takes it. Only the first animal of a hunt counts. New crowns every day."]
+                  "catch takes it. Only the first animal of a hunt counts. New crowns every day. A crown pays nothing, it is only for glory."]
     if goal_line:
         lines += ["", goal_line]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
@@ -18050,10 +18057,10 @@ def build_idle_components(user_id: str) -> list:
         more.append({"type": 2, "style": 2, "label": "Storage is maxed" if up_max else
                      f"+{IDLE_CAPACITY_PER_UPGRADE} storage (◈ {_short_num(idle_capacity_upgrade_cost(up_cur))})",
                      "custom_id": f"idle:upgrade:{up_cur}:{user_id}", "disabled": up_max})
-    main += friend_btns
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
         {"type": 10, "content": "\n".join(lines)},
         {"type": 1, "components": main},
+        *([{"type": 1, "components": friend_btns}] if friend_btns else []),
         *([{"type": 1, "components": more}] if more else []),
         _idle_biome_select(user_id),
         {"type": 1, "components": [
@@ -18485,7 +18492,7 @@ def build_daily_components(user_id: str, claimed: bool = False) -> list:
         gems   = daily_card_gems(d["level"], mult).get(stamp, 0)
         lines = [f"### {emoji('daily')} Your traps are full",
                  "You left traps in the forest. Look what is in them!",
-                 f"- **◈ {int(lo * one):,} to {int(hi * one):,}**. That is as much as {lo} to {hi} of your hunts" + (f", x{mult:.2f}." if mult > 1 else "."),
+                 f"- **◈ {int(lo * one):,} to {int(hi * one):,}**. That is as much as {lo} to {hi} of your hunts" + (f", x{mult:.2f}." if mult >= 1.095 else "."),
                  f"- {_crate_names(DAILY_CARD[stamp - 1])}" + (f" and **{gems:,}** {emoji('gem')}" if gems else "")]
         if FEATURE_DAILY_GIFT:
             lines.append("- A gift. You pick it.")
@@ -21924,9 +21931,6 @@ async def maybe_notify_event_start(interaction: discord.Interaction, user_id: st
 CHRONICLE_INTRO = "📖 **Chronicle** — the storybook of the Wilds. Every event you play adds a chapter."
 
 # A brand-new player's first minutes are busy enough: the theme card waits until they have hunted a little.
-THEME_NOTICE_MIN_HUNTS = 5
-
-
 async def maybe_notify_daily_theme(interaction: discord.Interaction, user_id: str) -> None:
     """The first time a player uses the bot each (UTC) day: a private card with today's Daily Theme and the button that
     takes part — the same block that tops /events. Once per day; players in (or fresh out of) the tutorial are left alone."""
@@ -21936,8 +21940,6 @@ async def maybe_notify_daily_theme(interaction: discord.Interaction, user_id: st
     if is_beginner(user_id):                             # first the game itself, the days come later
         return
     if onboarding_active(user_id):
-        return
-    if d.get("stats", {}).get("lifetime_hunts", 0) < THEME_NOTICE_MIN_HUNTS and d.get("level", 1) < 5:
         return
     if not theme_useful(user_id):                        # nothing they can do with it yet
         return
@@ -35259,7 +35261,7 @@ def _fd_next_state(d: dict) -> str:
     if d["idle"] >= 2:
         return "void"
     sa, sb = d["scores"][d["a"]], d["scores"][d["b"]]
-    if d["round"] >= FD_ROUNDS and sa != sb:
+    if d["round"] >= FD_ROUNDS and sa != sb and (d["round"] - FD_ROUNDS) % 2 == 0:      # sudden death: both hunt once, then it counts
         return "a" if sa > sb else "b"
     if d["round"] >= FD_ROUNDS + FD_SUDDEN_DEATH:
         return "draw"
@@ -35288,12 +35290,13 @@ def build_duel_card(d: dict) -> list:
         colour = 0xF1C40F
     elif d["status"] == "active":
         hunter, prey = _fd_roles(d)
-        sd = " · **Sudden death**" if d["round"] > FD_ROUNDS else ""
+        extra = d["round"] - FD_ROUNDS
+        rnd = (f"**Sudden death, round {extra} of {FD_SUDDEN_DEATH}** (you both hunt once)" if extra > 0 else f"**Round {d['round']}/{FD_ROUNDS}**")
         locked = lambda u: "✅ locked" if d["picks"].get(u) is not None else "⏳ choosing"
         recent = "\n".join(
             f"-# R{h['r']}: <@{h['hunter']}> searched {_fd_spot_name(h['spot'])} ({FD_METHODS[h['method']][0]}) · "
             f"<@{h['prey']}> hid {_fd_spot_name(h['hide'])} → {h['note']}" for h in d["hist"][-3:])
-        body = (f"{head}\n\n**Round {d['round']}/{FD_ROUNDS}**{sd}\n"
+        body = (f"{head}\n\n{rnd}\n"
                 f"🎯 Hunter: <@{hunter}> · {locked(hunter)} · **{FD_METHODS[d['methods'].get(hunter, 'sharp')][0]}**\n"
                 f"🦌 Prey: <@{prey}> · {locked(prey)}\n\n"
                 f"**Score:** <@{a}> **{d['scores'][a]}** · <@{b}> **{d['scores'][b]}**\n"
@@ -35719,7 +35722,7 @@ def build_fight_rules(user_id: str) -> list:
         f"🎯 **Hunter:** pick a place to search, and how:\n"
         f"- **Sharpshot** checks only that place, for **{FD_SHARP_PTS}** points.\n"
         f"- **Sweep** checks it and the next one, for **{FD_SWEEP_PTS}** point.\n\n"
-        "You can't use the same place twice in a row. A tie goes to sudden death; a second tie is a draw.\n\n"
+        "You can't use the same place twice in a row. A tie goes to sudden death: two more rounds, you both hunt once. Still a tie? Then it is a draw.\n\n"
         f"**Stakes:** you both put up the same ◈. The winner takes it, minus {int(FD_TAX * 100)}% that is burned. A draw gives it back.\n"
         f"-# Friendly duels from level 1, stakes and ranking from level {FD_MIN_LEVEL}. {FD_DAILY_LIMIT} duels a day, {FD_PAIR_DAILY} with the same hunter. The highest stake is the lower of your two "
         f"bet limits in Gamble. If the bot restarts, you both get your stake back.")}, _fight_back(user_id)])

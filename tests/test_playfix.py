@@ -334,6 +334,46 @@ def test_buy_ammo_says_what_it_costs():
     assert app.buy_ammo_label(U) == "Buy Ammo"
 
 
+# ── 7. camp, crown, daily, duel ──────────────────────────────
+def test_the_camp_shows_every_friend_and_why_one_cannot_be_helped():
+    d = _user(20)
+    for uid, haul in ((V, 15), ("8803", 3)):
+        x = _user(20, uid=uid, username=f"u{uid}")
+        x["idle"].update(active=True, stacks=1, started_at=time.time(), haul=["House Sparrow"] * haul)
+    d["idle"].update(active=True, stacks=1, started_at=time.time())
+    real = {n: getattr(app, n) for n in ("camps_server", "_in_crew")}
+    app.camps_server, app._in_crew = (lambda: "77"), (lambda g, u: True)
+    app._crew["77"] = {V: 1.0, "8803": 2.0}
+    d["stats"]["lifetime_hunts"] = 100
+    try:
+        panel = app.build_idle_components(U)
+        assert "camp full, 15 of 15 (no room for more animals until they empty it)" in _text(panel) and "3/15 animals" in _text(panel)
+        assert {f"crew:camp:{V}:{U}", f"crew:camp:8803:{U}"} <= set(_btns(panel))
+        assert all(len(r["components"]) <= 5 for r in _walk(panel) if r.get("type") == 1)
+        app._crew["77"] = {}
+        assert "You can visit the camps of friends" in _text(app.build_idle_components(U))
+    finally:
+        for n, f in real.items():
+            setattr(app, n, f)
+        app._crew.pop("77", None)
+
+
+def test_the_daily_shows_its_factor_only_when_it_matters():
+    for days, shown in ((0, False), (5, False), (30, True)):
+        _user(5, last_daily_date="", daily_streak=days)
+        assert bool(re.search(r"x1\.\d\d", _text(app.build_daily_components(U)))) == shown, days
+
+
+def test_sudden_death_gives_each_side_one_turn_as_the_hunter():
+    d = {"a": U, "b": V, "first": U, "round": app.FD_ROUNDS + 1, "idle": 0, "scores": {U: 7, V: 4}}
+    assert app._fd_next_state(d) == "next"
+    first = app._fd_roles(d)[0]
+    d["round"] += 1
+    assert app._fd_roles(d)[0] != first and app._fd_next_state(d) == "a"
+    d["scores"][V] = 7
+    assert app._fd_next_state(d) == "draw"
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())

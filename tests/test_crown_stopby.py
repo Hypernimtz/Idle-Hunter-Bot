@@ -552,7 +552,7 @@ def test_no_camp_and_hidden_camp():
         assert app.camps_here(MIKA) == [] and app._camp_line(MIKA) is None and "not here any more" in c.click(MIKA, f"crew:visit:{JAY}:{MIKA}")[0][1]
         _camp(MIKA)
         blob = json.dumps(app.build_idle_components(JAY), ensure_ascii=False)
-        assert "Other camps here: **mika** 0/15 animals" in blob and "When you have a hunter, friends can stop by" in blob
+        assert "- **mika**: 0/15 animals" in blob and "Visit a friend's camp" in blob and "When you have a hunter, friends can stop by" in blob
         assert f"crew:camp:{MIKA}:{JAY}" in blob                                  # no camp of your own: you can help all the same
         mika["profile_show"] = []
         assert "0/15" not in "".join(app.camp_friends_lines(JAY)[0]) and "0/15" not in app._camp_line(JAY)[0]
