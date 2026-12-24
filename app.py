@@ -407,6 +407,7 @@ FEATURE_GOAL_ON_CARDS    = _flag("FEATURE_GOAL_ON_CARDS")     # the server's wee
 FEATURE_OWNER_SCREEN     = _flag("FEATURE_OWNER_SCREEN")      # "For server owners": from /help and the welcome card
 FEATURE_OWN_DROPS        = _flag("FEATURE_OWN_DROPS")         # "Start a drop" there, paid from the presser's own money
 FEATURE_SHARE_FIRSTS     = _flag("FEATURE_SHARE_FIRSTS")      # Show Off for the first Rare, first Epic and every finished region, once each
+FEATURE_PICTURES         = _flag("FEATURE_PICTURES")          # hunt pictures, the picture on /profile and the look shop
 FEATURE_TRIP_BACK        = _flag("FEATURE_TRIP_BACK")         # an unfinished trip after 30 minutes away: Go on / New trip
 FEATURE_CLAIM_BOTH       = _flag("FEATURE_CLAIM_BOTH")        # one Claim all for quests and season rewards in /menu
 FEATURE_REMIND_ME        = _flag("FEATURE_REMIND_ME")         # "Remind me" buttons on /vote and /daily (a DM, only for players who press it)
@@ -470,6 +471,7 @@ def invite_url() -> str:
 
 import event_data as ED
 from event_scenes import SCENES as EV_SCENES, FLAGS as EV_FLAGS
+import looks
 
 EVENTS = {
     "thieving_fox": {
@@ -731,7 +733,7 @@ def world_condition_line(biome: str) -> str:
     if spec.get("sell_mult", 1) > 1: fx.append(f"sell +{round((spec['sell_mult']-1)*100)}%")
     if spec.get("xp_mult",   1) > 1: fx.append(f"XP +{round((spec['xp_mult']-1)*100)}%")
     tail = f" · {' · '.join(fx)}" if fx else ""
-    return f"{spec['emoji']} **{spec['name']}** — ends <t:{int(c['ends_ts'])}:R>{tail}"
+    return f"{spec['emoji']} **{spec['name']}** ends <t:{int(c['ends_ts'])}:R>{tail}"
 
 # ═══════════════════════════════════════════════════════════════
 # WORLD SIGHTINGS  ·  a specific legend surfaces somewhere (V2, Phase 16-18)
@@ -7774,10 +7776,12 @@ async def smart_update_v2(interaction, components):
     )
     try:
         await primary(interaction, components)
+        pic_after(interaction, components)
         return
     except discord.HTTPException:
         pass
     await fallback(interaction, components)
+    pic_after(interaction, components)
 
 # The last card a typed /hunt put in a channel: uid -> {"id", "ch", "ts", "app", "token"}. The next typed /hunt there takes it away,
 # so one player's cards don't fill the chat. The token of the old /hunt may delete its own answer for 15 minutes, no permission
@@ -7833,6 +7837,7 @@ async def send_v2_followup(interaction: discord.Interaction, components: list, *
         await _raw(interaction, {"type": 4, "data": {
             "flags": flags, "components": components, "allowed_mentions": mentions,
         }})
+        pic_after(interaction, components)
         return
     route = Route(
         "POST", "/webhooks/{application_id}/{token}",
@@ -7844,6 +7849,7 @@ async def send_v2_followup(interaction: discord.Interaction, components: list, *
         json={"flags": flags, "components": components, "allowed_mentions": mentions}
     )
     _note_card(sent, ephemeral)
+    pic_after(interaction, components, sent)
     return sent
 
 def hunt_new_message(user_id: str) -> bool:
@@ -9301,7 +9307,7 @@ def _gear_summary(user_id: str) -> str:
     """One line about the tool in hand and what its role means right now."""
     tool = data[user_id].get("tool", "Bare Hands")
     role = tool_role_info(tool)
-    return f"{role['emoji']} **{tool}** ({role['label']}): {tool_shop_blurb(tool)}"
+    return f"{tool_emoji(tool)} **{tool}** ({role['label']}): {tool_shop_blurb(tool)}"
 
 
 def _clip(text: str, limit: int) -> str:
@@ -11455,6 +11461,46 @@ def _ex_weather_fx(canvas, snap: dict, T: int, N: int):
     return base.convert("RGB")
 
 
+@functools.lru_cache(maxsize=64)
+def _rar_ring(rarity: str, T: int, wide: float = .84):
+    """(ring, dots): the circle on the ground under an animal, in its rarity's colour, as wide as `wide` tiles. The number of
+    white dots on its front edge says the same without colour: none = common, 1 = uncommon ... 5 = mythic. The ring goes under
+    the animal, the dots over its feet. Both are T x T, drawn big and shrunk. Shared: never draw on them."""
+    k, S = 4, T * 4
+    rank = RARITY_KEYS.index(rarity) if rarity in RARITY_KEYS else 0
+    rgb = RARITY_RGB.get(rarity, 0xB4BCC4)
+    col = (rgb >> 16, rgb >> 8 & 255, rgb & 255)
+    x0, x1, y0, y1 = S * (.5 - wide / 2), S * (.5 + wide / 2), S * .625, S * .885
+    ring, dots = (_PILImage.new("RGBA", (S, S), (0, 0, 0, 0)) for _ in range(2))
+    d = _PILDraw.Draw(ring)
+    line = (5 if rank else 3) * k
+    d.ellipse([x0 - 6, y0 - 6, x1 + 6, y1 + 6], fill=(12, 14, 20, 210))
+    d.ellipse([x0, y0, x1, y1], fill=col + (255,))
+    d.ellipse([x0 + line, y0 + line * .8, x1 - line, y1 - line * .8], fill=(12, 14, 20, 210))
+    d.ellipse([x0 + line + 5, y0 + line * .8 + 5, x1 - line - 5, y1 - line * .8 - 5], fill=col + (110,))
+    d = _PILDraw.Draw(dots)
+    r = S * .045
+    for i in range(rank):                                           # spread along the front of the circle
+        a = _math.radians(90 + (i - (rank - 1) / 2) * 27)
+        x, y = S * .5 + (x1 - x0 - line) / 2 * _math.cos(a), (y0 + y1) / 2 + (y1 - y0 - line * .8) / 2 * _math.sin(a)
+        d.ellipse([x - r - 5, y - r - 5, x + r + 5, y + r + 5], fill=(12, 14, 20, 255))
+        d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255, 255))
+    return ring.resize((T, T), _PILImage.LANCZOS), dots.resize((T, T), _PILImage.LANCZOS)
+
+
+@functools.lru_cache(maxsize=4)
+def _ex_warn(rgb: tuple, size: int):
+    """A small warning sign: red = this animal attacks, amber = it hits back."""
+    S = size * 4
+    im = _PILImage.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = _PILDraw.Draw(im)
+    d.polygon([(S * .5, 0), (S - 1, S * .92), (0, S * .92)], fill=(12, 14, 20, 255))
+    d.polygon([(S * .5, S * .13), (S * .88, S * .84), (S * .12, S * .84)], fill=rgb + (255,))
+    d.rounded_rectangle([S * .45, S * .36, S * .55, S * .63], radius=S * .04, fill=(255, 255, 255, 255))
+    d.ellipse([S * .445, S * .67, S * .555, S * .78], fill=(255, 255, 255, 255))
+    return im.resize((size, size), _PILImage.LANCZOS)
+
+
 def _ex_render(snap: dict) -> bytes:
     """Draw the map window as a 7x7 PNG: grass tile at the bottom, then trees / rocks / bushes / chests, yellow
     step boxes, animals (with the yellow target circle), the hunter, trail footprints and clue arrows. The window never shows past the edge of the world: near
@@ -11528,15 +11574,6 @@ def _ex_render(snap: dict) -> bytes:
         tx, ty = a["tx"], a["ty"]
         size = .42 + .26 * min(1.0, a["hp"] / 100)
         cx, cy = tx * T, ty * T
-        d.ellipse([cx + T * .22, cy + T * .78, cx + T * .78, cy + T * .96], fill=(0, 0, 0, 55))
-        ring = (220, 60, 50, 255) if (a["beh"] in ("aggressive", "predator") or a["mood"] == "stalk") \
-            else (240, 180, 50, 255) if a["beh"] == "defensive" else None
-        if ring:
-            d.ellipse([cx + T * .16, cy + T * .74, cx + T * .84, cy + T * .98], outline=ring, width=4)
-        _ex_pasted(canvas, _ex_sprites.get(a["name"]) or _ex_sprite_fallback(a["name"], 128), tx, ty, T, size)
-        if a["mood"] == "flee":
-            d.text((cx + T - 12, cy + T * .30), "!", font=_ex_font(22), fill=(255, 240, 120, 255), anchor="mm",
-                   stroke_width=3, stroke_fill=(0, 0, 0, 255))
         # the yellow circle: bold on your target, thin on other animals you could reach, faint on ones out of reach
         if a["target"]:
             d.ellipse([cx + 3, cy + 3, cx + T - 3, cy + T - 3], outline=(255, 214, 0, 255), width=5)
@@ -11544,6 +11581,17 @@ def _ex_render(snap: dict) -> bytes:
             d.ellipse([cx + 6, cy + 6, cx + T - 6, cy + T - 6], outline=(255, 214, 0, 200), width=2)
         else:
             d.ellipse([cx + 6, cy + 6, cx + T - 6, cy + T - 6], outline=(255, 255, 255, 110), width=2)
+        ring, dots = _rar_ring(ANIMAL_DATA.get(a["name"], {}).get("rarity", "common"), T)      # its rarity, on the ground
+        _ex_put(canvas, ring, cx, cy)
+        _ex_pasted(canvas, _ex_sprites.get(a["name"]) or _ex_sprite_fallback(a["name"], 128), tx, ty, T, size, feet=.82)
+        _ex_put(canvas, dots, cx, cy)
+        warn = (220, 50, 42) if (a["beh"] in ("aggressive", "predator") or a["mood"] == "stalk") \
+            else (214, 140, 10) if a["beh"] == "defensive" else None
+        if warn:
+            _ex_put(canvas, _ex_warn(warn, 22), cx + 3, cy + 3)
+        if a["mood"] == "flee":
+            d.text((cx + T - 12, cy + T * .30), "!", font=_ex_font(22), fill=(255, 240, 120, 255), anchor="mm",
+                   stroke_width=3, stroke_fill=(0, 0, 0, 255))
     # 3b — the curious fox
     if snap.get("fox"):
         fx_, fy_ = snap["fox"]
@@ -12236,6 +12284,8 @@ def build_explore_info_components(user_id: str, image: bool = True) -> list:
                                 "- 🟧 **Orange tiles**: what the shot will hit. Each animal in them uses one round.\n"
                                 "- 🟨 **Yellow outlines**: where you can step.\n"
                                 "- **Bushes** hide animals until you stand next to them. Walk onto bags, berries, camps and chests to use them.\n"
+                                "- **Circle on the ground**: more white dots, more rare.\n"
+                                "- **Red sign**: it attacks you.\n"
                                 + (f"- **Arrows**: you walk up to 3 tiles and stop when something comes. Near an animal, one press is one step.\n"
                                    if FEATURE_EXPLORE_WALK else "") +
                                 "- **Cactus** and hot rock hurt a little. You can't cross water.\n"
@@ -12305,8 +12355,9 @@ async def explore_first_note(interaction, user_id: str, result: dict) -> None:
     row = first_share_row(user_id, c["first_of"] if c else "", c["animal"] if c else "", region)
     if row:
         what = f"You found every animal of the {BIOME_NAMES.get(region, region)}" if region else f"Your first {c['first_of'].title()} animal"
-        await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xF1C40F, "spoiler": False, "components": [
-            {"type": 10, "content": f"{emoji('sparkles')} **{what}!** Show the others in this channel."}, row]}], ephemeral=True)
+        await send_v2_followup(interaction, pic_tag(user_id, [{"type": 17, "accent_color": 0xF1C40F, "spoiler": False, "components": [
+            {"type": 10, "content": f"{emoji('sparkles')} **{what}!** Show the others in this channel."}, row]}],
+            _pic_catch(user_id, [c], data[user_id].get("biome", "")) if c else None), ephemeral=True)
 
 
 def _share_tier(sh: dict) -> str:
@@ -12918,8 +12969,8 @@ def build_animal_fight_components(user_id: str, intro: bool = False,
         tip = (("\n-# **Power Attack** hits harder, but misses more often. With **Defend** the next hit hurts less. "
                 "**Flee** means run away. You can always do it.")
                if data[user_id].get("stats", {}).get("animal_fights_started", 0) <= 2 else "")
-        log_txt = (f"-# A **{ico} {name}** wants to fight you!" + (f"\n-# {bonus_line}" if bonus_line else "") + tip
-                   + ("\n-# Beginner challenge: win and get a reward. If it goes badly, press Flee." if f.get("challenge") else ""))
+        log_txt = ((f"\n-# {bonus_line}" if bonus_line else "") + tip
+                   + ("\n-# Beginner challenge: win and get a reward. If it goes badly, press Flee." if f.get("challenge") else "")).lstrip("\n")
     else:
         log_txt = "\n".join(f"-# {ln}" for ln in f.get("log", []))
 
@@ -12940,8 +12991,9 @@ def build_animal_fight_components(user_id: str, intro: bool = False,
     first_round = f.get("turn", 1) == 1               # the standing facts once, then only what just happened
     if _fr and first_round:
         body += f"\n-# {BIOME_EMOJIS.get(biome, '')} **{biome_rule(biome)['name']}:** {_fr}"
-    if FEATURE_GEAR_ROLES and first_round:
-        body += f"\n-# {_gear_summary(user_id)}"
+    dmg_x = _gear(user_id)["dmg"]
+    if FEATURE_GEAR_ROLES and first_round and dmg_x != 1:
+        body += f"\n-# {tool_emoji(data[user_id].get('tool', 'Bare Hands'))} **{data[user_id].get('tool', 'Bare Hands')}** hits animals for ×{dmg_x:.2g}."
     heal_avail = any(n > 0 for n in data[user_id].get("healing_inv", {}).values())
     eid = f["eid"]
     def _abtn(action, label, style, emj, disabled=False):
@@ -13016,7 +13068,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
     show_off = first_share_row(user_id, outcome.get("first_of", ""), name, outcome.get("region_found", "")) if kind == "win" else None
     if _emoji_cdn_url(ico, size=256):          # the art sits top right, so drop the inline emoji from the heading
         body = body.replace(f"### {ico} ", "### ", 1)
-    return [{"type": 17, "accent_color": color, "spoiler": False, "components": [
+    return pic_tag(user_id, [{"type": 17, "accent_color": color, "spoiler": False, "components": [
         _art_block(body, ico, name),
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [
@@ -13028,7 +13080,7 @@ def build_animal_fight_outcome_components(user_id: str, outcome: dict) -> list:
             *_region_go_btns(user_id, outcome.get("region_found", "")),
         ]},
         *([show_off] if show_off else []),
-    ]}]
+    ]}], _pic_outcome(user_id, outcome))
 
 # ═══════════════════════════════════════════════════════════════
 # BEGINNER TRACK — one first-hour checklist (was Rookie Goals + Hunter's Path)
@@ -15474,6 +15526,8 @@ def _profile_tab_rows(active: str, target_id: str, viewer_id=None) -> list:
                                    _b("records", "Records"), _b("log", "Hunt log")]},
         {"type": 1, "components": [_b("leaderboard", "Rankings"), _b("inventory", "Bag"),
                                    *([] if _viewing_other(target_id, viewer_id) else [_b("session", "Session")]),
+                                   *([{"type": 2, "style": 2, "label": "Look", "emoji": emoji_partial("palette"), "custom_id": f"looks:open:banner:{target_id}"}]
+                                     if FEATURE_PICTURES and not _viewing_other(target_id, viewer_id) else []),
                                    {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"),
                                     "custom_id": f"nav:menu:{nav_id}"}]},
     ]
@@ -15553,8 +15607,9 @@ def _profile_badge_line(user_id: str) -> str:
     return " ".join(parts[:_PROFILE_BADGES_SHOWN]) + (f" and {more} more badge{'s' if more != 1 else ''}" if more > 0 else "")
 
 def build_profile_components(user_id: str, display_name: str,
-                              active_panel: str = "main", viewer_id: str = None) -> list:
-    """The Overview tab. Only what the player chose to show (Profile Editor), and only lines that say something."""
+                              active_panel: str = "main", viewer_id: str = None, picture: bool = False) -> list:
+    """The Overview tab. Only what the player chose to show (Profile Editor), and only lines that say something.
+    picture=True: the title and the badges are on the picture above it (profile_show)."""
     d      = data[user_id]
     shown  = profile_shown(user_id)
     own    = not _viewing_other(user_id, viewer_id)
@@ -15562,7 +15617,7 @@ def build_profile_components(user_id: str, display_name: str,
     lines  = [_profile_title(USER_EMOJIS['profile'], display_name, 'Profile', user_id, viewer_id)]
     if d.get("is_tester"):
         lines.append(f"-# {emoji('test_tube')} **TESTER ACCOUNT**: not on any leaderboard.")
-    if d.get("equipped_title") and "title" in shown:
+    if d.get("equipped_title") and "title" in shown and not picture:
         lines.append(f'{emoji("label")} *"{d["equipped_title"]}"*')
     if d.get("bio") and "bio" in shown:
         lines += [f"> {ln}" for ln in d["bio"].split("\n") if ln.strip()]
@@ -15605,7 +15660,7 @@ def build_profile_components(user_id: str, display_name: str,
     lines += [f"-# {ln}" for ln in small]
     if "badges" in shown:
         lines += [ln for ln in (gemstone_line(user_id), keepsake_line(user_id), lodge_line(user_id),
-                                explore_keepsake_line(user_id), crown_profile_line(user_id), _profile_badge_line(user_id)) if ln]
+                                explore_keepsake_line(user_id), crown_profile_line(user_id), "" if picture else _profile_badge_line(user_id)) if ln]
     editor_on = own and profile_editor_on(user_id)
     if own and not editor_on:
         lines.append("-# Want a bio, or to hide something here? Turn it on under **Profile Editor** in `/settings`.")
@@ -15916,7 +15971,8 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         comps = [{"type": 10, "content": content},
                  {"type": 14, "divider": True, "spacing": 1},
                  {"type": 1, "components": [_onb_btn(user_id, "sell", "Sell Your Catch", 1, "money_bag")]}]
-        return [{"type": 17, "accent_color": accent, "spoiler": False, "components": comps}]
+        return pic_tag(user_id, [{"type": 17, "accent_color": accent, "spoiler": False, "components": comps}],
+                       _pic_catch(user_id, result["catches"], result.get("biome", "")))
     btn_row1 = {"type": 1, "components": [
         {"type": 2, "style": 3, "label": "Hunt Again", "custom_id": f"hunt:again:{user_id}"},
         {"type": 2, "style": 2, "label": "Sell All",   "custom_id": f"hunt:sell_all:{user_id}"},
@@ -15975,7 +16031,8 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         more = team + explore if len(now) < 2 else []
         keep = [every["hunt:again"], every["hunt:sell_all"], *now, *more, dict(every["nav:menu"], label="Home")]
         comps += [{"type": 1, "components": keep}]
-    return [{"type": 17, "accent_color": accent, "spoiler": False, "components": comps}]
+    return pic_tag(user_id, [{"type": 17, "accent_color": accent, "spoiler": False, "components": comps}],
+                   _pic_catch(user_id, result["catches"], result.get("biome", "")))
 
 
 _MYTH_TAUNTS = [
@@ -16166,7 +16223,7 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
                          "Tell everyone" if (outcome.get("got_back") or {}).get("first", user_id) != user_id else "Show Off This Kill")
         if _sr:
             comps.append(_sr)
-    return [{"type": 17, "accent_color": color, "spoiler": False, "components": comps}]
+    return pic_tag(user_id, [{"type": 17, "accent_color": color, "spoiler": False, "components": comps}], _pic_outcome(user_id, outcome))
 
 def build_hunt_sold_components(user_id: str, sold: dict) -> list:
     if sold["count"] == 0:
@@ -17209,6 +17266,8 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
         {"label": "Healing",  "emoji": emoji_partial('adhesive_bandage'), "value": "healing",  "default": tab == "healing"},
         {"label": "Items",    "emoji": emoji_partial('crate_sample'), "value": "items", "default": tab == "items"},
         {"label": "Vehicles", "emoji": emoji_partial('jeep'), "value": "vehicles", "default": tab == "vehicles"},
+        *([{"label": "Banners and cards", "emoji": emoji_partial('palette'), "value": "looks",
+            "description": "How the picture on your profile looks"}] if FEATURE_PICTURES else []),
     ]
     tab_dropdown = {"type": 1, "components": [{"type": 3,
         "custom_id": f"shop:tab_dd:{user_id}",
@@ -17229,9 +17288,8 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                           (f"{emoji('gem')} {_shop_price_str(_pr)}" if item["currency"] == "gems"
                            else f"◈ {_shop_price_str(_pr)}"))
             content   = (
-                f"### {icon} {name}\n"
-                f"{price_line} · you have {bought}/{item['max_qty']}\n"
-                f"-# {item['description']}"
+                f"{icon} **{name}** · {price_line}\n"
+                f"-# {item['description']} You have {bought} of {item['max_qty']}."
             )
             item_sections.append({
                 "type": 9,
@@ -17263,10 +17321,10 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
             equipped = already and name == equipped_t
             _pr      = ev_price(t['price'], currency=t["currency"], gear=True)
             acc_emoji = None
-            needs_line = f"It needs **{AMMO_TYPE_LABELS.get(get_tool_ammo_type(name), 'ammo')}**" if tool_needs_ammo(name) else ""
+            needs_line = f", needs **{AMMO_TYPE_LABELS.get(get_tool_ammo_type(name), 'ammo')}**" if tool_needs_ammo(name) else ""
             if already:
                 status_line = f"{emoji('check_mark')} Owned" + (" · Equipped" if equipped else "")
-                detail_line = needs_line
+                detail_line = ""
                 acc_label, acc_style, acc_dis = ("Equipped", 2, True) if equipped else ("Owned", 2, True)
             else:
                 is_gems    = t["currency"] == "gems"
@@ -17283,10 +17341,10 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                     acc_label, acc_style, acc_dis = f"Lv {_need_lv:,}", 2, True
                     acc_emoji = emoji_partial("lock")
                 elif can_afford:
-                    detail_line = needs_line
+                    detail_line = ""
                     acc_label, acc_style, acc_dis = "Buy", 1, False
                 else:
-                    detail_line = " · ".join(x for x in (needs_line, f"You need {cur_icon} {_shop_price_str(_pr - balance)} more") if x)
+                    detail_line = f"You need {cur_icon} {_shop_price_str(_pr - balance)} more"
                     acc_label, acc_style, acc_dis = "Locked", 2, True
                     acc_emoji = emoji_partial("lock")
             role_line = ""
@@ -17296,7 +17354,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                 shown_roles.add(role)
             content = (f"{t['emoji']} **{name}** · {status_line}\n"
                        + (f"{tool_pay_line(user_id, name)}\n" if tool_pay_line(user_id, name) else "")
-                       + f"-# {tool_stats(name)}" + role_line + (f"\n-# {detail_line}" if detail_line else ""))
+                       + f"-# {tool_stats(name)}{needs_line}" + role_line + (f"\n-# {detail_line}" if detail_line else ""))
             accessory = {"type": 2, "style": acc_style,
                 "label": acc_label,
                 "custom_id": f"shop:tool_buy_acc:{name}:{user_id}",
@@ -17628,6 +17686,7 @@ SETTINGS = [
     *([("Messages to you", "vote_dm", "ballot_box", "Vote reminder", "A DM when you can vote again. At most one every 12 hours.")]
       if FEATURE_REMIND_ME else []),
     ("Messages to you", "leaderboard_dm", "leaderboard", "Rank alerts", "A DM when you drop out of the global top 3."),
+    ("Your profile", "pictures", "palette", "Pictures", "A picture with your special catches and on `/profile`."),
     ("Your profile", "profile_editor", "profile", "Profile Editor", "Write a bio and choose what `/profile` shows."),
 ]
 
@@ -17636,7 +17695,7 @@ def setting_on(user_id: str, key: str) -> bool:
     d = data[user_id]
     if key in _DM_SETTINGS:
         return bool(d.get("notif", {}).get(key, False))
-    return bool(d.get(key, key == "tips_enabled"))
+    return bool(d.get(key, key in ("tips_enabled", "pictures")))
 
 
 def set_setting(user_id: str, key: str, on: bool) -> None:
@@ -21891,7 +21950,7 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
     elif panel == "tribe":
         await smart_update_v2(interaction, build_tribe_home(user_id))
     elif panel == "profile":
-        await smart_update_v2(interaction, build_profile_components(user_id, dn, active_panel="main"))
+        await profile_show(interaction, user_id, dn)
     elif panel == "progression":
         await check_achievements_and_badges(interaction, user_id)            # pays anything just reached
         await smart_update_v2(interaction, build_progression_hub(user_id))
@@ -23046,6 +23105,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
     values = raw.get("values", [])
     parts  = cid.split(":")
     _hunt_card_pressed(interaction, parts)
+    if parts[0] != "pic":
+        pic_press(interaction)
     if parts[:2] == ["hunt", "sellback"]:          # "◀ Back" on the sold-inventory panel: back to hunting (the map in Explore Mode)
         parts[1] = "again"
     elif parts[:2] == ["share", "hunt"]:           # "Start Hunting" on a share card: a Hunt button with its own name, so clicks count
@@ -24534,7 +24595,19 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         sh["shared"] = True
         sh["owner_name"] = interaction.user.display_name
         analytics(owner_id, "share_posted", kind=sh.get("kind"))
-        await send_v2_followup(interaction, build_share_public_components(sid), ephemeral=False)
+        await share_send(interaction, sid)
+        return
+
+    # ── PICTURES ─────────────────────
+    if parts[0] in ("pic", "looks") and len(parts) == 4:
+        if str(interaction.user.id) != parts[-1]:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(parts[-1]), 0xE74C3C)
+            return
+        init_user(parts[-1])
+        if parts[0] == "looks":
+            await looks_press(interaction, parts[-1], parts[1], parts[2], values)
+        else:
+            await pic_save(interaction, parts[-1], parts[2])
         return
 
     # ── TRIBE EXPEDITIONS ─────────────────────
@@ -24798,6 +24871,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
         if parts[1] == "tab_dd":
             tab = values[0] if values else "boosts"
+            if tab == "looks":
+                await looks_press(interaction, owner_id, "open", "banner", [])
+                return
             _tool_shop_page.pop(owner_id, None)            # Tools opens at the next one worth buying
             await smart_update_v2(interaction, build_shop_components(owner_id, tab))
             return
@@ -26452,11 +26528,11 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             async with user_transaction(self_id):
                 data[self_id]["profile_show"] = [k for k in PROFILE_SECTION_KEYS if k in set(values)]
                 mark_user_dirty(self_id)
-            await smart_update_v2(interaction, build_profile_components(target_id, nm, "main", viewer_id=vid))
+            await profile_show(interaction, target_id, nm)
             return
 
         if panel == "main":
-            await smart_update_v2(interaction, build_profile_components(target_id, nm, "main", viewer_id=vid))
+            await profile_show(interaction, target_id, nm, vid)
             return
         if panel == "inventory":
             await smart_update_v2(interaction, build_inventory_components(target_id, nm, viewer_id=vid))
@@ -26969,8 +27045,7 @@ class ProfileBioModal(_V2Modal, title="Edit Your Bio"):
         async with user_transaction(self.user_id):
             data[self.user_id]["bio"] = bio
             mark_user_dirty(self.user_id)
-        await smart_update_v2(interaction, build_profile_components(
-            self.user_id, interaction.user.display_name, "main"))
+        await profile_show(interaction, self.user_id, interaction.user.display_name)
 
 class CustomColorModal(_V2Modal, title="Custom Embed Color"):
     hex_input = discord.ui.TextInput(
@@ -27660,8 +27735,7 @@ async def profile_cmd(interaction: discord.Interaction, user: discord.User = Non
     init_user(target_id)
     data[target_id]["_display_name"] = target.display_name
     vid = None if target_id == viewer_id else viewer_id
-    await send_v2_followup(interaction,
-        build_profile_components(target_id, target.display_name, viewer_id=vid))
+    await profile_show(interaction, target_id, target.display_name, vid, new=True)
     await check_everything(interaction, viewer_id)
 
 def build_balance_components(user_id: str, display_name: str, viewer_id: str | None = None) -> list:
@@ -36758,9 +36832,10 @@ def _tm_render(snap: dict) -> bytes:
     for a in snap["animals"]:
         cx, cy = a["tx"] * T, a["ty"] * T
         size = .95 if a["big"] else .5 + .2 * min(1.0, a["hp"] / 100)
-        d.ellipse([cx + T * .16, cy + T * .76, cx + T * .84, cy + T * .97], fill=(0, 0, 0, 70),
-                  outline=(214, 48, 49, 255) if a["big"] else None, width=4)
-        _ex_pasted(canvas, _ex_sprites.get(a["name"]) or _ex_sprite_fallback(a["name"], 128), a["tx"], a["ty"], T, size)
+        ring, dots = _rar_ring(ANIMAL_DATA.get(a["name"], {}).get("rarity", "common"), T, .96 if a["big"] else .84)
+        _ex_put(canvas, ring, cx, cy)
+        _ex_pasted(canvas, _ex_sprites.get(a["name"]) or _ex_sprite_fallback(a["name"], 128), a["tx"], a["ty"], T, size, feet=.90 if a["big"] else .82)
+        _ex_put(canvas, dots, cx, cy)
         if a["mood"] == "held":                                   # caught in a net for this round
             for i in range(5):
                 d.line([(cx + T * (.12 + .19 * i), cy + T * .36), (cx + T * (.12 + .19 * i), cy + T * .96)], fill=(240, 232, 208, 255), width=2)
@@ -37321,7 +37396,8 @@ def _tm_role_text(uid: str) -> str:
 def _tm_help_text(uid: str) -> str:
     return (f"### {emoji('bow')} Team Hunt\n"
             "**1.** Walk with the arrows. Do not step on the **striped squares**: the animal sees you there and moves away.\n"
-            "**2.** The rings over an animal say how many hunters it needs. Your number is in the ring when you can hit it. An empty ring is a dashed circle.\n"
+            "**2.** The rings over an animal say how many hunters it needs. Your number is in the ring when you can hit it. An empty ring is a dashed circle. "
+            "The circle on the ground shows how rare the animal is: more white dots, more rare.\n"
             "**3.** You can hit an animal up to **3 steps** away. Rocks and trees stop shots. A white ✖ shows the one in your way.\n"
             "**4.** All rings full? Everybody presses **Fire** in the same round. That always hits.\n"
             "**5.** Two animals close to you? Press **Fire** again to aim at the other one.\n"
@@ -38603,6 +38679,453 @@ async def _graceful_close():
     await _bot_close_orig()
 
 bot.close = _graceful_close
+
+# ═══════════════════════════════════════════════════════════════
+# PICTURES  ·  the hunt picture, the profile card and the look shop
+# ═══════════════════════════════════════════════════════════════
+# looks.py draws (pure Pillow, no game in it) and holds the table of banners, card colours and frames; this block collects
+# the facts, sends the result and sells the looks. A picture is never in the way: the text card is sent first and edited
+# when the picture is ready. No Pillow, no art or a failed upload: the text card simply stays.
+
+PIC_CACHE_BYTES = 5 * 1024 * 1024        # finished pictures kept in memory
+PIC_QUEUE_MAX   = 6                      # more hunt pictures than this are waiting: skip the next one
+PIC_LATE_S      = 20                     # a hunt picture this late is not sent any more
+# A hunt picture is for a special catch, never for every hunt: seconds since the player's last picture, by reason.
+# (At high levels nearly every hunt has a rare animal in it.)
+PIC_GAP = {"new": 0, "perfect": 120, "legendary": 300, "epic": 600, "rare": 900}
+
+_pics: _OrderedDict = _OrderedDict()           # picture id -> PNG, newest last
+_pic_specs: _OrderedDict = _OrderedDict()      # picture id -> (owner, spec): enough to draw it again for "Save Picture"
+_pic_art: _OrderedDict = _OrderedDict()        # emoji -> RGBA art of creatures and badges (animals live in _ex_sprites)
+_pic_art_tried: dict = {}
+_pic_last: dict = {}                           # player -> time of the last hunt picture
+_pic_pressed: _OrderedDict = _OrderedDict()    # message id -> time of the last press on it
+_pic_slot = asyncio.Semaphore(1)               # one picture at a time
+_pic_waiting = 0
+_pic_tasks: set = set()
+_pic_tag_box: "contextvars.ContextVar[dict | None]" = contextvars.ContextVar("pic_tag", default=None)
+
+
+def pictures_on(user_id: str) -> bool:
+    return FEATURE_PICTURES and looks.OK and setting_on(user_id, "pictures")
+
+
+def _pic_id(spec: dict) -> str:
+    return hashlib.sha1(json.dumps(spec, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:12]
+
+
+async def _pic_fetch(refs) -> None:
+    """Load the art of these custom emoji once. A failed one is tried again after a minute; a plain emoji has no art."""
+    now = time.time()
+    todo = [(r, u) for r in dict.fromkeys(refs) if r not in _pic_art and now - _pic_art_tried.get(r, 0) > 60 and (u := _emoji_cdn_url(r, size=128))]
+    if not todo:
+        return
+    if len(_pic_art_tried) > 500:
+        _pic_art_tried.clear()
+
+    async def one(session, ref, url):
+        _pic_art_tried[ref] = now
+        try:
+            async with session.get(url) as r:
+                if r.status == 200:
+                    _pic_art[ref] = _PILImage.open(_io.BytesIO(await r.read())).convert("RGBA")
+        except Exception:
+            pass
+
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as s:
+        await asyncio.gather(*(one(s, r, u) for r, u in todo))
+    while len(_pic_art) > 80:                          # 64 KB each
+        _pic_art.popitem(last=False)
+
+
+async def _pic_make(spec: dict, draw, animal: str = "", ref: str = "", badges=()) -> bytes | None:
+    """The PNG of `spec`, from memory or drawn now with draw(spec, art, ...) in a worker thread. None when it can't be done."""
+    global _pic_waiting
+    if not looks.OK or not _PIL_OK:
+        return None
+    pid = _pic_id(spec)
+    if pid in _pics:
+        _pics.move_to_end(pid)
+        return _pics[pid]
+    _pic_waiting += 1
+    try:
+        if animal:
+            await _ex_fetch_sprites([animal])
+        await _pic_fetch([*([ref] if ref else []), *badges])
+        art = (_ex_sprites.get(animal) if animal else None) or _pic_art.get(ref)
+        icons = [_pic_art[b] for b in badges if b in _pic_art]
+        async with _pic_slot, _draw_slots:
+            png = await asyncio.to_thread(draw, spec, art, *([icons] if badges else []))
+    except Exception:
+        logger.exception("picture failed")
+        return None
+    finally:
+        _pic_waiting -= 1
+    if (art is not None or not (animal or ref)) and len(icons) == len(badges):       # art that is still missing: draw it anew next time
+        _pics[pid] = png
+        while len(_pics) > 1 and sum(map(len, _pics.values())) > PIC_CACHE_BYTES:
+            _pics.popitem(last=False)
+    return png
+
+
+# ── the hunt picture ──
+
+async def _pic_hunt_png(spec: dict) -> bytes | None:
+    name = spec["animal"]
+    beast = name in ANIMAL_DATA
+    return await _pic_make(spec, looks.hunt_png, animal=name if beast else "", ref="" if beast else creature_emoji(name))
+
+
+def _pic_spec(user_id: str, animal: str, rarity: str, region: str, **more) -> dict:
+    d = data.get(user_id, {})
+    return {"animal": animal, "rarity": rarity, "color": RARITY_RGB.get(rarity, 0), "region": region, "region_name": BIOME_NAMES.get(region, region),
+            "hunter": d.get("_display_name") or get_username(user_id), "spare": get_username(user_id), **more}
+
+
+def _pic_catch(user_id: str, catches: list, region: str) -> dict | None:
+    """The one catch of this hunt that gets a picture, or None: a new animal first, then the rarest. See PIC_GAP."""
+    if not pictures_on(user_id) or _pic_waiting >= PIC_QUEUE_MAX:
+        return None
+    best = None
+    for c in catches:
+        r = ANIMAL_DATA.get(c["animal"], {}).get("rarity", "common")
+        why = "new" if c.get("is_new_species") else "perfect" if r == "legendary" and c.get("is_rare") else r
+        if why in PIC_GAP and time.time() - _pic_last.get(user_id, 0) >= PIC_GAP[why]:
+            rank = (why == "new", RARITY_KEYS.index(r), bool(c.get("is_rare")))
+            if best is None or rank > best[0]:
+                best = (rank, c, r)
+    if best is None:
+        return None
+    _, c, r = best
+    _pic_last[user_id] = time.time()
+    return _pic_spec(user_id, c["animal"], r, region, money=c.get("sell_value", 0), perfect=bool(c.get("is_rare")), new=bool(c.get("is_new_species")))
+
+
+def _pic_outcome(user_id: str, outcome: dict) -> dict | None:
+    """The picture of a won fight: always for a Mythical, by the rules of a normal catch for an animal."""
+    if outcome.get("kind") == "win":
+        a = outcome["animal"]
+        new = data[user_id].get("record", {}).get(a, {}).get("count", 0) == 1
+        return _pic_catch(user_id, [{"animal": a, "sell_value": outcome.get("sell_value", 0), "is_new_species": new}], outcome.get("biome", ""))
+    if outcome.get("kind") != "kill" or not pictures_on(user_id):
+        return None
+    region = _share_store.get(outcome.get("share_id", ""), {}).get("biome") or data[user_id].get("biome", "village")
+    _pic_last[user_id] = time.time()
+    return _pic_spec(user_id, outcome["creature"], "mythic", region, money=outcome.get("bounty", 0), won=True, new=bool(outcome.get("is_new_discovery")))
+
+
+def pic_tag(user_id: str, panel: list, spec: dict | None) -> list:
+    """`panel` unchanged; when it is sent by this very click, the picture follows as an edit (see pic_after)."""
+    _pic_tag_box.set({"box": panel[-1], "uid": user_id, "spec": spec} if spec else None)
+    return panel
+
+
+def pic_after(interaction, components: list, sent=None) -> None:
+    """Called after a card went out: start its picture if it has one. `sent`: Discord's answer for a new message."""
+    tag = _pic_tag_box.get()
+    if not tag or not any(c is tag["box"] for c in components):
+        return
+    _pic_tag_box.set(None)
+    mid = sent.get("id") if isinstance(sent, dict) else None
+    seen = str(mid or getattr(getattr(interaction, "message", None), "id", "") or "")
+    t = asyncio.create_task(_pic_late(interaction, components, tag, str(mid or "@original"), seen, time.monotonic()))
+    _pic_tasks.add(t)
+    t.add_done_callback(_pic_tasks.discard)
+
+
+def pic_press(interaction) -> None:
+    """Somebody pressed a button on this message: a picture that is still on its way there is out of date."""
+    mid = str(getattr(getattr(interaction, "message", None), "id", "") or "")
+    if mid:
+        _pic_pressed[mid] = time.monotonic()
+        _pic_pressed.move_to_end(mid)
+        while len(_pic_pressed) > 500:
+            _pic_pressed.popitem(last=False)
+
+
+async def _pic_late(interaction, components: list, tag: dict, where: str, seen: str, t0: float) -> None:
+    spec, uid = tag["spec"], tag["uid"]
+    png = await _pic_hunt_png(spec)
+    if png is None or time.monotonic() - t0 > PIC_LATE_S or _pic_pressed.get(seen, 0) > t0:
+        return
+    pid = _pic_id(spec)
+    _pic_specs[pid] = (uid, spec)
+    while len(_pic_specs) > 400:
+        _pic_specs.popitem(last=False)
+    alt = f"{spec['animal']}, {spec['rarity']}, {spec['region_name']}"
+    comps = [dict(c) for c in components]
+    at = next(i for i, c in enumerate(components) if c is tag["box"])
+    inner = [_pic_gallery("hunt.png", alt), *comps[at]["components"]]
+    if not onboarding_active(uid):                                 # the tutorial has one button, the next step
+        save = _mbtn("Save Picture", f"pic:save:{pid}:{uid}", "📷")
+        row = next((i for i in range(len(inner) - 1, 0, -1) if inner[i].get("type") == 1 and len(inner[i]["components"]) < 5
+                    and all(b.get("type") == 2 for b in inner[i]["components"])), None)
+        if row is None:
+            inner.append({"type": 1, "components": [save]})
+        else:
+            inner[row] = {**inner[row], "components": [*inner[row]["components"], save]}
+    comps[at]["components"] = inner
+    if json.dumps(comps).count('"type"') > 40:                     # a very full card: no room
+        return
+    try:
+        await _pic_send(interaction, comps, png, "hunt.png", where)
+    except Exception as e:                                          # the card was taken away, or Discord is busy: the text card stays
+        logger.info("hunt picture not added: %s", e)
+
+
+def _pic_gallery(fname: str, alt: str) -> dict:
+    return {"type": 12, "items": [{"media": {"url": f"attachment://{fname}"}, "description": alt[:200]}]}
+
+
+async def _pic_send(interaction, comps: list, png: bytes, fname: str, where: str) -> None:
+    """Edit message `where` ("@original" or an id) of this interaction: the card with its picture attached."""
+    _clean_components(comps)
+    f = discord.File(_io.BytesIO(png), filename=fname)
+    body = {"flags": V2_FLAGS, "components": comps, "allowed_mentions": {"parse": []}, "attachments": [{"id": 0, "filename": fname}]}
+    form = [{"name": "payload_json", "value": json.dumps(body)},
+            {"name": "files[0]", "value": f.fp, "filename": fname, "content_type": "image/png"}]
+    path = "/webhooks/{application_id}/{token}/messages/"
+    route = (Route("PATCH", path + "@original", application_id=interaction.application_id, token=interaction.token) if where == "@original" else
+             Route("PATCH", path + "{message_id}", application_id=interaction.application_id, token=interaction.token, message_id=where))
+    await interaction.client.http.request(route, form=form, files=[f])
+
+
+async def pic_save(interaction, user_id: str, pid: str) -> None:
+    """Save Picture: the PNG alone, only for the player who pressed."""
+    owner, spec = _pic_specs.get(pid, ("", None))
+    png = await _pic_hunt_png(spec) if spec and owner == user_id else None
+    if png is None:
+        await send_ephemeral_v2(interaction, "This picture is too old. Your next special catch brings a new one.", 0xE67E22)
+        return
+    name = re.sub(r"[^a-z0-9]+", "_", spec["animal"].lower()).strip("_") or "hunt"
+    await _send_png_panel(interaction, [{"type": 17, "accent_color": spec["color"], "spoiler": False, "components": [
+        {"type": 10, "content": "### Your picture\n**Phone:** tap the picture, then press the save sign.\n**Computer:** right click it, then **Save Image**."},
+        _pic_gallery(f"{name}.png", spec["animal"])]}], png, f"{name}.png", new=True, ephemeral=True)
+
+
+def _pic_share_spec(sh: dict) -> dict | None:
+    """What a Show Off card shows, as a picture. None for the kinds that are not about one animal."""
+    uid, region = sh.get("owner", ""), sh.get("biome", "")
+    if sh.get("kind") == "myth_kill":
+        spec = _pic_spec(uid, sh.get("creature", ""), "mythic", region, won=True, new=bool(sh.get("first_kill")))
+    elif sh.get("kind") in ("rare_catch", "first") and sh.get("animal") in ANIMAL_DATA and not str(sh.get("first", "")).startswith("region:"):
+        rarity = ANIMAL_DATA[sh["animal"]]["rarity"]
+        spec = _pic_spec(uid, sh["animal"], rarity, region, perfect=sh.get("kind") == "rare_catch" and rarity == "legendary",
+                         new=bool(sh.get("personal_first") or sh.get("first")))
+    else:
+        return None
+    return {**spec, "hunter": sh.get("owner_name") or spec["hunter"]}
+
+
+async def share_send(interaction, sid: str) -> None:
+    """Post a Show Off card in the channel, with its picture when there is one."""
+    comps, sh = build_share_public_components(sid), _share_store.get(sid, {})
+    spec = _pic_share_spec(sh) if FEATURE_PICTURES and looks.OK else None
+    png = await _pic_hunt_png(spec) if spec else None
+    if png is not None:
+        try:
+            pic = [dict(comps[0], components=[_pic_gallery("hunt.png", spec["animal"]), *comps[0]["components"]])]
+            await _send_png_panel(interaction, pic, png, "hunt.png", new=True)
+            return
+        except Exception:
+            logger.exception("show off picture upload failed; posting the card without it")
+    await send_v2_followup(interaction, comps, ephemeral=False)
+
+
+# ── the profile card ──
+# d["looks"] = {"own": [bought keys of looks.LOOKS], "on": {"banner": key, "style": key, "frame": key}}. Missing = nothing bought.
+# Like every cosmetic it stays through a prestige and a reset (apply_account_reset does not touch it).
+
+PROFILE_PIC_WAIT_S = 2.5         # /profile waits this long for its picture, then it goes out as text
+
+
+def look_owned(user_id: str, key: str) -> bool:
+    """Bought, earned (that follows from the player's own records, nothing is stored) or free for everybody."""
+    it, d = looks.LOOKS.get(key), data[user_id]
+    if it is None:
+        return False
+    if key in (d.get("looks") or {}).get("own", ()) or looks.is_free(key):
+        return True
+    earn = it.get("earn")
+    return (bool(d.get("region_decor")) if earn == "region" else len(_myths_discovered(user_id)) >= 1 if earn == "myth" else
+            len(_myths_discovered(user_id)) >= 5 if earn == "myth5" else (d.get("crowns") or {}).get("n", 0) > 0 if earn == "crown" else False)
+
+
+def look_on(user_id: str, kind: str) -> str:
+    """What the player wears: always something that exists and is theirs."""
+    key = ((data[user_id].get("looks") or {}).get("on") or {}).get(kind, "")
+    return key if looks.LOOKS.get(key, {}).get("kind") == kind and look_owned(user_id, key) else looks.DEFAULT[kind]
+
+
+def _card_facts(user_id: str, name: str, **wear) -> tuple:
+    """(spec, badge icons) for looks.card_png: only what this player's profile shows. `wear`: try on something, for the shop."""
+    d, shown = data[user_id], profile_shown(user_id)
+    g = guide_completion(user_id)
+    rec = [(e.get("count", 0), a) for a, e in (d.get("record") or {}).items() if a in ANIMAL_DATA]
+    fav = max(rec, key=lambda e: (e[0], RARITY_KEYS.index(ANIMAL_DATA[e[1]].get("rarity", "common"))))[1] if rec else best_ever(user_id)["catch"][0]
+    myths = sum(e.get("kills", 0) for e in (d.get("myth_record") or {}).values())
+    crowns, streak = (d.get("crowns") or {}).get("n", 0), int(d.get("best_daily_streak", 0) or 0)
+    stats = [(_short_num(lifetime_caught(user_id)) if lifetime_caught(user_id) >= 10 ** 6 else f"{lifetime_caught(user_id):,}", "animals"),
+             (f"{g['species_have']}/{g['species_total']}", "kinds found")]
+    stats += [(f"{n:,}", word) for n, word in ((d.get("prestige", 0), "prestige"), (myths, "Mythicals won"), (crowns, "crowns won"), (streak, "best streak")) if n]
+    feat = _profile_badge_line(user_id) if "badges" in shown else ""
+    spec = {"card": 1, **{k: wear.get(k) or look_on(user_id, k) for k in looks.KINDS}, "name": name, "spare": get_username(user_id),
+            "title": d.get("equipped_title") or "" if "title" in shown else "", "level": d.get("level", 1),
+            "animal": fav if fav in ANIMAL_DATA else "", "stats": stats[:4]}
+    return spec, re.findall(r"<a?:\w+:\d+>", feat)[:8]
+
+
+async def _card_png(user_id: str, name: str, **wear) -> bytes | None:
+    spec, icons = _card_facts(user_id, name, **wear)
+    spec["icons"] = icons
+    return await _pic_make(spec, lambda s, art, b=(): looks.card_png(s, art, b), animal=spec["animal"], badges=icons)
+
+
+async def profile_show(interaction, user_id: str, name: str, viewer_id: str | None = None, *, new: bool = False) -> None:
+    """The Overview of /profile: with its picture card when the reader has pictures on, else (or when it takes too long) as text."""
+    png = None
+    if pictures_on(viewer_id or user_id):
+        t = asyncio.create_task(_card_png(user_id, name))
+        _pic_tasks.add(t)                                          # a slow one goes on in the background: it is ready for the next look
+        t.add_done_callback(_pic_tasks.discard)
+        done, _ = await asyncio.wait({t}, timeout=PROFILE_PIC_WAIT_S)
+        png = t.result() if done else None
+    if png is not None:
+        comps = build_profile_components(user_id, name, "main", viewer_id=viewer_id, picture=True)
+        comps[0]["components"].insert(0, _pic_gallery("profile.png", f"{name}, level {data[user_id].get('level', 1)}"))
+        try:
+            await _send_png_panel(interaction, comps, png, "profile.png", new=new)
+            return
+        except Exception:
+            logger.exception("profile picture upload failed; sending the text version")
+    comps = build_profile_components(user_id, name, "main", viewer_id=viewer_id)
+    if new:
+        await send_v2_followup(interaction, comps)
+    else:
+        await smart_update_v2(interaction, comps)
+
+
+# ── the look shop ("Banners and cards") ──
+# From /shop and /profile. Everything has a fixed price or a fixed goal: nothing random, nothing to trade, no time limits.
+# To add something: one line in looks.LOOKS (looks.py explains how a banner can be your own PNG file).
+# Buttons: looks:open:<kind>, looks:pick:<kind> (menu), looks:buy:<key>, looks:wear:<key>, each with the owner's ID at the end.
+
+_LOOK_KINDS = {"banner": ("Banners", "banner"), "style": ("Card colors", "card color"), "frame": ("Frames", "frame")}
+_LOOK_EARN = {"region": "Find every animal of one region.", "myth": "Beat a Mythical creature.",
+              "myth5": "Beat 5 different Mythical creatures.", "crown": "Win a crown: catch the rarest animal of the day in a region.",
+              "off": "It is not sold any more."}
+
+
+def _look_price(key: str, short: bool = True) -> str:
+    it = looks.LOOKS[key]
+    if it.get("price"):
+        return f"◈ {_short_num(it['price']) if short else format(it['price'], ',')}"
+    return f"{it['gems']:,} gems" if it.get("gems") else "You earn it" if it.get("earn") else "Free"
+
+
+def build_looks_components(user_id: str, kind: str = "banner", key: str = "", note: str = "", picture: bool = False) -> list:
+    """The look shop, one kind at a time, with `key` picked. picture=True: the preview is attached as looks.png."""
+    kind = kind if kind in _LOOK_KINDS else "banner"
+    d, on = data[user_id], look_on(user_id, kind)
+    key = key if looks.LOOKS.get(key, {}).get("kind") == kind else on
+    it, mine = looks.LOOKS[key], look_owned(user_id, key)
+    have = d["gems"] if it.get("gems") else d["money"]
+    cost = it.get("gems") or it.get("price") or 0
+    if key == on:
+        state = "You use this now."
+    elif mine:
+        state = "It is yours."
+    elif it.get("earn"):
+        state = f"Not for sale. **How to get it:** {_LOOK_EARN[it['earn']]}"
+    else:
+        left = cost - have
+        state = f"Price: **{_look_price(key, False)}**" + (
+            "" if left <= 0 else f"\n-# You need {f'{left:,} more gems' if it.get('gems') else f'◈ {left:,} more'}.")
+    if mine and key == on and key != looks.DEFAULT[kind]:
+        go = _mbtn("Take off", f"looks:wear:{looks.DEFAULT[kind]}:{user_id}", "cross_mark", 2)
+    elif mine:
+        go = _mbtn("In use" if key == on else "Use it", f"looks:wear:{key}:{user_id}", "check_mark", 3, key == on)
+    elif it.get("earn"):
+        go = _mbtn("Not yet", f"looks:wear:{key}:{user_id}", "cross_mark", 2, True)
+    else:
+        go = _mbtn(f"Buy for {_look_price(key)}", f"looks:buy:{key}:{user_id}", "gem" if it.get("gems") else "shop", 3, cost > have)
+    options = [{"label": v["name"], "value": k, "default": k == key,
+                "description": "In use" if k == on else "Yours" if look_owned(user_id, k) else
+                               _clip(_LOOK_EARN[v["earn"]], 100) if v.get("earn") else _look_price(k)}
+               for k, v in looks.LOOKS.items() if v["kind"] == kind and (v.get("earn") != "off" or look_owned(user_id, k))][:25]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": f"### {emoji('palette')} Banners and cards\n{ui_money(d['money'])} · {emoji('gem')} {d['gems']:,}\n"
+                                "-# This changes how the picture on your `/profile` looks. It does not make you stronger."
+                                + (f"\n\n{note}" if note else "")},
+        *([_pic_gallery("looks.png", f"Your card with {it['name']}")] if picture else []),
+        {"type": 10, "content": f"**{it['name']}** ({_LOOK_KINDS[kind][1]})\n{state}"
+                                + ("" if setting_on(user_id, "pictures") else "\n-# Your pictures are off. Turn on **Pictures** in `/settings`.")},
+        {"type": 1, "components": [{"type": 3, "custom_id": f"looks:pick:{kind}:{user_id}", "placeholder": "Pick one to try it on",
+                                    "min_values": 1, "max_values": 1, "options": options}]},
+        {"type": 1, "components": [go, _mbtn("Profile", f"nav:profile:{user_id}", "profile"), _mbtn("Shop", f"nav:shop:{user_id}", "shop"),
+                                   _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [_mbtn(label, f"looks:open:{k}:{user_id}", "", 1 if k == kind else 2) for k, (label, _w) in _LOOK_KINDS.items()]},
+    ]}]
+
+
+async def looks_show(interaction, user_id: str, kind: str = "banner", key: str = "", note: str = "") -> None:
+    """Show the look shop with the player's own card wearing the picked thing."""
+    kind = kind if kind in _LOOK_KINDS else "banner"
+    key = key if looks.LOOKS.get(key, {}).get("kind") == kind else look_on(user_id, kind)
+    png = await _card_png(user_id, data[user_id].get("_display_name") or get_username(user_id), **{kind: key})
+    if png is not None:
+        try:
+            await _send_png_panel(interaction, build_looks_components(user_id, kind, key, note, True), png, "looks.png", new=False)
+            return
+        except Exception:
+            logger.exception("look shop picture upload failed; sending the shop without it")
+    await smart_update_v2(interaction, build_looks_components(user_id, kind, key, note))
+
+
+async def look_buy(user_id: str, key: str) -> str:
+    """Pay for one thing and use it at once. Everything is checked inside the lock, so two quick presses pay once."""
+    it = looks.LOOKS.get(key)
+    if it is None:
+        return f"{emoji('cross_mark')} This is not in the shop any more."
+    async with user_transaction(user_id):
+        d = data[user_id]
+        if look_owned(user_id, key):
+            return "It is yours already."
+        if it.get("earn"):
+            return f"{emoji('cross_mark')} You can't buy this one. {_LOOK_EARN[it['earn']]}"
+        paid = (spend_gems(user_id, it["gems"], "look shop", key) if it.get("gems") else spend_money(user_id, it["price"], "look shop", key))
+        if not paid:
+            return f"{emoji('cross_mark')} You don't have {_look_price(key, False)}."
+        mine = d.setdefault("looks", {})
+        mine.setdefault("own", []).append(key)
+        mine.setdefault("on", {})[it["kind"]] = key
+        mark_user_dirty(user_id)
+    analytics(user_id, "look_bought", look=key)
+    return f"{emoji('check_mark')} **{it['name']}** is yours, and you use it now."
+
+
+async def look_wear(user_id: str, key: str) -> str:
+    it = looks.LOOKS.get(key)
+    if it is None or not look_owned(user_id, key):
+        return f"{emoji('cross_mark')} This is not yours yet."
+    async with user_transaction(user_id):
+        data[user_id].setdefault("looks", {}).setdefault("on", {})[it["kind"]] = key
+        mark_user_dirty(user_id)
+    return f"{emoji('check_mark')} You use **{it['name']}** now."
+
+
+async def looks_press(interaction, user_id: str, action: str, arg: str, values: list) -> None:
+    if not FEATURE_PICTURES:
+        await send_ephemeral_v2(interaction, "This shop is closed right now.")
+        return
+    note = ""
+    if action in ("buy", "wear"):
+        note = await (look_buy if action == "buy" else look_wear)(user_id, arg)
+        kind, key = looks.LOOKS.get(arg, {}).get("kind", "banner"), arg
+    else:
+        kind, key = arg, values[0] if action == "pick" and values else ""
+    await looks_show(interaction, user_id, kind, key, note)
 
 # ─────────────────────────────────────────────
 # RUN

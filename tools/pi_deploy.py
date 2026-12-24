@@ -36,7 +36,7 @@ REPO = Path(__file__).resolve().parent.parent
 DATA = Path(os.getenv("DEPLOY_DATA", "") or (Path.home() / "idle-hunter-data"))
 
 # Keep in step with the upload list in .github/workflows/deploy.yml (tests/test_pi_deploy.py checks it).
-FILES = ("app.py", "backend.py", "game_data.py", "event_data.py", "event_scenes.py",
+FILES = ("app.py", "backend.py", "game_data.py", "event_data.py", "event_scenes.py", "looks.py",
          "leaderboard_push.py", "pending_updates.json", "requirements.txt")
 # A commit touching one of these starts the tests on GitHub.
 TRIGGERS = ("*.py", "requirements.txt", "pending_updates.json", ".github/workflows/deploy.yml")

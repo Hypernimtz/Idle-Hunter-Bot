@@ -3996,25 +3996,25 @@ SHOP_ITEM_RENAMES = {"Crate Charm": "Shard Charm"}
 # "price" is the 1st-upgrade cost, kept for any generic consumer.
 SHOP_BOOST_ITEMS = {
     "Lucky Charm": {
-        "description": "Increases your personal luck by 5%.",
+        "description": "+5% luck each time.",
         "price": 5, "price_step": 5, "currency": "gems",
         "max_qty": 10,
         "boost_key": "luck", "boost_amt": 5,
     },
     "Sellmaster Scroll": {
-        "description": "Increases your personal sell price by 5%.",
+        "description": "+5% sell price each time.",
         "price": 5, "price_step": 5, "currency": "gems",
         "max_qty": 10,
         "boost_key": "sell", "boost_amt": 5,
     },
     "XP Tome": {
-        "description": "Increases your personal XP gain by 5%.",
+        "description": "+5% XP each time.",
         "price": 5, "price_step": 5, "currency": "gems",
         "max_qty": 10,
         "boost_key": "xp", "boost_amt": 5,
     },
     "Shard Charm": {     # was "Crate Charm" until 2026-10-05 — it only ever boosted shard drops
-        "description": "Increases your shard drop chance while hunting by +0.5% per level.",
+        "description": "+0.5% chance to find a shard on a hunt, each time.",
         "price": 5, "price_step": 5, "currency": "gems",
         "max_qty": 10,
         "boost_key": "crate_luck", "boost_amt": 1,

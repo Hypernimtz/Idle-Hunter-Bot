@@ -64,6 +64,9 @@ Text: `emoji("name")`. Buttons and menus: `emoji_partial("name")` in the `emoji`
 | News | `announcement` | 📢 |
 | Vote in a tribe | `ballot_box` | 🗳️ |
 | Treasury | `bank` | 🏦 |
+| A move in a fight | `icon` in `FIGHT_TELLS` (⚡ 💥 🛡️ 🌀 🔥 🎯) | only in fights, always with the move's name |
+| Look shop, card colors | `palette` | 🎨 |
+| Save a picture | 📷 | only on that button |
 
 ## Rarity
 
