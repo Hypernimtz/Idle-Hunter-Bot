@@ -401,6 +401,120 @@ def test_the_owner_page_says_where_the_drop_button_is_and_the_goal_leads_back():
     assert "Only you see that message" in _text(app._events_idle_panel(U))
 
 
+# ── 10. a quiet chat ─────────────────────────────────────────
+class _Web:
+    """Discord as far as a command sees it: every request, and a message id for every new message."""
+    def __init__(self):
+        self.sent, self.gone, self.n = [], [], 100
+
+    async def request(self, route, json=None, form=None, files=None, **kw):
+        if route.method == "DELETE":
+            self.gone.append(route.url.rsplit("/", 1)[-1])
+            return None
+        body = json if json is not None else __import__("json").loads(form[0]["value"])
+        self.n += 1
+        self.sent.append((str(self.n), bool(body.get("flags", 0) & 64), body["components"]))
+        return {"id": str(self.n)}
+
+
+def _command(web, cmd, uid=U, guild=77, channel=42, **kw):
+    """Type a slash command. Returns (was it private, [(id, private, panel)...])."""
+    it = tr.FakeInteraction(uid, "")
+    it.data, it.user.name, it.extras = {}, f"user{uid}", {}
+    it.type, it.message = app.discord.InteractionType.application_command, None
+    it.guild_id, it.channel_id, it.application_id, it.token = guild, channel, 1, f"tok{web.n}"
+    it.client = type("C", (), {"http": web})()
+    deferred = {}
+
+    async def defer(**k):
+        it.response.done = True
+        deferred.update(k)
+    it.response.defer = defer
+    before, app._data_loaded_ok = len(web.sent), True
+    run(asyncio.wait_for(cmd.callback(it, **kw), 30))
+    return bool(deferred.get("ephemeral")), web.sent[before:]
+
+
+def test_the_commands_about_yourself_answer_only_you_in_a_server():
+    for cmd in (app.help_cmd, app.menu_cmd, app.settings_cmd, app.balance_cmd):
+        web = _Web()
+        _user(20, "Longbow", stats={"lifetime_hunts": 300}, theme_notice_day=app.today_utc())
+        private, sent = _command(web, cmd)
+        assert private and sent and all(p for _, p, _ in sent), cmd.name
+        private, sent = _command(web, cmd, guild=None)
+        assert not private and not sent[0][1], cmd.name
+
+
+def test_a_newcomers_tutorial_is_private_and_a_real_hunt_is_public():
+    web = _Web()
+    d = _user(1)
+    d["onboarding"] = {"version": 2, "completed": False, "step": "intro", "starter_pack": None}
+    assert app.onboarding_active(U)
+    private, sent = _command(web, app.hunt_cmd)
+    assert private and sent[0][1] and d.get("_private_start")
+    d["onboarding"] = {"version": 2, "completed": True, "step": "done", "starter_pack": None}
+    assert not app.onboarding_active(U)
+    private, sent = _command(web, app.hunt_cmd)
+    assert not private and not sent[0][1]
+
+
+def test_a_new_hunt_takes_away_your_last_card_unless_someone_used_it():
+    web = _Web()
+    d = _user(20, "Longbow", stats={"lifetime_hunts": 300}, theme_notice_day=app.today_utc())
+    app._hunt_cards.clear()
+
+    def hunt(**kw):
+        _command(web, app.hunt_cmd, **kw)
+        return app._hunt_cards.get(U, {}).get("id")
+    from unittest import mock
+    with mock.patch.object(app.RateLimiter, "can_hunt", side_effect=_yes), mock.patch.object(app, "explore_enabled", lambda u: False), \
+            mock.patch.object(app, "player_in_combat", lambda u: False), mock.patch.object(app, "tracking_active", lambda u: False), \
+            mock.patch.object(app, "run_hunt", lambda u: {"ok": False, "tracking_pending": True}), \
+            mock.patch.object(app, "build_tracking_components", lambda u, *a, **k: [{"type": 17, "components": [{"type": 10, "content": "hunt"}]}]):
+        first, second = hunt(), hunt()
+        assert first and second and first != second and web.gone == [first]
+        app._hunt_card_pressed(_on(second, U), ["hunt", "again", U])             # your own Hunt button: still your card
+        third = hunt()
+        assert web.gone == [first, second]
+        app._hunt_card_pressed(_on(third, V), ["hunt", "join", U])               # a friend used it: it stays
+        fourth = hunt()
+        assert web.gone == [first, second]
+        app._hunt_card_pressed(_on(fourth, U), ["team", "go"])                   # it is a team hunt now
+        fifth = hunt()
+        assert web.gone == [first, second]
+        hunt(channel=43)                                                          # another channel
+        assert web.gone == [first, second]
+        sixth = hunt()
+        app._hunt_cards[U]["ts"] -= app.HUNT_CARD_TTL + 1                         # too old
+        seventh = hunt()
+        assert web.gone == [first, second] and fifth and sixth
+        with mock.patch.object(app, "player_in_combat", lambda u: True):          # a fight is running: hands off
+            hunt()
+        assert web.gone == [first, second] and seventh
+        assert hunt(guild=None) and web.gone == [first, second]                   # not in a private chat
+
+
+async def _yes(*a, **k):
+    return True, 0
+
+
+def _on(mid, uid):
+    return type("I", (), {"message": type("M", (), {"id": int(mid)})(), "user": type("P", (), {"id": int(uid)})()})()
+
+
+def test_welcome_back_names_the_new_thing_once():
+    d = _user(20, "Longbow", last_daily_date=app.today_utc())
+    d["quests"], d["weekly_quests"] = [], []
+    mark = app._ix_public.set(True)
+    try:
+        d["_back"] = True
+        assert "New: **Hunt together**" in _text(app.return_card(U, []))
+        d["_back"] = True
+        assert "Hunt together" not in _text(app.return_card(U, []))
+    finally:
+        app._ix_public.reset(mark)
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())

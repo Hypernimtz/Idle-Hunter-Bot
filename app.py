@@ -393,6 +393,7 @@ HALLOWEEN_ALWAYS         = _flag("HALLOWEEN_ALWAYS", "0")     # keep Halloween L
 FEATURE_EXPLORE          = _flag("FEATURE_EXPLORE")           # on-foot map hunting (also needs the per-player setting)
 FEATURE_GUILD_WELCOME    = _flag("FEATURE_GUILD_WELCOME")     # one public card when the bot is added to a server
 FEATURE_BIG_BET_CHECK    = _flag("FEATURE_BIG_BET_CHECK")     # a bet of half your money or more is asked about once more
+FEATURE_QUIET_CHAT       = _flag("FEATURE_QUIET_CHAT")        # /help, /menu, /settings, /balance and the tutorial are private in servers; /hunt cleans up
 FEATURE_JOIN_IN          = _flag("FEATURE_JOIN_IN")           # newcomers: tutorial from anyone's panel, then hunts others can see
 FEATURE_RETURN_CARD      = _flag("FEATURE_RETURN_CARD")       # back after a day: one line of what waits, once
 FEATURE_REGION_FOUND     = _flag("FEATURE_REGION_FOUND")      # all animals of a region found: say so once, and where to go next
@@ -7777,6 +7778,49 @@ async def smart_update_v2(interaction, components):
         pass
     await fallback(interaction, components)
 
+# The last card a typed /hunt put in a channel: uid -> {"id", "ch", "ts", "app", "token"}. The next typed /hunt there takes it away,
+# so one player's cards don't fill the chat. The token of the old /hunt may delete its own answer for 15 minutes, no permission
+# needed. Memory only: after a restart an old card simply stays. Replies and reactions of others are not visible to the bot.
+HUNT_CARD_TTL = 600
+_HUNT_CARD_OWN = {"hunt", "explore", "daily", "nav", "quests", "crate"}      # presses of the owner that keep it an ordinary hunt card
+_hunt_cards: dict[str, dict] = {}
+_card_box: "contextvars.ContextVar[dict | None]" = contextvars.ContextVar("card_box", default=None)
+
+
+def _note_card(sent, ephemeral: bool) -> None:
+    """The first public message that a typed /hunt sends is its card."""
+    box = _card_box.get()
+    if box is not None and not ephemeral and isinstance(sent, dict) and sent.get("id"):
+        box.setdefault("id", str(sent["id"]))
+
+
+def _hunt_card_pressed(interaction, parts: list) -> None:
+    """Somebody else used the card, or the owner turned it into something bigger (a team hunt, a show off): it stays for good."""
+    mid = str(getattr(getattr(interaction, "message", None), "id", "") or "")
+    owner = next((u for u, c in _hunt_cards.items() if c["id"] == mid), None) if mid else None
+    if owner and (owner != str(interaction.user.id) or parts[0] not in _HUNT_CARD_OWN):
+        del _hunt_cards[owner]
+
+
+async def _hunt_card_swap(interaction, user_id: str, mid: str | None) -> None:
+    """A typed /hunt has sent card ``mid``: remember it and take the previous one away. When in doubt the old one stays."""
+    if not mid or not quiet_here(interaction):
+        return
+    now, d = time.time(), data[user_id]
+    old = _hunt_cards.pop(user_id, None)
+    for u in [u for u, c in _hunt_cards.items() if now - c["ts"] > HUNT_CARD_TTL]:
+        del _hunt_cards[u]
+    _hunt_cards[user_id] = {"id": mid, "ch": str(interaction.channel_id), "ts": now, "app": interaction.application_id, "token": interaction.token}
+    if (not old or old["id"] == mid or old["ch"] != str(interaction.channel_id) or now - old["ts"] > HUNT_CARD_TTL
+            or player_in_combat(user_id) or tracking_active(user_id) or d.get("_boss")):
+        return
+    try:
+        await interaction.client.http.request(Route("DELETE", "/webhooks/{application_id}/{token}/messages/{message_id}",
+                                                    application_id=old["app"], token=old["token"], message_id=old["id"]))
+    except Exception as e:
+        logger.info("old hunt card stays: %s", e)
+
+
 async def send_v2_followup(interaction: discord.Interaction, components: list, *, ephemeral: bool = False, ping: str | None = None):
     """Send a v2 container. ACK-aware: initial response (type 4) if the
     interaction is still unacknowledged, otherwise on the followup route (then the new message is returned).
@@ -7794,10 +7838,12 @@ async def send_v2_followup(interaction: discord.Interaction, components: list, *
         application_id=interaction.application_id,
         token=interaction.token,
     )
-    return await interaction.client.http.request(
+    sent = await interaction.client.http.request(
         route,
         json={"flags": flags, "components": components, "allowed_mentions": mentions}
     )
+    _note_card(sent, ephemeral)
+    return sent
 
 def hunt_new_message(user_id: str) -> bool:
     """Setting "Hunt Messages": False (default) = the Hunt button updates the same
@@ -11552,7 +11598,7 @@ async def _send_png_panel(interaction, comps: list, png: bytes, fname: str, *, n
     elif new:
         route = Route("POST", "/webhooks/{application_id}/{token}",
                       application_id=interaction.application_id, token=interaction.token)
-        await interaction.client.http.request(route, form=form(body), files=[f])
+        _note_card(await interaction.client.http.request(route, form=form(body), files=[f]), ephemeral)
     else:
         if not interaction.response.is_done():
             await interaction.response.defer()
@@ -15133,11 +15179,13 @@ def return_card(user_id: str, panel: list, claim: str = "hunt:claim") -> list:
     if n:
         waits.append(f"{n:,} animal{'s' if n != 1 else ''} in your camp")
         btns.append(_mbtn("Open camp", f"nav:idle:{user_id}", "idle_camp", 3))
-    if not waits:
+    news = (first_time(user_id, "news_team", "🆕 New: **Hunt together**. Up to 4 friends hunt on one small map. Type `/team`.")
+            if FEATURE_TEAM_HUNT and _ix_public.get() else "")
+    if not waits and not news:
         return panel
-    what = waits[0] if len(waits) == 1 else ", ".join(waits[:-1]) + " and " + waits[-1]
-    card = [{"type": 10, "content": f"**Welcome back!** Waiting for you: {what}."}]
-    if f'"{btns[0]["custom_id"]}"' not in json.dumps(panel):                   # the panel below may have that very button
+    what = ", ".join(waits[:-1]) + " and " + waits[-1] if len(waits) > 1 else "".join(waits)
+    card = [{"type": 10, "content": "**Welcome back!**" + (f" Waiting for you: {what}." if waits else "") + (f"\n{news}" if news else "")}]
+    if btns and f'"{btns[0]["custom_id"]}"' not in json.dumps(panel):                   # the panel below may have that very button
         card.append({"type": 1, "components": btns[:1]})
     return [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": card}, *panel]
 
@@ -21812,7 +21860,12 @@ def play_time_str(user_id: str) -> str:
     return f"{minutes}m" if minutes else "under a minute"
 
 
-async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = True) -> str | None:
+def quiet_here(interaction: discord.Interaction) -> bool:
+    """A command about yourself answers only you in a server. In a private chat with the bot the answer stays there, as always."""
+    return bool(FEATURE_QUIET_CHAT and getattr(interaction, "guild_id", None))
+
+
+async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = True, private=False) -> str | None:
     """Run the shared per-interaction bootstrap (init user, maintenance / ban /
     verify gates) and return the caller's user id, or ``None`` when a gate has
     already answered the interaction and the caller should stop.
@@ -21822,6 +21875,9 @@ async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = T
     ``auto_defer=False`` from handlers that may need to open a modal — those must
     keep the interaction unacknowledged and defer themselves once they know a
     modal is not being sent.
+
+    ``private`` (True, or a function of the user id): the answer to this command is only for the player. Discord decides
+    that when the bot says "thinking", so the caller must also send with ``ephemeral=True``.
     """
     global maintenance_mode, maintenance_warning, maintenance_message, _maintenance_warned
 
@@ -21851,7 +21907,10 @@ async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = T
         if not auto_defer:
             return
         try:
-            await interaction.response.defer()
+            if private(user_id) if callable(private) else private:
+                await interaction.response.defer(ephemeral=True)
+            else:
+                await interaction.response.defer()
         except Exception:
             pass
 
@@ -22849,6 +22908,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
     cid    = raw.get("custom_id", "")
     values = raw.get("values", [])
     parts  = cid.split(":")
+    _hunt_card_pressed(interaction, parts)
     if parts[:2] == ["hunt", "sellback"]:          # "◀ Back" on the sold-inventory panel: back to hunting (the map in Explore Mode)
         parts[1] = "again"
     elif parts[:2] == ["share", "hunt"]:           # "Start Hunting" on a share card: a Hunt button with its own name, so clicks count
@@ -27436,11 +27496,13 @@ class SuggestionReplyModal(_V2Modal, title="Reply to Suggester"):
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def menu_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
+    quiet = quiet_here(interaction)
+    user_id = await _common_init(interaction, private=quiet)
     if not user_id: return
-    if await _maybe_onboard(interaction, user_id):
+    if await _maybe_onboard(interaction, user_id, private=quiet):
         return
-    await send_v2_followup(interaction, return_card(user_id, build_menu_components(user_id, interaction.user.display_name), "quests:claimall"))
+    await send_v2_followup(interaction, return_card(user_id, build_menu_components(user_id, interaction.user.display_name), "quests:claimall"),
+                           ephemeral=quiet)
     await check_everything(interaction, str(interaction.user.id))
 
 @bot.tree.command(name="profile", description="See your stats, records and hunt log, or another player's")
@@ -27578,7 +27640,8 @@ async def showcmd_autocomplete(interaction: discord.Interaction, current: str):
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.describe(user="Player to look at (leave empty for yourself)")
 async def balance_cmd(interaction: discord.Interaction, user: discord.User = None):
-    viewer_id = await _common_init(interaction)
+    quiet = quiet_here(interaction)
+    viewer_id = await _common_init(interaction, private=quiet)
     if not viewer_id: return
     target = user or interaction.user
     target_id = str(target.id)
@@ -27587,7 +27650,7 @@ async def balance_cmd(interaction: discord.Interaction, user: discord.User = Non
             f"{emoji('cross_mark')} That player hasn't started Idle Hunter yet.", 0xE74C3C)
         return
     await send_v2_followup(interaction, build_balance_components(
-        target_id, target.display_name, viewer_id=None if target_id == viewer_id else viewer_id))
+        target_id, target.display_name, viewer_id=None if target_id == viewer_id else viewer_id), ephemeral=quiet)
     await check_everything(interaction, viewer_id)
 
 def ammo_free_tool(user_id: str) -> str:
@@ -27728,12 +27791,24 @@ async def explore_hunt_entry(interaction, user_id: str, *, owner: bool = True) -
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def hunt_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
+    quiet = quiet_here(interaction)
+    user_id = await _common_init(interaction, private=lambda uid: quiet and onboarding_active(uid))
     if not user_id:
         return
 
-    if await _maybe_onboard(interaction, user_id):
+    if await _maybe_onboard(interaction, user_id, private=quiet):      # the tutorial is only for them; the first real hunt is public
         return
+    box: dict = {}
+    mark = _card_box.set(box)
+    try:
+        await _hunt_typed(interaction, user_id)
+    finally:
+        _card_box.reset(mark)
+    await _hunt_card_swap(interaction, user_id, box.get("id"))
+
+
+async def _hunt_typed(interaction: discord.Interaction, user_id: str) -> None:
+    """The hunt of a typed /hunt."""
     _clear_private_start(user_id)                    # they found /hunt: everyone sees this one already
 
     if await explore_hunt_entry(interaction, user_id):
@@ -28607,9 +28682,10 @@ async def season_cmd(interaction: discord.Interaction):
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def settings_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
+    quiet = quiet_here(interaction)
+    user_id = await _common_init(interaction, private=quiet)
     if not user_id: return
-    await send_v2_followup(interaction, build_settings_components(user_id))
+    await send_v2_followup(interaction, build_settings_components(user_id), ephemeral=quiet)
 
 @bot.tree.command(name="events", description="See what is on now and take part")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -30622,8 +30698,9 @@ async def guide_cmd(interaction: discord.Interaction, search: str | None = None)
 async def help_cmd(interaction: discord.Interaction):
     user_id = str(interaction.user.id)
     init_user(user_id)
-    await interaction.response.defer()
-    await send_v2_followup(interaction, build_help_start_components(user_id))
+    quiet = quiet_here(interaction)
+    await interaction.response.defer(ephemeral=quiet)
+    await send_v2_followup(interaction, build_help_start_components(user_id), ephemeral=quiet)
     await check_everything(interaction, user_id)
 
 @bot.tree.command(name="craft", description="Fuse shards into crystals and buy Hunting Crates")
