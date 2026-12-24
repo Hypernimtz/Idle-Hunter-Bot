@@ -6003,7 +6003,7 @@ async def _post_later(interaction, comps: list) -> None:
     """A public message in the same channel, just after the hunt card it belongs to."""
     await asyncio.sleep(1.5)
     try:
-        if getattr(interaction, "followup", None) is None:          # a team hunt ended: there is no press to answer
+        if getattr(interaction, "no_press", False):                 # a team hunt ended: there is no press to answer
             await _gw_post(interaction.channel_id, comps)
         else:
             await send_v2_followup(interaction, comps)
@@ -36653,7 +36653,7 @@ async def _tm_activity(p: dict) -> None:
         try:
             guild = bot.get_guild(int(p.get("guild") or 0))
             if guild and n_all:
-                where = types.SimpleNamespace(guild=guild, channel_id=int(p["chan"]))
+                where = types.SimpleNamespace(guild=guild, channel_id=int(p["chan"]), no_press=True)
                 for _ in range(n_all):                              # each catch counts, like in Explore
                     await _guild_goal_contribute(where, u, 1)
         except Exception:

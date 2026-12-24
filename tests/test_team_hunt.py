@@ -653,7 +653,7 @@ def test_every_catch_counts_for_the_server_goal_and_its_card_is_posted():
         count, posts = {A: 0, B: 0}, []
 
         async def goal(where, u, n, result=None):
-            assert n == 1 and where.guild.id == 55 and where.channel_id == 77
+            assert n == 1 and where.guild.id == 55 and where.channel_id == 77 and where.no_press
             count[u] += n
 
         async def post(chan, comps, *a, **k):
@@ -672,7 +672,7 @@ def test_every_catch_counts_for_the_server_goal_and_its_card_is_posted():
             want = {u: sum(u in x[2] for f in p["fields"] if u in f["moved"] for x in f["caught"]) for u in (A, B)}
             assert count == want and sum(want.values()) > 1, (count, want)
             app.asyncio.sleep = quick
-            await app._post_later(NS(guild=NS(id=55), channel_id=77), [])
+            await app._post_later(NS(guild=NS(id=55), channel_id=77, no_press=True), [])
             assert posts == [77]
         finally:
             app._guild_goal_contribute, app.bot.get_guild, app._gw_post, app.asyncio.sleep = keep
