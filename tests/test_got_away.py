@@ -711,7 +711,7 @@ def test_a_friend_sees_the_move_points_and_is_remembered():
             mika["_boss"].update(mhp=1, tell={"m": "open"})
             c.click(DUY, f"hunt:point:attack:{app._fight_ref(mika['_boss'])}:{MIKA}", private=True)
             out = _win(c, MIKA)
-            assert "**duy** called the last hit" in out[0][1]
+            assert "**duy** told you the right last move" in out[0][1]
             assert "fight is over" in c.click(DUY, look)[0][1]
         finally:
             app.edit_v2 = real
