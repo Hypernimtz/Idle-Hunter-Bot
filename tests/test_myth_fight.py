@@ -148,12 +148,12 @@ def test_a_cornered_creature_hits_harder_and_says_so():
     d["_boss"].update(mhp=2000, mhp_max=5000)
     with _Dice([100]):
         _turn("k1", "attack")
-    assert d["_boss"]["cornered"] and "cornered" in " ".join(d["_boss"]["log"])
+    assert d["_boss"]["cornered"] and "angry" in " ".join(d["_boss"]["log"])
     d["health"]["hp"], d["_boss"]["tell"] = 100, {"m": "quick"}
     with _Dice([100]):
         _turn("k1", "attack")
     assert 100 - d["health"]["hp"] > calm
-    assert "CORNERED" in json.dumps(app.build_myth_fight_components("k1"), ensure_ascii=False)
+    assert "ANGRY" in json.dumps(app.build_myth_fight_components("k1"), ensure_ascii=False)
 
 
 def test_it_never_does_the_same_thing_three_times_running():
@@ -218,7 +218,7 @@ def test_a_defeat_shows_the_blow_that_did_it():
     with _Dice([100]):
         out = _turn("ko1", "attack")
     assert out["kind"] == "death" and d["_boss"] is None
-    assert "Crushing blow" in json.dumps(app.build_myth_outcome_components("ko1", out), ensure_ascii=False)
+    assert "Very hard hit" in json.dumps(app.build_myth_outcome_components("ko1", out), ensure_ascii=False)
 
 
 def _click(uid, cid):
@@ -268,18 +268,18 @@ def test_a_fight_started_before_the_rework_carries_on_fairly():
 def test_the_panel_names_the_move_and_the_hint_goes_away_once_learned():
     d = _mk("p1", tell="heavy")
     flat = lambda: json.dumps(app.build_myth_fight_components("p1"), ensure_ascii=False)
-    assert "Crushing blow" in flat() and "**Dodge**" in flat() and "BRUTE" in flat()
+    assert "Very hard hit" in flat() and "**Dodge**" in flat() and "STRONG" in flat()
     for _ in range(app.FIGHT_HINTS_UNTIL):
         d["_boss"]["tell"] = {"m": "heavy"}
         _turn("p1", "dodge")
     d["_boss"]["tell"] = {"m": "heavy"}
-    assert "Crushing blow" in flat() and "**Dodge**" not in flat()
+    assert "Very hard hit" in flat() and "**Dodge**" not in flat()
     # a move that can't be read names both, in a fixed order, so the text doesn't give it away
     texts = []
     for m, alt in (("quick", "heavy"), ("heavy", "quick")):
         d["_boss"]["tell"] = {"m": m, "alt": alt}
         texts.append(app._fight_tell_text("p1", d["_boss"]))
-    assert texts[0] == texts[1] and "Quick strike or crushing blow" in texts[0]
+    assert texts[0] == texts[1] and "Quick hit or very hard hit" in texts[0]
 
 
 def test_panel_stays_inside_discords_limits():
@@ -367,7 +367,7 @@ def test_a_kill_pays_better_and_patches_you_up():
     lo, hi = app.myth_repeat_bounty_range("Bigfoot")
     assert lo >= 1.5 * app.MYTHIC_CREATURES["Bigfoot"]["value"] and lo <= out["bounty"] <= hi
     assert out["xp"] == int(app.MYTHIC_CREATURES["Bigfoot"]["xp"] * app.MYTH_XP_MULT)
-    assert "patch up" in json.dumps(app.build_myth_outcome_components("win1", out), ensure_ascii=False)
+    assert "You rest after the fight" in json.dumps(app.build_myth_outcome_components("win1", out), ensure_ascii=False)
     # never heals past full
     d2 = _mk("win2", hp=99)
     d2["stats"]["myths_killed"] = 3

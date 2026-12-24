@@ -5581,23 +5581,23 @@ POWER_ATTACK_DAMAGE_MULT  = 1.4
 #   quick -> Defend · heavy -> Dodge · guard -> Power Attack · charge -> Power Attack (or Defend the
 #   blast that follows) · open -> Attack
 FIGHT_TELLS = {
-    "quick":   {"icon": "⚡", "name": "Quick strike",  "power": 0.9, "best": "defend",
-                "tells": ["It darts in low and fast.", "It feints left, right, then lunges.", "It jumps at you."],
+    "quick":   {"icon": "⚡", "name": "Quick hit",  "power": 0.9, "best": "defend",
+                "tells": ["It runs at you, low and fast.", "It moves left, then right, then jumps at you.", "It jumps at you."],
                 "hint": "Press **Defend**: you block it and hit back."},
-    "heavy":   {"icon": "💥", "name": "Crushing blow", "power": 1.9, "best": "dodge",
-                "tells": ["It rears back to its full height.", "It plants its weight and winds up.", "It raises everything it has over you."],
+    "heavy":   {"icon": "💥", "name": "Very hard hit", "power": 1.9, "best": "dodge",
+                "tells": ["It stands up very tall.", "It takes its time for one hard hit.", "It lifts itself up, high over you."],
                 "hint": "Press **Dodge**. Then it can't defend itself, so attack."},
-    "guard":   {"icon": "🛡️", "name": "On guard",      "power": 0.6, "best": "power",
-                "tells": ["It hunkers down and dares you to swing.", "It turns its hard back to you.", "It backs up, watching your hands."],
+    "guard":   {"icon": "🛡️", "name": "Protecting itself",      "power": 0.6, "best": "power",
+                "tells": ["It makes itself small and waits for you.", "It turns its hard back to you.", "It steps back and watches your hands."],
                 "hint": "It protects itself, so Attack does little. Press **Power Attack**."},
-    "charge":  {"icon": "🌀", "name": "Gathering power", "power": 0.0, "best": "power",
-                "tells": ["It goes still and draws a deep, deep breath.", "The air tightens around it."],
+    "charge":  {"icon": "🌀", "name": "Getting ready for a huge hit", "power": 0.0, "best": "power",
+                "tells": ["It stops moving and takes a very deep breath.", "The air around it gets hot."],
                 "hint": "Next round it hits very hard. **Power Attack** can stop it."},
-    "unleash": {"icon": "🔥", "name": "Full power",    "power": 2.7, "best": "defend",
-                "tells": ["Here it comes, everything at once!"],
+    "unleash": {"icon": "🔥", "name": "Huge hit",    "power": 2.7, "best": "defend",
+                "tells": ["Here it comes, with all its power!"],
                 "hint": "You can't dodge this. Press **Defend**. After this it is tired."},
-    "open":    {"icon": "🎯", "name": "Wide open",     "power": 0.0, "best": "attack",
-                "tells": ["It stumbles, off balance.", "It's catching its breath."],
+    "open":    {"icon": "🎯", "name": "It can't defend itself",     "power": 0.0, "best": "attack",
+                "tells": ["It almost falls over.", "It is tired and stops for a moment."],
                 "hint": "Press **Attack** now: you can't miss, and you hit much harder."},
 }
 FIGHT_BLUR_HINT = "Not sure? **Defend** helps against both."
@@ -5630,11 +5630,11 @@ FIGHT_REPLIES = {
 # How a creature likes to fight: the odds of each move. A handful of temperaments cover everything.
 # `blur` = chance its next move can't be read for sure (the panel names two and it is one of them).
 FIGHT_STYLES = {
-    "brute":     {"label": "Brute",     "blurb": "slow, crushing blows",         "moves": {"quick": 2, "heavy": 5, "guard": 1, "charge": 1}, "blur": 0.2},
-    "swift":     {"label": "Swift",     "blurb": "strikes fast and often",       "moves": {"quick": 6, "heavy": 3, "guard": 1, "charge": 0}, "blur": 0.2},
-    "armoured":  {"label": "Armoured",  "blurb": "hides behind its guard",       "moves": {"quick": 2, "heavy": 3, "guard": 4, "charge": 0}, "blur": 0.2},
-    "trickster": {"label": "Trickster", "blurb": "hard to read",                 "moves": {"quick": 4, "heavy": 4, "guard": 1, "charge": 0}, "blur": 0.45},
-    "caster":    {"label": "Channeler", "blurb": "gathers power, then unleashes", "moves": {"quick": 3, "heavy": 2, "guard": 1, "charge": 3}, "blur": 0.15},
+    "brute":     {"label": "Strong",    "blurb": "slow, but hits very hard",         "moves": {"quick": 2, "heavy": 5, "guard": 1, "charge": 1}, "blur": 0.2},
+    "swift":     {"label": "Fast",      "blurb": "hits fast and often",       "moves": {"quick": 6, "heavy": 3, "guard": 1, "charge": 0}, "blur": 0.2},
+    "armoured":  {"label": "Hard skin", "blurb": "protects itself a lot",       "moves": {"quick": 2, "heavy": 3, "guard": 4, "charge": 0}, "blur": 0.2},
+    "trickster": {"label": "Tricky",    "blurb": "hard to guess",                 "moves": {"quick": 4, "heavy": 4, "guard": 1, "charge": 0}, "blur": 0.45},
+    "caster":    {"label": "Magic",     "blurb": "gets ready, then hits with all its power", "moves": {"quick": 3, "heavy": 2, "guard": 1, "charge": 3}, "blur": 0.15},
     "colossus":  {"label": "Colossus",  "blurb": "",  "moves": {"quick": 3, "heavy": 3, "guard": 3}},     # Saturday's shared boss
     # ordinary dangerous animals: simpler, and calmer ones pause more often
     "predator":  {"label": "Predator",  "blurb": "",  "moves": {"quick": 4, "heavy": 3, "guard": 1, "open": 1}},
