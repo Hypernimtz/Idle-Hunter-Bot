@@ -12358,8 +12358,9 @@ async def explore_first_note(interaction, user_id: str, result: dict) -> None:
     row = first_share_row(user_id, c["first_of"] if c else "", c["animal"] if c else "", region)
     if row:
         what = f"You found every animal of the {BIOME_NAMES.get(region, region)}" if region else f"Your first {c['first_of'].title()} animal"
-        await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xF1C40F, "spoiler": False, "components": [
-            {"type": 10, "content": f"{emoji('sparkles')} **{what}!** Show the others in this channel."}, row]}], ephemeral=True)
+        await send_v2_followup(interaction, pic_tag(user_id, [{"type": 17, "accent_color": 0xF1C40F, "spoiler": False, "components": [
+            {"type": 10, "content": f"{emoji('sparkles')} **{what}!** Show the others in this channel."}, row]}],
+            _pic_catch(user_id, [c], data[user_id].get("biome", "")) if c else None), ephemeral=True)
 
 
 def _share_tier(sh: dict) -> str:
