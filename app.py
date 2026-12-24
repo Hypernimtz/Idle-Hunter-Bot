@@ -38976,6 +38976,8 @@ def _tm_boss_hint(p: dict, a: dict) -> str:
     elif len(crew) > 1 and sum(_tm_sees(p, H[u], a) for u in crew if not H[u]["down"]) >= 2 and not _tm_two_sides(
             a, [(H[u]["x"], H[u]["y"]) for u in crew if not H[u]["down"] and _tm_sees(p, H[u], a)]):
         out.append("↔️ You are all on one side. One of you goes round to the other side.")
+    elif len(crew) == 1 and p["dog"] and not H[crew[0]]["down"] and _tm_sees(p, H[crew[0]], a):
+        out.append("↔️ You and your dog are not on two sides of it yet. Your dog runs there, or you walk round it.")
     hot = [u for u in crew if (H[u]["x"], H[u]["y"]) in strike and not H[u]["down"]]
     if hot:
         out.append("❗ " + (f"{_tm_names(p, hot)}: you stand" if len(crew) > 1 else "You stand") + " on a square with **!**.")

@@ -535,6 +535,8 @@ def test_a_hit_needs_full_rings_and_two_sides():
     assert a["hp"] == a["hp_max"]
     # alone: the dog is the other side
     p, a = _boss_hunt(1)
+    _at(p, (3, 5), dog=(2, 5))
+    assert "your dog are not on two sides" in app._tm_hint(p)
     _at(p, (3, 5), dog=(5, 2))
     assert len(app._tm_ringers(p, a)) == 2
     th._play(p, {BOSS[0]: ["fire", a["id"]]})
