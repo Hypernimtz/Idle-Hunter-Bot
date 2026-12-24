@@ -391,6 +391,7 @@ FEATURE_EVENT_CARRY      = _flag("FEATURE_EVENT_CARRY")       # choices in a sto
 FEATURE_HALLOWEEN        = _flag("FEATURE_HALLOWEEN")         # the seasonal Halloween Land region on the Explore map
 HALLOWEEN_ALWAYS         = _flag("HALLOWEEN_ALWAYS", "0")     # keep Halloween Land open all year (testing)
 FEATURE_EXPLORE          = _flag("FEATURE_EXPLORE")           # on-foot map hunting (also needs the per-player setting)
+FEATURE_EXPLORE_WALK     = _flag("FEATURE_EXPLORE_WALK")      # one arrow press walks up to 3 tiles, and "Tracks go left" when nothing is in sight
 FEATURE_GUILD_WELCOME    = _flag("FEATURE_GUILD_WELCOME")     # one public card when the bot is added to a server
 FEATURE_BIG_BET_CHECK    = _flag("FEATURE_BIG_BET_CHECK")     # a bet of half your money or more is asked about once more
 FEATURE_JOIN_IN          = _flag("FEATURE_JOIN_IN")           # newcomers: tutorial from anyone's panel, then hunts others can see
@@ -9394,6 +9395,8 @@ EXPLORE_GOLD_PERFECT  = 0.35  # ...this much more
 EXPLORE_FOX_CHANCE    = 0.012 # per step, once per expedition: a curious fox follows you and leaves a stash
 EXPLORE_FOX_FOLLOW    = 5
 EXPLORE_EASY_DIST     = (4, 5)   # the first animal of an expedition is a gentle one this far away
+EXPLORE_NEW_DIST      = (3, 4)   # every other animal turns up at the edge of the picture or just outside it, so nobody walks through an empty land
+EXPLORE_NEAR_MIN      = 2        # with fewer animals than this inside EXPLORE_CLUE_RADIUS, the next one comes at once
 EXPLORE_FIRST_DIST    = (2, 3)   # ...and on a player's very first expedition it stands in plain sight
 EXPLORE_MONEY_MULT    = 16    # the money multiplier (XP has its own, next line)
 EXPLORE_REWARD_MULT   = 14    # XP multiplier per catch in Explore, PER POINT of the tool's multi_catch. Classic Hunt pays
@@ -9427,6 +9430,9 @@ _EX_CLUE_NEW = {
     "aggressive": "🌲 Branches snap somewhere close.",
     "predator":   "🔊 A low growl rolls across the ground.",
 }
+_EX_CLUE_PUMPKIN = "🎃 A trail of pumpkin-scented prints winds through the fog."
+_EX_CLUE_GLOW = "✨ Glowing footprints fade in and out of the ground."
+_EX_CLUE_EYES = "👁 Something watches you from the edge of the clearing — then it is gone."
 _EX_CLUE_LABEL = {"passive": "Fresh tracks", "skittish": "Rustling", "defensive": "Scratch marks",
                   "aggressive": "Heavy footfalls", "predator": "Something stalking"}
 
@@ -9860,14 +9866,14 @@ def _ex_make(st: dict, name: str, x: int, y: int) -> dict:
 
 
 def _ex_spawn(st: dict, easy: bool = False, group: bool = True, first: bool = False, fresh: str = "") -> bool:
-    """Put an animal on a tile the player can WALK to (never behind a wall of trees), out of view. `easy` places a
+    """Put an animal on a tile the player can WALK to (never behind a wall of trees), near the edge of the picture. `easy` places a
     gentle (passive) one a short walk away — the first animal of every expedition. Now and then a second animal
     arrives right beside it (a gathering), or one leaves golden footprints. `fresh` names the animal of a Fresh Tracks item."""
     reach = _ex_reach(st)
-    lo, hi = EXPLORE_FIRST_DIST if first else EXPLORE_EASY_DIST if easy else (EXPLORE_VIEW + 1, 10 ** 6)
+    lo, hi = EXPLORE_FIRST_DIST if first else EXPLORE_EASY_DIST if easy else (EXPLORE_VIEW + 1, 10 ** 6) if fresh else EXPLORE_NEW_DIST
     cands = [p for p in reach if lo <= _ex_dist(p[0], p[1], st["x"], st["y"]) <= hi and not _ex_animal_at(st, *p)
              and _ex_animal_safe(st, *p) and not (first and _ex_kind(st, *p) == "bush")]
-    if not cands and easy:
+    if not cands and not first:
         cands = [p for p in reach if _ex_dist(p[0], p[1], st["x"], st["y"]) > EXPLORE_VIEW and not _ex_animal_at(st, *p)
                  and _ex_animal_safe(st, *p)]
     if not cands:
@@ -10041,8 +10047,17 @@ def _ex_advance(user_id: str, st: dict) -> list[str]:
             lines.append(f"⚡ A thunderbolt cracks down — the **{seen_[0]['name']}** bolts!")
         elif scared:
             lines.append("⚡ A thunderbolt cracks down nearby — something crashes away through the brush.")
-    if len(st["animals"]) < EXPLORE_MAX_ANIMALS and random.random() < 0.25:
+    close = [a for a in st["animals"] if _ex_dist(a["x"], a["y"], px, py) <= EXPLORE_CLUE_RADIUS]
+    if not close and len(st["animals"]) >= EXPLORE_MAX_ANIMALS:           # all of them are far behind you: one has left the land
+        far = [a for a in st["animals"] if not a.get("fresh")]
+        if far:
+            st["animals"].remove(max(far, key=lambda a: _ex_dist(a["x"], a["y"], px, py)))
+    if len(st["animals"]) < EXPLORE_MAX_ANIMALS and (len(close) < EXPLORE_NEAR_MIN or random.random() < 0.25):
+        had = len(st["animals"])
         _ex_spawn(st)
+        for a in st["animals"][had:had + 1]:
+            if _ex_seen(st, a):
+                lines.append(f"{animal_emoji(a['name'])} A **{a['name']}** comes into view.")
     st["steps"] = st.get("steps", 0) + 1            # counted before the clues: a step can widen the land and move the picture,
     #                                                 and a clue must speak of the map the player is about to see
     # clues: appear when something unseen is near, stay fresh while you close in, fade otherwise
@@ -10076,13 +10091,13 @@ def _ex_advance(user_id: str, st: dict) -> list[str]:
             if a.get("gold"):
                 lines.append("✨ Golden footprints glitter somewhere ahead — a rare chance for a Perfect Catch.")
             elif st["biome"] == HALLOWEEN_BIOME:
-                lines.append("🎃 A trail of pumpkin-scented prints winds through the fog.")
+                lines.append(_EX_CLUE_PUMPKIN)
             elif st["biome"] in _EX_MYSTIC:
-                lines.append("✨ Glowing footprints fade in and out of the ground.")
+                lines.append(_EX_CLUE_GLOW)
             else:
                 lines.append(_EX_CLUE_NEW.get(beh, _EX_CLUE_NEW["passive"]))
             if st["biome"] in _EX_MYSTIC and random.random() < 0.25:
-                lines.append("👁 Something watches you from the edge of the clearing — then it is gone.")
+                lines.append(_EX_CLUE_EYES)
         a["pd"] = d
     _ex_fox_tick(st, lines)
     return lines
@@ -10505,6 +10520,90 @@ def explore_move(user_id: str, sub: str) -> dict:
     st["msg"] = "\n".join(lines)
     mark_user_dirty(user_id)
     return {"kind": "moved"}
+
+
+EXPLORE_WALK_TILES = 3           # one arrow press walks up to this many tiles while nothing is going on around you
+_EX_DIR_WORDS = {"n": ("▲", "up"), "s": ("▼", "down"), "w": ("◀", "left"), "e": ("▶", "right")}      # as on the arrow buttons
+
+
+# lines that only tell of tracks: the walk goes on and shows them at the end (a dangerous animal stops it, see _ex_alarms)
+_EX_WALK_PAST = {*_EX_CLUE_NEW.values(), _EX_CLUE_PUMPKIN, _EX_CLUE_GLOW, _EX_CLUE_EYES}
+
+
+def _ex_alarms(st: dict) -> set:
+    """Unseen animals the player knows of and should stop for: dangerous ones, and golden footprints."""
+    return {a["id"] for a in st["animals"] if a["clue"] > 0
+            and (a.get("gold") or animal_combat_stats(a["name"], _ex_home(st))["behavior"] in ("aggressive", "predator"))}
+
+
+def _ex_near(st: dict) -> bool:
+    """An animal the player sees, or a rustling bush two steps away: from here on they want single steps."""
+    return any(_ex_seen(st, a) or (a["clue"] > 0 and _ex_bush_shown(st, a) and _ex_dist(a["x"], a["y"], st["x"], st["y"]) <= 2)
+               for a in st["animals"])
+
+
+def _ex_sights(st: dict) -> set:
+    """The things you can pick up that are on the picture now (landmarks answer by themselves when you stand next to one)."""
+    cx, cy = _ex_cam(st)
+    n = EXPLORE_VIEW * 2 + 1
+    return {(x, y) for x in range(cx, cx + n) for y in range(cy, cy + n) if _ex_kind(st, x, y) in _EX_PICKUPS}
+
+
+def _ex_walk_on(st: dict, d: tuple) -> bool:
+    """May the walk go one tile further by itself? Only over ground that does nothing to you."""
+    x, y = st["x"] + d[0], st["y"] + d[1]
+    if not _ex_walkable(st, x, y) or _ex_animal_at(st, x, y) or _ex_kind(st, x, y) in ("lava", "water"):
+        return False
+    p = _ex_prop(st, x, y)
+    return not p or p["trig"] != "enter"
+
+
+def explore_walk(user_id: str, sub: str) -> dict:
+    """An arrow press: walk up to EXPLORE_WALK_TILES tiles that way. Every tile is an ordinary step (explore_move), so the
+    animals, the weather, the fox and the steps left count each one. It stops at once when anything happens (a find, a hit,
+    heavy footfalls, golden footprints), when an animal comes into sight, when something to look at comes onto the map, and in
+    front of a rock, the edge or bad ground. With an animal in sight already, a press is one step. Mutates."""
+    st = _ex_state(user_id)
+    if not FEATURE_EXPLORE_WALK or sub not in _EX_DIRS or _ex_near(st):
+        return explore_move(user_id, sub)
+    lines: list[str] = []
+    for i in range(EXPLORE_WALK_TILES):
+        known, alarms = _ex_sights(st), _ex_alarms(st)
+        out = explore_move(user_id, sub)
+        new = [ln for ln in st.get("msg", "").split("\n") if ln]
+        lines += [ln for ln in new if ln not in lines]
+        if (out["kind"] != "moved" or any(ln not in _EX_WALK_PAST and not ln.startswith("-# ") for ln in new)
+                or _ex_over(st) or _ex_near(st) or _ex_sights(st) - known or _ex_alarms(st) - alarms
+                or not _ex_walk_on(st, _EX_DIRS[sub])):
+            break
+    st["msg"] = "\n".join(lines)
+    return out
+
+
+def _ex_good_ground(st: dict, x: int, y: int) -> bool:
+    """Walkable, and it neither hurts you nor throws you back."""
+    p = _ex_prop(st, x, y)
+    return _ex_walkable(st, x, y) and _ex_animal_safe(st, x, y) and not (p and p["eff"] in ("damage", "push_back"))
+
+
+def _ex_tracks_dir(st: dict) -> str:
+    """The arrow to press for the shortest way to the nearest animal ("" when there is none)."""
+    start = (st["x"], st["y"])
+    goals = {(a["x"], a["y"]) for a in st["animals"]}
+    if not goals:
+        return ""
+    for safe in (True, False):                               # round lava and thorns; through them only when there is no other way
+        first, todo = {start: ""}, [start]
+        for x, y in todo:                                    # (the list grows while we walk it)
+            for k, (dx, dy) in _EX_DIRS.items():
+                n = (x + dx, y + dy)
+                if n in first or not _ex_walkable(st, *n) or (safe and not _ex_good_ground(st, *n)):
+                    continue
+                first[n] = first[(x, y)] or k
+                if n in goals:
+                    return first[n]
+                todo.append(n)
+    return ""
 
 
 EXPLORE_RESTART_S = 45           # an unfinished expedition can't be swapped for a new one this soon after it was started
@@ -11825,7 +11924,8 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
         news.append(_ex_summary(st))
     around = list(nearby)
     if not nearby and not over:
-        around.append("-# Nothing nearby — keep wandering.")
+        way = _EX_DIR_WORDS.get(_ex_tracks_dir(st)) if FEATURE_EXPLORE_WALK else None
+        around.append(f"👣 **Tracks go {way[1]}.** Press {way[0]}." if way else "-# Nothing nearby — keep wandering.")
     sky = _ex_weather(st)
     if sky["key"] != "clear":
         around.append(f"-# {sky['emoji']} **{sky['name']}**" + (f" — {sky['blurb']}" if sky["blurb"] else ""))
@@ -23633,7 +23733,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             elif sub == "goon":
                 out = {"kind": "goon"}
             elif sub in _EX_DIRS or sub == "wait":
-                out = explore_move(owner_id, sub)
+                out = explore_walk(owner_id, sub)
             else:
                 out = {"kind": "none"}
             _trip = data[owner_id].get("explore") or {}
