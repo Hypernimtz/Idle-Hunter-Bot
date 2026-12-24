@@ -10578,7 +10578,7 @@ def explore_walk(user_id: str, sub: str) -> dict:
         new = [ln for ln in st.get("msg", "").split("\n") if ln]
         lines = list(dict.fromkeys(lines + new))
         if (out["kind"] != "moved" or any(ln not in _EX_WALK_PAST and not ln.startswith("-# ") for ln in new)
-                or _ex_over(st) or _ex_near(st) or _ex_sights(st) - known or _ex_alarms(st) - alarms
+                or _ex_over(st) or _ex_near(st) or _ex_sights(st) - known or _ex_alarms(st) - alarms
                 or not _ex_walk_on(st, _EX_DIRS[sub])):
             break
     st["msg"] = "\n".join(lines)
