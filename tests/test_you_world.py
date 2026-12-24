@@ -467,12 +467,18 @@ def test_use_lists_what_you_own_and_uses_it_once_per_click():
         assert f"use:pick_{kind}:{U}" in ids(comps)
     card = click(U, f"use:pick_crate:{U}", [crate])[0][-1]
     fits(card)
-    assert [b for b in buttons(card) if b.startswith("Open")] == ["Open 1", "Open 5", "Open 10", "Open 25"]
+    assert [b for b in buttons(card) if b.startswith("Open")] == ["Open 1", "Open 5", "Open 10", "Open All (30)"]
     with tr.Harness():
         run(tr._double_click(U, f"use:go:30:5:{crate}:{U}"))
     assert d["crate_inv"][crate] == 25
     d.update(crate_inv={crate: 25}, healing_inv={"Bandage": 2}, items={"Lucky Hammer": 2, "Scratch Pad": 1})   # (crates can hold items too)
-    assert "Open all 25" in buttons(app.build_use_card_components(U, crate))
+    app._use_busy.clear()
+    d["crate_inv"] = {crate: 40}
+    opened = d["stats"].get("crates_opened", 0)
+    click(U, f"use:go:40:40:{crate}:{U}")
+    assert d["stats"]["crates_opened"] == opened + 40                  # the button opens as many as it says
+    d.update(crate_inv={crate: 25}, healing_inv={"Bandage": 2}, items={"Lucky Hammer": 2, "Scratch Pad": 1})
+    assert "Open All (25)" in buttons(app.build_use_card_components(U, crate))
     assert fits(click(U, f"nav:use:{U}")[0][-1])
     d["health"]["hp"] = 10
     app._use_busy.clear()
