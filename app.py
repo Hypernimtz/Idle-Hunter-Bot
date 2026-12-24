@@ -11457,6 +11457,49 @@ def _ex_weather_fx(canvas, snap: dict, T: int, N: int):
     return base.convert("RGB")
 
 
+from game_data import RARITY_RGB
+
+
+@functools.lru_cache(maxsize=64)
+def _rar_ring(rarity: str, T: int, wide: float = .84):
+    """(ring, dots): the circle on the ground under an animal, in its rarity's colour, as wide as `wide` tiles. The number of
+    white dots on its front edge says the same without colour: none = common, 1 = uncommon ... 5 = mythic. The ring goes under
+    the animal, the dots over its feet. Both are T x T, drawn big and shrunk. Shared: never draw on them."""
+    k, S = 4, T * 4
+    rank = RARITY_KEYS.index(rarity) if rarity in RARITY_KEYS else 0
+    rgb = RARITY_RGB.get(rarity, 0xB4BCC4)
+    col = (rgb >> 16, rgb >> 8 & 255, rgb & 255)
+    x0, x1, y0, y1 = S * (.5 - wide / 2), S * (.5 + wide / 2), S * .625, S * .885
+    ring, dots = (_PILImage.new("RGBA", (S, S), (0, 0, 0, 0)) for _ in range(2))
+    d = _PILDraw.Draw(ring)
+    line = (5 if rank else 3) * k
+    d.ellipse([x0 - 6, y0 - 6, x1 + 6, y1 + 6], fill=(12, 14, 20, 210))
+    d.ellipse([x0, y0, x1, y1], fill=col + (255,))
+    d.ellipse([x0 + line, y0 + line * .8, x1 - line, y1 - line * .8], fill=(12, 14, 20, 210))
+    d.ellipse([x0 + line + 5, y0 + line * .8 + 5, x1 - line - 5, y1 - line * .8 - 5], fill=col + (110,))
+    d = _PILDraw.Draw(dots)
+    r = S * .045
+    for i in range(rank):                                           # spread along the front of the circle
+        a = _math.radians(90 + (i - (rank - 1) / 2) * 27)
+        x, y = S * .5 + (x1 - x0 - line) / 2 * _math.cos(a), (y0 + y1) / 2 + (y1 - y0 - line * .8) / 2 * _math.sin(a)
+        d.ellipse([x - r - 5, y - r - 5, x + r + 5, y + r + 5], fill=(12, 14, 20, 255))
+        d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255, 255))
+    return ring.resize((T, T), _PILImage.LANCZOS), dots.resize((T, T), _PILImage.LANCZOS)
+
+
+@functools.lru_cache(maxsize=4)
+def _ex_warn(rgb: tuple, size: int):
+    """A small warning sign: red = this animal attacks, amber = it hits back."""
+    S = size * 4
+    im = _PILImage.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = _PILDraw.Draw(im)
+    d.polygon([(S * .5, 0), (S - 1, S * .92), (0, S * .92)], fill=(12, 14, 20, 255))
+    d.polygon([(S * .5, S * .13), (S * .88, S * .84), (S * .12, S * .84)], fill=rgb + (255,))
+    d.rounded_rectangle([S * .45, S * .36, S * .55, S * .63], radius=S * .04, fill=(255, 255, 255, 255))
+    d.ellipse([S * .445, S * .67, S * .555, S * .78], fill=(255, 255, 255, 255))
+    return im.resize((size, size), _PILImage.LANCZOS)
+
+
 def _ex_render(snap: dict) -> bytes:
     """Draw the map window as a 7x7 PNG: grass tile at the bottom, then trees / rocks / bushes / chests, yellow
     step boxes, animals (with the yellow target circle), the hunter, trail footprints and clue arrows. The window never shows past the edge of the world: near
@@ -11530,15 +11573,6 @@ def _ex_render(snap: dict) -> bytes:
         tx, ty = a["tx"], a["ty"]
         size = .42 + .26 * min(1.0, a["hp"] / 100)
         cx, cy = tx * T, ty * T
-        d.ellipse([cx + T * .22, cy + T * .78, cx + T * .78, cy + T * .96], fill=(0, 0, 0, 55))
-        ring = (220, 60, 50, 255) if (a["beh"] in ("aggressive", "predator") or a["mood"] == "stalk") \
-            else (240, 180, 50, 255) if a["beh"] == "defensive" else None
-        if ring:
-            d.ellipse([cx + T * .16, cy + T * .74, cx + T * .84, cy + T * .98], outline=ring, width=4)
-        _ex_pasted(canvas, _ex_sprites.get(a["name"]) or _ex_sprite_fallback(a["name"], 128), tx, ty, T, size)
-        if a["mood"] == "flee":
-            d.text((cx + T - 12, cy + T * .30), "!", font=_ex_font(22), fill=(255, 240, 120, 255), anchor="mm",
-                   stroke_width=3, stroke_fill=(0, 0, 0, 255))
         # the yellow circle: bold on your target, thin on other animals you could reach, faint on ones out of reach
         if a["target"]:
             d.ellipse([cx + 3, cy + 3, cx + T - 3, cy + T - 3], outline=(255, 214, 0, 255), width=5)
@@ -11546,6 +11580,17 @@ def _ex_render(snap: dict) -> bytes:
             d.ellipse([cx + 6, cy + 6, cx + T - 6, cy + T - 6], outline=(255, 214, 0, 200), width=2)
         else:
             d.ellipse([cx + 6, cy + 6, cx + T - 6, cy + T - 6], outline=(255, 255, 255, 110), width=2)
+        ring, dots = _rar_ring(ANIMAL_DATA.get(a["name"], {}).get("rarity", "common"), T)      # its rarity, on the ground
+        _ex_put(canvas, ring, cx, cy)
+        _ex_pasted(canvas, _ex_sprites.get(a["name"]) or _ex_sprite_fallback(a["name"], 128), tx, ty, T, size, feet=.82)
+        _ex_put(canvas, dots, cx, cy)
+        warn = (220, 50, 42) if (a["beh"] in ("aggressive", "predator") or a["mood"] == "stalk") \
+            else (214, 140, 10) if a["beh"] == "defensive" else None
+        if warn:
+            _ex_put(canvas, _ex_warn(warn, 22), cx + 3, cy + 3)
+        if a["mood"] == "flee":
+            d.text((cx + T - 12, cy + T * .30), "!", font=_ex_font(22), fill=(255, 240, 120, 255), anchor="mm",
+                   stroke_width=3, stroke_fill=(0, 0, 0, 255))
     # 3b — the curious fox
     if snap.get("fox"):
         fx_, fy_ = snap["fox"]
@@ -12239,6 +12284,8 @@ def build_explore_info_components(user_id: str, image: bool = True) -> list:
                                 "- 🟧 **Orange tiles**: what the shot will hit. Each animal in them uses one round.\n"
                                 "- 🟨 **Yellow outlines**: where you can step.\n"
                                 "- 🌿 Bushes hide animals until you're next to them. Walk onto bags, berries, camps and chests to use them.\n"
+                                "- 🔵 **Circle on the ground**: more white dots, more rare.\n"
+                                "- ⚠️ **Red sign**: it attacks you.\n"
                                 + ("- 🥾 **Arrows**: you walk up to 3 tiles and stop when something comes. Near an animal, one press is one step.\n"
                                    if FEATURE_EXPLORE_WALK else "") +
                                 "- 🌵 Cactus and hot rock hurt a little, and water can't be crossed.\n"
@@ -36768,9 +36815,10 @@ def _tm_render(snap: dict) -> bytes:
     for a in snap["animals"]:
         cx, cy = a["tx"] * T, a["ty"] * T
         size = .95 if a["big"] else .5 + .2 * min(1.0, a["hp"] / 100)
-        d.ellipse([cx + T * .16, cy + T * .76, cx + T * .84, cy + T * .97], fill=(0, 0, 0, 70),
-                  outline=(214, 48, 49, 255) if a["big"] else None, width=4)
-        _ex_pasted(canvas, _ex_sprites.get(a["name"]) or _ex_sprite_fallback(a["name"], 128), a["tx"], a["ty"], T, size)
+        ring, dots = _rar_ring(ANIMAL_DATA.get(a["name"], {}).get("rarity", "common"), T, .96 if a["big"] else .84)
+        _ex_put(canvas, ring, cx, cy)
+        _ex_pasted(canvas, _ex_sprites.get(a["name"]) or _ex_sprite_fallback(a["name"], 128), a["tx"], a["ty"], T, size, feet=.90 if a["big"] else .82)
+        _ex_put(canvas, dots, cx, cy)
         if a["mood"] == "held":                                   # caught in a net for this round
             for i in range(5):
                 d.line([(cx + T * (.12 + .19 * i), cy + T * .36), (cx + T * (.12 + .19 * i), cy + T * .96)], fill=(240, 232, 208, 255), width=2)
@@ -37331,7 +37379,8 @@ def _tm_role_text(uid: str) -> str:
 def _tm_help_text(uid: str) -> str:
     return ("### 🏹 Team Hunt\n"
             "**1.** Walk with the arrows. Do not step on the **striped squares**: the animal sees you there and moves away.\n"
-            "**2.** The rings over an animal say how many hunters it needs. Your number is in the ring when you can hit it. An empty ring is a dashed circle.\n"
+            "**2.** The rings over an animal say how many hunters it needs. Your number is in the ring when you can hit it. An empty ring is a dashed circle. "
+            "The circle on the ground shows how rare the animal is: more white dots, more rare.\n"
             "**3.** You can hit an animal up to **3 steps** away. Rocks and trees stop shots. A white ✖ shows the one in your way.\n"
             "**4.** All rings full? Everybody presses **Fire** in the same round. That always hits.\n"
             "**5.** Two animals close to you? Press **Fire** again to aim at the other one.\n"
