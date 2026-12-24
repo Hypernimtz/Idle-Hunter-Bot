@@ -254,7 +254,7 @@ def _win(uid=U):
     for _ in range(40):
         b = app.data[uid].get("_boss")
         if not b:
-            return
+            return h
         app.data[uid]["health"]["hp"] = 100
         b["mhp"] = 1
         h = _press(f"hunt:fight:attack:{app._fight_ref(b)}:{uid}", uid)
@@ -354,7 +354,9 @@ def test_the_trail_ends_at_a_mythical_you_never_beat_and_a_win_is_the_normal_win
     assert b["creature"] == last and b["biome"] == "forest" and d["mtrail"]["st"] == "fight" and d["mtrail"]["tries"] == 1
     assert "only the trail is gone" in _text(h.panels[-1])
     assert "Back to the fight" in _text(app.build_trail_components(U))
-    _win()
+    end = _win().panels[-1]
+    _limits_ok(end)
+    assert "**4 of 34** Mythicals beaten" in _text(end) and "You beat every Mythical of the **Forest**" in _text(end)
     v = gd.MYTHIC_CREATURES[last]["value"]
     assert 1.6 * v <= d["money"] - money <= 2.4 * v and 3 <= d["gems"] - gems <= 10 and d["mtrail"] is None
     assert app.myth_marks(U) == ["forest"] and f"4 of 34 · all of {gd.BIOME_EMOJIS['forest']}" in app.myth_marks_line(U)

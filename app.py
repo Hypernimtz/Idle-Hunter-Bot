@@ -1194,7 +1194,8 @@ def _tune_shop(user_id: str, tool: str, button: dict) -> str:
         return ""
     n = tune_steps(user_id, tool)
     if FEATURE_TUNE and n < len(TUNE_HUNTS):
-        button.update(label="Tune", style=1, disabled=False, custom_id=f"shop:tune:{tool}:{user_id}")
+        top = max((t for t in data[user_id].get("owned_tools", []) if get_tool_tier(t) < 100), key=get_tool_tier, default=tool)
+        button.update(label="Tune", style=1 if tool == top else 2, disabled=False, custom_id=f"shop:tune:{tool}:{user_id}")
     return f" · Tuned {n} of {len(TUNE_HUNTS)}" if n else ""
 
 
@@ -1204,7 +1205,7 @@ def build_tune_components(user_id: str, tool: str, note: str = "") -> list:
     best = max([t for t in d.get("owned_tools", []) if t in TOOLS] + ["Bare Hands"], key=get_tool_tier)
     lines = [f"### {tool_emoji(tool)} Tune your {tool}", *([note] if note else []),
              "A tuned tool pays more money for every animal: in Quick Hunt, Explore and Team Hunt.",
-             f"**Now:** step {n} of {len(TUNE_HUNTS)}, **+{n * TUNE_PCT}% money**"]
+             f"**Now:** step {n} of {len(TUNE_HUNTS)}, **+{n * TUNE_PCT}% money**" if n else "**Now:** not tuned yet"]
     if price:
         lines += [f"**Next:** step {n + 1}, **+{(n + 1) * TUNE_PCT}% money**, for **◈ {price:,}**",
                   f"-# That is the money of about {TUNE_HUNTS[n]} of your own hunts. You earn it back in about "
@@ -14106,7 +14107,11 @@ def trail_blocked(user_id: str) -> str:
     if data[user_id].get("mtrail_day") == today_utc():
         return f"You had your trail for today. The next one starts <t:{next_midnight_ts()}:R>."
     if not trail_regions(user_id):
-        return "First find all animals of a region. Then you can buy a trail there."
+        found = animals_found(user_id)
+        left = {b: len(set(_region_species(b)) - found) for b, _lvl in BIOME_LEVELS if BIOME_MYTHS.get(b) and _tm_open(user_id, b)}
+        near = min(reversed(left), key=left.get, default="")
+        return ("First find all animals of a region. Then you can buy a trail there."
+                + (f" Nearest: **{BIOME_NAMES[near]}**, {left[near]} animal{'s' if left[near] != 1 else ''} to go." if near else ""))
     return ""
 
 
@@ -14186,7 +14191,7 @@ def build_trail_components(user_id: str, region: str = "", note: str = "") -> li
         btns.append(_mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3))
     elif t and t["st"] == "ready":
         lines += [f"You are at the end of the trail in the **{BIOME_NAMES[t['r']]}**. "
-                  + ("**A Mythical you never beat is here.**" if not beaten.issuperset(BIOME_MYTHS[t["r"]]) else "**A Mythical is here.**"),
+                  + ("**A Mythical you have not beaten yet is here.**" if not beaten.issuperset(BIOME_MYTHS[t["r"]]) else "**A Mythical is here.**"),
                   f"{hp_status_line(user_id)}. Heal first if you are hurt.",
                   "-# If you lose or run away, the trail is gone. You lose nothing else."]
         btns.append(_mbtn("Fight it", f"mtrail:fight:{user_id}", "fight_punch", 4))
@@ -14195,7 +14200,7 @@ def build_trail_components(user_id: str, region: str = "", note: str = "") -> li
         btns.append(_mbtn("Back to the fight", f"hunt:again:{user_id}", "fight_punch", 3))
     else:
         regions, why = trail_regions(user_id), trail_blocked(user_id)
-        lines.append(f"Pay for a trail and play for about {TRAIL_SECONDS // 60} minutes. At its end a Mythical waits that you never beat. "
+        lines.append(f"Pay for a trail and play for about {TRAIL_SECONDS // 60} minutes. At its end waits a Mythical you have not beaten yet. "
                      "If you lose, only the trail is gone. If you win, it is a normal Mythical win. One trail a day.")
         if why:
             lines.append(why)
@@ -14203,7 +14208,7 @@ def build_trail_components(user_id: str, region: str = "", note: str = "") -> li
             region = region if region in regions else (d.get("biome") if d.get("biome") in regions[:1] else regions[0])
             price = trail_price(user_id)
             left = len(BIOME_MYTHS[region]) - len(beaten.intersection(BIOME_MYTHS[region]))
-            lines.append(f"**{BIOME_NAMES[region]}:** " + (f"{left} here you never beat." if left else "you beat them all here, so you meet one of them again.")
+            lines.append(f"**{BIOME_NAMES[region]}:** " + (f"{left} here you have not beaten yet." if left else "you beat them all here, so you meet one of them again.")
                          + f"\n**Price: ◈ {price:,}**, the money of about {TRAIL_HUNTS} of your own hunts.")
             if len(regions) > 1:
                 rows.append({"type": 1, "components": [{"type": 3, "custom_id": f"mtrail:pick:{user_id}", "placeholder": "Another region",
@@ -14238,7 +14243,7 @@ def build_trail_first_components(user_id: str) -> list:
 def myth_home_btns(user_id: str) -> list:
     """[Home's button to the page of the 34] for veterans, until they have beaten them all."""
     n = len(_myths_discovered(user_id))
-    if not FEATURE_MYTH_TRAIL or data[user_id].get("level", 1) < MYTH_VETERAN_LEVEL or n >= len(MYTHIC_CREATURES) or not (n or trail_regions(user_id)):
+    if not FEATURE_MYTH_TRAIL or data[user_id].get("level", 1) < MYTH_VETERAN_LEVEL or n >= len(MYTHIC_CREATURES):
         return []
     return [_mbtn(f"Mythicals {n}/{len(MYTHIC_CREATURES)}", f"mtrail:open:{user_id}", "ghost")]
 
@@ -16608,7 +16613,7 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
             f"### {ico} {name}: you lost\n"
             f"It was too strong this time.\n"
             + "".join(f"-# {ln}\n" for ln in outcome.get("last", [])) +
-            (f"-# You lost **◈ {outcome['loss']:,}**.\n" if not outcome.get("again") else "") +
+            (f"-# You lost **◈ {outcome['loss']:,}**.\n" if not outcome.get("again") and not outcome.get("trail") else "") +
             f"{away}"
             f"-# {emoji('hp') or '❤️'} You have **{outcome.get('hp', KO_RECOVERY_HP)}/{_mx}** HP now.{rescue}{phoenix}\n"
             f"-# Balance: **◈ {outcome['balance']:,}**"
