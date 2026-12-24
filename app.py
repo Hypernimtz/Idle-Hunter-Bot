@@ -3208,10 +3208,12 @@ def theme_key() -> str:
 
 
 def theme_useful(uid: str) -> bool:
-    """Can this player use today's theme? Crafting needs shards and travel needs a second region."""
+    """Can this player use today's theme? Crafting needs shards, travel a second region, the tribe day a tribe."""
     d, k = data[uid], theme_key()
     if k == "workshop":
         return any(d.get("shards", {}).values()) or any(d.get("crystals", {}).values()) or bool(d.get("craft_queue"))
+    if k == "tribe":
+        return d.get("tribe") in tribe_data
     return k != "explorer" or len(_ev3_unlocked_biomes(uid)) > 1
 
 
@@ -11582,6 +11584,15 @@ def quest_claim_line(user_id: str) -> str:
     return f"{emoji('check_mark')} **Quest complete:** claim your reward" + (f" ({n} ready)" if n > 1 else "") if n else ""
 
 
+BEGINNER_HUNTS = 30        # hunts, not days: ten hunts spread over a week is still a beginner, 200 hunts on day one is not
+
+
+def is_beginner(user_id: str) -> bool:
+    """The first 30 hunts of a new player: few buttons, one new thing at a time. Never again after a prestige."""
+    d = data[user_id]
+    return not d.get("prestige", 0) and d.get("stats", {}).get("lifetime_hunts", 0) <= BEGINNER_HUNTS
+
+
 def _play_too_btns(user_id: str) -> list:
     """[the "Play too" button] on a hunt card a whole server channel can see: a stranger's own hunt, for the friends who
     read "Hunt Again" as the owner's turn. [] in DMs and on private messages. See hunt:join."""
@@ -15619,8 +15630,11 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
     _sky = weather_line(result.get("biome", d.get("biome", "village")))
     if _sky:
         footer_block += f"\n-# {_sky}"
-    for _sn in season_notes_pop(user_id):
-        footer_block += f"\n-# {_sn}"
+    beginner = is_beginner(user_id)
+    # one new thing at a time: the season line waits for the next hunt when shards were just explained (or when there are more)
+    if not (beginner and "small pieces" in "".join(drop_bits)):
+        for _sn in season_notes_pop(user_id, 1 if beginner else 0):
+            footer_block += f"\n-# {_sn}"
     if result.get("region_decor"):
         extra_block += f"\n-# 🏆 **Region complete!** You earned the {result['region_decor']} decoration for your profile."
 
@@ -15649,9 +15663,11 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         *_region_go_btns(user_id, result.get("region_found", "")),
     ]}
     btn_row1["components"] += _team_btns(btn_row1["components"])
+    new_one = any(c.get("is_new_species") for c in result["catches"])
     btn_row2 = {"type": 1, "components": [
         {"type": 2, "style": 2, "label": "Inventory", "emoji": emoji_partial("inventory"),
          "custom_id": f"nav:inv:{user_id}"},
+        _mbtn("Collection", f"nav:guide:{user_id}", "collection") if new_one else
         {"type": 2, "style": 2, "label": "World", "emoji": emoji_partial('earth'),
          "custom_id": f"nav:world:{user_id}"},
         {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial('home'),
@@ -15683,6 +15699,15 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
         _sr = first_share_row(user_id, _fc.get("first_of", ""), _fc.get("animal", ""), result.get("region_found", ""))
         if _sr:
             comps.append(_sr)
+    if beginner:                               # five buttons, no more: what just happened comes before Hunt together and Explore
+        rows = [c for c in comps if c.get("type") == 1]
+        comps = [c for c in comps if c.get("type") != 1]
+        every = {b["custom_id"].rsplit(":", 1)[0]: b for r in rows for b in r["components"]}
+        now = [b for k, b in every.items() if k.startswith(("hunt:claim", "crate:", "world:go", "share:"))][:2]
+        explore = [dict(every["explore:on"], style=1)] if "explore:on" in every else []
+        more = (_team_btns([]) or _play_too_btns(user_id)) + explore
+        keep = [every["hunt:again"], every["hunt:sell_all"], *now, *more[len(now):], dict(every["nav:menu"], label="Home")]
+        comps += [{"type": 1, "components": keep}]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": comps}]
 
 
@@ -16226,10 +16251,13 @@ def build_onboarding_components(user_id: str, tour: int | None = None) -> list:
             f"{USER_EMOJIS['levels']} Level **{d['level']}** · {hp_status_line(user_id)} · "
             f"**◈ {d['money']:,}**{pk_line}\n\n"
             f"{_onb_objective_line(user_id)}"
+            + (f"\n\n🧭 **Try Explore:** walk on a small map, find the animal and shoot it yourself. It pays up to 2x."
+               if FEATURE_EXPLORE else "")
         )
         rows = [{"type": 1, "components": [
             {"type": 2, "style": 3, "label": f"Hunt With {tool_name}"[:80], "emoji": emoji_partial('bow'),
              "custom_id": f"hunt:again:{user_id}"},
+            *([_mbtn("Explore", f"explore:on:{user_id}", "compass", 1)] if FEATURE_EXPLORE else []),
             {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial('home'),
              "custom_id": f"nav:menu:{user_id}"},
         ]}]
@@ -21801,6 +21829,8 @@ async def maybe_notify_daily_theme(interaction: discord.Interaction, user_id: st
     takes part — the same block that tops /events. Once per day; players in (or fresh out of) the tutorial are left alone."""
     d = data.get(user_id)
     if not d or d.get("theme_notice_day") == today_utc() or not interaction.response.is_done():
+        return
+    if is_beginner(user_id):                             # first the game itself, the days come later
         return
     if onboarding_active(user_id):
         return
@@ -27876,12 +27906,14 @@ def season_task_claim(user_id: str) -> tuple:
     return lines, sum(t["xp"] for t in todo), first, season_level(st["xp"])
 
 
-def season_notes_pop(user_id: str) -> list:
-    """The 'task done / level up' lines gathered since the player last looked — shown once, on the next hunt or Explore panel."""
+def season_notes_pop(user_id: str, most: int = 0) -> list:
+    """The 'task done / level up' lines gathered since the player last looked — shown once, on the next hunt or Explore panel.
+    ``most``: take only that many, the rest waits."""
     st = data.get(user_id, {}).get("season")
     if not isinstance(st, dict) or not st.get("notes"):
         return []
-    notes, st["notes"] = st["notes"], []
+    cut = most or len(st["notes"])
+    notes, st["notes"] = st["notes"][:cut], st["notes"][cut:]
     mark_user_dirty(user_id)
     return [re.sub(r"</season tasks:\d+>", "`/season`", n) for n in notes]          # notes saved before /season became one command
 

@@ -185,6 +185,60 @@ def test_new_animals_from_the_camp_say_so():
     assert "🆕" not in _text(app.build_idle_haul_result_components(U, app.collect_idle_haul(U)))
 
 
+# ── 4. the hunt result of a beginner ─────────────────────────
+def _hunt(animal="House Sparrow", **res):
+    app.data[U]["hunt_cd"] = 0
+    r = app.run_hunt(U, forced_animal=animal)
+    r.update(res)
+    return app.build_hunt_components(U, r)
+
+
+def test_a_beginner_gets_five_buttons_and_never_more():
+    tok = app._ix_public.set(True)
+    try:
+        d = _user(3, crate_inv={"Common Crate": 2})
+        d["stats"]["lifetime_hunts"] = 4
+        assert list(_btns(_hunt()).values()) == ["Hunt Again", "Sell All", "Hunt together", "🧭 Explore: up to 2x", "Home"]
+        d["quests"] = [{"completed": True, "claimed": False, "progress": 1, "target": 1, "description": "x", "xp_reward": 1}]
+        got = list(_btns(_hunt(crate_drops={"Common Crate": 1})).values())
+        assert len(got) == 5 and "Claim quest" in got and any(x.startswith("Open Crate") for x in got) and got[-1] == "Home"
+        d["quests"], d["stats"]["lifetime_hunts"] = [], 400
+        many = _btns(_hunt())
+        assert len(many) > 5 and "Play too" in many.values()
+        d["record"] = {}
+        assert "Collection" in _btns(_hunt()).values()                       # something new was caught
+    finally:
+        app._ix_public.reset(tok)
+
+
+def test_a_beginner_hears_one_new_thing_per_hunt():
+    d = _user(3)
+    d["stats"]["lifetime_hunts"] = 4
+    app.season_state(U)["notes"] = ["season one", "season two"]
+    first = _text(_hunt(shard_drops={"common": 1}))
+    assert "small pieces" in first and "season one" not in first
+    second, third = _text(_hunt()), _text(_hunt())
+    assert "season one" in second and "season two" not in second and "season two" in third
+
+
+def test_after_the_first_tool_explore_is_offered():
+    d = _user(2, "Slingshot")
+    d["onboarding"] = {"version": 2, "completed": False, "step": "done", "starter_pack": None}
+    comps = app.build_onboarding_components(U)
+    assert "Try Explore" in _text(comps) and f"explore:on:{U}" in _btns(comps)
+
+
+def test_the_tribe_day_is_only_for_players_with_a_tribe():
+    d, real = _user(30), app.theme_key
+    app.theme_key = lambda *a: "tribe"
+    try:
+        assert not app.theme_useful(U)
+        tr._mk_tribe("Wolves", U)
+        assert app.theme_useful(U) and d["tribe"] == "Wolves"
+    finally:
+        app.theme_key = real
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())

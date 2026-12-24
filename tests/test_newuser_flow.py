@@ -165,8 +165,9 @@ def test_play_too_is_on_public_cards_only_and_fits_the_row():
             c.press(A, f"hunt:again:{A}", **kw)
             assert (cid in _buttons(m.shown[-1][1])) == want, kw
         d["explore_mode"] = False
-        d["stats"]["lifetime_hunts"] = 3                                              # a private hunt that moves to the channel has it too
-        assert cid in _buttons(c.press(A, f"hunt:again:{A}", private=True, **SERVER)[0][1])
+        d["stats"]["lifetime_hunts"] = 3       # a beginner's card has five buttons: friends get "Hunt together", also when it moves to the channel
+        got = _buttons(c.press(A, f"hunt:again:{A}", private=True, **SERVER)[0][1])
+        assert "team:go" in got and cid not in got
 
 
 def test_play_too_starts_the_friends_own_hunt():
