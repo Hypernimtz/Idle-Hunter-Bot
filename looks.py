@@ -32,7 +32,8 @@ BANNER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", 
 # ─────────────────────────────────────────────
 # kind: "banner", "style" (the colours of the card) or "frame".
 # price = coins, gems = gems (real money, 100 gems are about 1 US dollar: keep these small), earn = not for sale:
-#   "region" finish a region, "myth" beat a Mythical, "myth5" beat 5 different ones, "crown" win a crown.
+#   "region" finish a region, "myth" beat a Mythical, "myth5" beat 5 different ones, "crown" win a crown,
+#   "off" not sold any more (only its buyers see it; do that instead of deleting a line).
 #   None of the three: everybody has it.
 # A banner is drawn from scene= (a region of SCENES), art= (a pattern of _PATTERNS) or file= (a picture, see the top).
 # The key is saved with the player, so never change or reuse one. The order here is the order in the shop.

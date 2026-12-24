@@ -15526,6 +15526,8 @@ def _profile_tab_rows(active: str, target_id: str, viewer_id=None) -> list:
                                    _b("records", "Records"), _b("log", "Hunt log")]},
         {"type": 1, "components": [_b("leaderboard", "Rankings"), _b("inventory", "Bag"),
                                    *([] if _viewing_other(target_id, viewer_id) else [_b("session", "Session")]),
+                                   *([{"type": 2, "style": 2, "label": "Look", "emoji": emoji_partial("palette"), "custom_id": f"looks:open:banner:{target_id}"}]
+                                     if FEATURE_PICTURES and not _viewing_other(target_id, viewer_id) else []),
                                    {"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"),
                                     "custom_id": f"nav:menu:{nav_id}"}]},
     ]
@@ -17275,6 +17277,8 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
         {"label": "Healing",  "emoji": emoji_partial('adhesive_bandage'), "value": "healing",  "default": tab == "healing"},
         {"label": "Items",    "emoji": emoji_partial('crate_sample'), "value": "items", "default": tab == "items"},
         {"label": "Vehicles", "emoji": emoji_partial('jeep'), "value": "vehicles", "default": tab == "vehicles"},
+        *([{"label": "Banners and cards", "emoji": emoji_partial('palette'), "value": "looks",
+            "description": "How the picture on your profile looks"}] if FEATURE_PICTURES else []),
     ]
     tab_dropdown = {"type": 1, "components": [{"type": 3,
         "custom_id": f"shop:tab_dd:{user_id}",
@@ -24604,11 +24608,15 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         return
 
     # ── PICTURES ─────────────────────
-    if parts[0] == "pic" and len(parts) == 4:
+    if parts[0] in ("pic", "looks") and len(parts) == 4:
         if str(interaction.user.id) != parts[-1]:
             await send_ephemeral_v2(interaction, show_incorrect_user_message(parts[-1]), 0xE74C3C)
             return
-        await pic_save(interaction, parts[-1], parts[2])
+        init_user(parts[-1])
+        if parts[0] == "looks":
+            await looks_press(interaction, parts[-1], parts[1], parts[2], values)
+        else:
+            await pic_save(interaction, parts[-1], parts[2])
         return
 
     # ── TRIBE EXPEDITIONS ─────────────────────
@@ -24872,6 +24880,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
 
         if parts[1] == "tab_dd":
             tab = values[0] if values else "boosts"
+            if tab == "looks":
+                await looks_press(interaction, owner_id, "open", "banner", [])
+                return
             _tool_shop_page.pop(owner_id, None)            # Tools opens at the next one worth buying
             await smart_update_v2(interaction, build_shop_components(owner_id, tab))
             return
@@ -39001,6 +39012,129 @@ async def profile_show(interaction, user_id: str, name: str, viewer_id: str | No
         await send_v2_followup(interaction, comps)
     else:
         await smart_update_v2(interaction, comps)
+
+
+# ── the look shop ("Banners and cards") ──
+# From /shop and /profile. Everything has a fixed price or a fixed goal: nothing random, nothing to trade, no time limits.
+# To add something: one line in looks.LOOKS (looks.py explains how a banner can be your own PNG file).
+# Buttons: looks:open:<kind>, looks:pick:<kind> (menu), looks:buy:<key>, looks:wear:<key>, each with the owner's ID at the end.
+
+_LOOK_KINDS = {"banner": ("Banners", "banner"), "style": ("Card colors", "card color"), "frame": ("Frames", "frame")}
+_LOOK_EARN = {"region": "Find every animal of one region.", "myth": "Beat a Mythical creature.",
+              "myth5": "Beat 5 different Mythical creatures.", "crown": "Win a crown: catch the rarest animal of the day in a region.",
+              "off": "It is not sold any more."}
+
+
+def _look_price(key: str, short: bool = True) -> str:
+    it = looks.LOOKS[key]
+    if it.get("price"):
+        return f"◈ {_short_num(it['price']) if short else format(it['price'], ',')}"
+    return f"{it['gems']:,} gems" if it.get("gems") else "You earn it" if it.get("earn") else "Free"
+
+
+def build_looks_components(user_id: str, kind: str = "banner", key: str = "", note: str = "", picture: bool = False) -> list:
+    """The look shop, one kind at a time, with `key` picked. picture=True: the preview is attached as looks.png."""
+    kind = kind if kind in _LOOK_KINDS else "banner"
+    d, on = data[user_id], look_on(user_id, kind)
+    key = key if looks.LOOKS.get(key, {}).get("kind") == kind else on
+    it, mine = looks.LOOKS[key], look_owned(user_id, key)
+    have = d["gems"] if it.get("gems") else d["money"]
+    cost = it.get("gems") or it.get("price") or 0
+    if key == on:
+        state = "You use this now."
+    elif mine:
+        state = "It is yours."
+    elif it.get("earn"):
+        state = f"Not for sale. **How to get it:** {_LOOK_EARN[it['earn']]}"
+    else:
+        left = cost - have
+        state = f"Price: **{_look_price(key, False)}**" + (
+            "" if left <= 0 else f"\n-# You need {f'{left:,} more gems' if it.get('gems') else f'◈ {left:,} more'}.")
+    if mine and key == on and key != looks.DEFAULT[kind]:
+        go = _mbtn("Take off", f"looks:wear:{looks.DEFAULT[kind]}:{user_id}", "cross_mark", 2)
+    elif mine:
+        go = _mbtn("In use" if key == on else "Use it", f"looks:wear:{key}:{user_id}", "check_mark", 3, key == on)
+    elif it.get("earn"):
+        go = _mbtn("Not yet", f"looks:wear:{key}:{user_id}", "cross_mark", 2, True)
+    else:
+        go = _mbtn(f"Buy for {_look_price(key)}", f"looks:buy:{key}:{user_id}", "gem" if it.get("gems") else "shop", 3, cost > have)
+    options = [{"label": v["name"], "value": k, "default": k == key,
+                "description": "In use" if k == on else "Yours" if look_owned(user_id, k) else
+                               _clip(_LOOK_EARN[v["earn"]], 100) if v.get("earn") else _look_price(k)}
+               for k, v in looks.LOOKS.items() if v["kind"] == kind and (v.get("earn") != "off" or look_owned(user_id, k))][:25]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": f"### {emoji('palette')} Banners and cards\n{ui_money(d['money'])} · {emoji('gem')} {d['gems']:,}\n"
+                                "-# This changes how the picture on your `/profile` looks. It does not make you stronger."
+                                + (f"\n\n{note}" if note else "")},
+        *([_pic_gallery("looks.png", f"Your card with {it['name']}")] if picture else []),
+        {"type": 10, "content": f"**{it['name']}** ({_LOOK_KINDS[kind][1]})\n{state}"
+                                + ("" if setting_on(user_id, "pictures") else "\n-# Your pictures are off. Turn on **Pictures** in `/settings`.")},
+        {"type": 1, "components": [{"type": 3, "custom_id": f"looks:pick:{kind}:{user_id}", "placeholder": "Pick one to try it on",
+                                    "min_values": 1, "max_values": 1, "options": options}]},
+        {"type": 1, "components": [go, _mbtn("Profile", f"nav:profile:{user_id}", "profile"), _mbtn("Shop", f"nav:shop:{user_id}", "shop"),
+                                   _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 1, "components": [_mbtn(label, f"looks:open:{k}:{user_id}", "", 1 if k == kind else 2) for k, (label, _w) in _LOOK_KINDS.items()]},
+    ]}]
+
+
+async def looks_show(interaction, user_id: str, kind: str = "banner", key: str = "", note: str = "") -> None:
+    """Show the look shop with the player's own card wearing the picked thing."""
+    kind = kind if kind in _LOOK_KINDS else "banner"
+    key = key if looks.LOOKS.get(key, {}).get("kind") == kind else look_on(user_id, kind)
+    png = await _card_png(user_id, data[user_id].get("_display_name") or get_username(user_id), **{kind: key})
+    if png is not None:
+        try:
+            await _send_png_panel(interaction, build_looks_components(user_id, kind, key, note, True), png, "looks.png", new=False)
+            return
+        except Exception:
+            logger.exception("look shop picture upload failed; sending the shop without it")
+    await smart_update_v2(interaction, build_looks_components(user_id, kind, key, note))
+
+
+async def look_buy(user_id: str, key: str) -> str:
+    """Pay for one thing and use it at once. Everything is checked inside the lock, so two quick presses pay once."""
+    it = looks.LOOKS.get(key)
+    if it is None:
+        return f"{emoji('cross_mark')} This is not in the shop any more."
+    async with user_transaction(user_id):
+        d = data[user_id]
+        if look_owned(user_id, key):
+            return "It is yours already."
+        if it.get("earn"):
+            return f"{emoji('cross_mark')} You can't buy this one. {_LOOK_EARN[it['earn']]}"
+        paid = (spend_gems(user_id, it["gems"], "look shop", key) if it.get("gems") else spend_money(user_id, it["price"], "look shop", key))
+        if not paid:
+            return f"{emoji('cross_mark')} You don't have {_look_price(key, False)}."
+        mine = d.setdefault("looks", {})
+        mine.setdefault("own", []).append(key)
+        mine.setdefault("on", {})[it["kind"]] = key
+        mark_user_dirty(user_id)
+    analytics(user_id, "look_bought", look=key)
+    return f"{emoji('check_mark')} **{it['name']}** is yours, and you use it now."
+
+
+async def look_wear(user_id: str, key: str) -> str:
+    it = looks.LOOKS.get(key)
+    if it is None or not look_owned(user_id, key):
+        return f"{emoji('cross_mark')} This is not yours yet."
+    async with user_transaction(user_id):
+        data[user_id].setdefault("looks", {}).setdefault("on", {})[it["kind"]] = key
+        mark_user_dirty(user_id)
+    return f"{emoji('check_mark')} You use **{it['name']}** now."
+
+
+async def looks_press(interaction, user_id: str, action: str, arg: str, values: list) -> None:
+    if not FEATURE_PICTURES:
+        await send_ephemeral_v2(interaction, "This shop is closed right now.")
+        return
+    note = ""
+    if action in ("buy", "wear"):
+        note = await (look_buy if action == "buy" else look_wear)(user_id, arg)
+        kind, key = looks.LOOKS.get(arg, {}).get("kind", "banner"), arg
+    else:
+        kind, key = arg, values[0] if action == "pick" and values else ""
+    await looks_show(interaction, user_id, kind, key, note)
 
 # ─────────────────────────────────────────────
 # RUN

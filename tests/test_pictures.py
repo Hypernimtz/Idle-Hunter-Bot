@@ -291,6 +291,137 @@ def test_profile_has_a_picture_and_a_text_version():
         assert len(it.client.http.sent) == 1 and "attachment://" not in text and "Rookie Hunter" in text, how
 
 
+# ── the look shop ─────────────────────────────────────────────
+
+def test_the_table_is_complete_and_the_prices_climb():
+    kinds = {k: [v for v in looks.LOOKS.values() if v["kind"] == k] for k in looks.KINDS}
+    assert len(kinds["banner"]) >= 12 and len(kinds["style"]) >= 6 and len(kinds["frame"]) >= 6
+    for key, it in looks.LOOKS.items():
+        assert sum(bool(it.get(k)) for k in ("price", "gems", "earn")) <= 1 and len(it["name"]) <= 24 and ":" not in key, key
+        assert it.get("gems", 0) <= 100 and (not it.get("earn") or it["earn"] in app._LOOK_EARN), key           # gems are real money
+        assert not it.get("scene") or it["scene"] in looks.SCENES, key
+        assert not it.get("art") or it["art"] in looks._PATTERNS, key
+    for k, items in kinds.items():
+        prices = [v["price"] for v in items if v.get("price")]
+        assert prices == sorted(prices) and looks.is_free(looks.DEFAULT[k]) and len(items) <= 25
+
+
+def test_two_quick_presses_pay_once():
+    d = fresh(money=1_000_000)
+
+    async def go():
+        return await asyncio.gather(*(app.look_buy(U, "forest_path") for _ in range(4)))
+    notes = run(go())
+    assert d["money"] == 960_000 and d["looks"] == {"own": ["forest_path"], "on": {"banner": "forest_path"}}
+    assert sum("is yours, and you use it now" in n for n in notes) == 1 and app.look_on(U, "banner") == "forest_path"
+
+
+def test_too_little_money_earned_ones_and_wrong_keys_change_nothing():
+    d = fresh(money=39_999, gems=49)
+    for key in ("forest_path", "paw_prints", "royal", "claws", "nonsense", "meadow"):
+        run(app.look_buy(U, key))
+        run(app.look_wear(U, key))
+        assert d["money"] == 39_999 and d["gems"] == 49 and not (d.get("looks") or {}).get("own"), key
+    assert app.look_on(U, "banner") == "meadow" and app.look_on(U, "frame") == "none"
+    d["gems"] = 50
+    run(app.look_buy(U, "paw_prints"))
+    assert d["gems"] == 0 and d["money"] == 39_999 and app.look_on(U, "banner") == "paw_prints"
+    d["looks"]["on"] = {"banner": "royal", "style": "wood", "frame": "gone"}               # edited or removed: back to the default
+    assert [app.look_on(U, k) for k in looks.KINDS] == ["meadow", "night", "none"]
+
+
+def test_goals_open_the_earned_looks():
+    d = fresh()
+    assert not any(app.look_owned(U, k) for k in ("old_map", "red_eyes", "royal", "claws"))
+    looks.LOOKS["old"] = dict(kind="frame", name="Old", earn="off")                     # taken out of the shop: only its buyers see it
+    try:
+        shown = lambda: "old" in [o["value"] for c in walk(app.build_looks_components(U, "frame")) for o in c.get("options", [])]
+        assert not shown()
+        d["looks"] = {"own": ["old"], "on": {"frame": "old"}}
+        assert shown() and app.look_on(U, "frame") == "old"
+    finally:
+        del looks.LOOKS["old"]
+    d["region_decor"], d["crowns"] = ["village"], {"n": 1}
+    d["myth_record"] = {m: {"kills": 1} for m in list(gd.MYTHIC_CREATURES)[:4]}
+    assert [app.look_owned(U, k) for k in ("old_map", "red_eyes", "royal", "claws")] == [True, True, True, False]
+    run(app.look_wear(U, "royal"))
+    assert app.look_on(U, "banner") == "royal"
+
+
+def test_looks_stay_through_a_prestige_and_old_players_need_nothing():
+    d = fresh(money=10 ** 9, level=1000)
+    assert "looks" not in d and app.look_on(U, "style") == "night"                       # an old player: no field, all defaults
+    run(app.look_buy(U, "pine"))
+    app.apply_account_reset(U, prestige=True)
+    assert d["looks"]["own"] == ["pine"] and app.look_on(U, "style") == "pine"
+    app.apply_account_reset(U)
+    assert app.look_on(U, "style") == "pine"
+
+
+def test_the_shop_screen():
+    d = fresh(money=50_000, gems=0)
+    for kind in looks.KINDS:
+        for key, it in looks.LOOKS.items():
+            if it["kind"] != kind:
+                continue
+            comps = app.build_looks_components(U, kind, key, "note", True)
+            words = "".join(c.get("content", "") for c in walk(comps))
+            assert len(ids(comps)) == len(set(ids(comps))) and len(list(walk(comps))) <= 40 and len(words) < 900, key
+            assert all(len(o["description"]) <= 100 for c in walk(comps) for o in c.get("options", []))
+            buy = [c for c in walk(comps) if str(c.get("custom_id", "")).startswith("looks:buy")]
+            assert not buy or bool(buy[0].get("disabled")) == ((it.get("price") or 10 ** 99) > d["money"]), key
+    # through the real dispatcher: from the shop menu, try on, buy, take off; a stranger gets nothing
+    app._common_init, keep = (lambda it, **k: _uid(it)), app._common_init
+
+    async def _uid(it):
+        return str(it.user.id)
+    try:
+        def press(cid, *values, uid=U):
+            it = click(cid, uid)
+            it.data["values"] = list(values)
+            run(app._dispatch_component(it))
+            return it.client.http.sent
+        assert press(f"shop:tab_dd:{U}", "looks")[-1].png
+        sent = press(f"looks:pick:banner:{U}", "forest_path")
+        assert sent[-1].png and f"looks:buy:forest_path:{U}" in ids(sent[-1].body["components"]) and d["money"] == 50_000
+        press(f"looks:buy:forest_path:{U}", uid=V)
+        assert d["money"] == 50_000
+        press(f"looks:buy:forest_path:{U}")
+        assert d["money"] == 10_000 and app.look_on(U, "banner") == "forest_path"
+        press(f"looks:wear:meadow:{U}")
+        assert app.look_on(U, "banner") == "meadow" and app.look_owned(U, "forest_path")
+        looks.OK = False                                                       # no Pillow: the shop still sells, as text
+        assert press(f"looks:open:frame:{U}")[-1].png is None
+    finally:
+        app._common_init, looks.OK = keep, True
+
+
+def test_every_look_draws_small_and_an_own_picture_works():
+    from PIL import Image
+    import tempfile
+    took = []
+    for key, it in looks.LOOKS.items():
+        t = time.process_time()
+        png = looks.card_png({"banner": "meadow", "style": "night", "frame": "none", it["kind"]: key, "name": "W" * 32, "title": "T" * 60, "level": 99_999,
+                              "animal": "Greater Bird-of-Paradise", "stats": [("123,456,789,012", "animals")] * 4})
+        took.append(time.process_time() - t)
+        assert size(png) == (800, 460) and len(png) < 150_000, (key, len(png))
+    print(f"       profile card: {sorted(took)[len(took) // 2] * 1000:.0f} ms, the slowest look {max(took) * 1000:.0f} ms")
+    assert max(took) < .5
+    folder = tempfile.mkdtemp()
+    old, looks.BANNER_DIR = looks.BANNER_DIR, folder
+    try:
+        Image.new("RGB", (1600, 300), (200, 30, 40)).save(os.path.join(folder, "mine.png"))
+        looks.LOOKS["mine"] = dict(kind="banner", name="Mine", price=1, file="mine.png")
+        looks.LOOKS["gone"] = dict(kind="banner", name="Gone", price=1, file="../../token.png")
+        assert looks.banner("mine", 800, 190).getpixel((400, 90)) == (200, 30, 40)
+        assert looks.banner("gone", 800, 190).size == (800, 190)                         # missing: the plain meadow
+    finally:
+        looks.BANNER_DIR = old
+        looks.LOOKS.pop("mine", None), looks.LOOKS.pop("gone", None)
+        looks.banner.cache_clear()
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())
