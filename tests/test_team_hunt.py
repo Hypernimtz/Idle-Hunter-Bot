@@ -268,6 +268,29 @@ def test_two_missed_rounds_and_you_sit_down_and_the_dog_comes_back():
     assert not p["hunters"][B]["away"] and p["dog"] is None and p["hunters"][B]["y"] >= 5 and p["hunters"][B]["played"][0] == 0
 
 
+def test_fire_now_names_everybody_who_can_and_nobody_who_pressed():
+    tr._reset()
+    p = _hunt([A, B, C])
+    # a two-ring animal that all three can hit, and a one-ring animal only C can hit
+    _open_field(p, [(2, 6, "quiet"), (1, 6, "quiet"), (5, 6, "quiet")], [(3, 3, 2, False), (6, 3, 1, False), (0, 0, 1, False)])
+    H = p["hunters"]
+    p["st"]["animals"][1]["name"] = "Skunk"
+    hint = app._tm_hint(p)
+    assert "Red Fox** and the **Skunk" in hint and "P1, P2 and P3: press" in hint, hint
+    H[A]["act"] = ["fire", 1]
+    assert "P2 and P3: press" in app._tm_hint(p) and "P1" not in app._tm_hint(p), "who pressed is not asked again"
+    H[B]["act"] = ["fire", 1]
+    assert app._tm_hint(p).endswith("Skunk**. P3: press **Fire** now!"), "the fox has its two hunters"
+    H[C]["act"] = ["fire", 2]
+    assert app._tm_hint(p) == ""
+    H[A]["act"], H[B]["act"], H[C]["act"] = None, ["move", "w"], ["stay"]
+    assert app._tm_hint(p) == "", "the others chose something else: one hunter is not enough"
+    p["hunters"][B]["act"] = None
+    assert "P1 and P2: press" in app._tm_hint(p)
+    lines = [app._tm_plan_line(p, u) for u in (A, C)]
+    assert lines[0].startswith("⏳") and lines[1].startswith("✅") and "ready" in lines[1]
+
+
 # ── fields ───────────────────────────────────────────────────
 
 def test_every_field_of_every_region_is_good_and_starts_calm():
@@ -976,6 +999,32 @@ def test_the_clock_and_presses_out_of_order():
             assert p["hunters"][A]["early"] == way and p["rounds"] == 1
             app._tm_open_round(p)
             assert p["hunters"][A]["act"] == ["move", way] and p["phase"] == "plan"
+    run(go())
+
+
+def test_ready_is_shown_at_once_and_never_lost():
+    async def go():
+        tr._reset()
+        await _ready(A, B, C)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            await _press(dc, p, B, "join")
+            n = len(dc.log)
+            await _press(dc, p, A, "stay")
+            await asyncio.sleep(app.TEAM_PLAN_QUICK + .15)
+            cards = [r for r in dc.log[n:] if r.kind == "patch"]
+            assert len(cards) == 1 and "ready" in _text(cards[0].comps) and p["rounds"] == 0
+            # no edit is free: it is tried again, not forgotten
+            keep, app._tm_used = app._tm_used, lambda chan: app.TEAM_EDITS - 1
+            try:
+                app._tm_l(p["id"])["plan_ts"] = 0
+                app._tm_plan_soon(p)
+                await asyncio.sleep(app.TEAM_PLAN_QUICK + .1)
+                assert len([r for r in dc.log[n:] if r.kind == "patch"]) == 1 and app._tm_l(p["id"])["plan"]
+            finally:
+                app._tm_used = keep
+            await asyncio.sleep(.6)
+            assert len([r for r in dc.log[n:] if r.kind == "patch"]) == 2
     run(go())
 
 

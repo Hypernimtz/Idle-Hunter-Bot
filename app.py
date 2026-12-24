@@ -36618,32 +36618,39 @@ def _tm_btn(p: dict, sub: str, label: str, style: int = 2, icon: str = "") -> di
 
 
 def _tm_plan_line(p: dict, u: str) -> str:
-    """'🟠 1 Mika 🤫 aims at the Red Fox': what a hunter chose for this round."""
+    """'✅ 🟠 1 Mika 🤫 ready: 🎯 fires at the Red Fox': did this hunter choose already, and what."""
     h = p["hunters"][u]
     act, alone = h["act"], len(_tm_active(p)) < 2
     if h["down"]:
         plan = "on the ground for one round"
     elif not act:
-        plan = "" if alone else "chooses..."
+        plan = "" if alone else "is choosing"
     elif act[0] == "fire":
         a = _tm_animal(p, act[1])
         plan = f"🎯 fires at the {a['name']}" if a else "🎯 fires"
     else:
         plan = _TM_ARROWS[act[1]] if act[0] == "move" else "✋ stays"
-    return f"{TEAM_COLOURS[h['n']][1]} **{h['n']} {h['name']}** {TEAM_ROLES[h['role']][0]} {plan}".rstrip()
+    mark = "" if alone else "✅ " if act or h["down"] else "⏳ "
+    if mark and act and not h["down"]:
+        plan = f"ready: {plan}"
+    return f"{mark}{TEAM_COLOURS[h['n']][1]} **{h['n']} {h['name']}** {TEAM_ROLES[h['role']][0]} {plan}".rstrip()
 
 
 def _tm_hint(p: dict) -> str:
     """The one line that says what to do now."""
-    full = [a for a in p["st"]["animals"] if len(_tm_ringers(p, a)) >= a["need"]]
-    crew = _tm_active(p)
-    if full:
-        a = max(full, key=lambda a: a["need"])
-        who = [u for u in dict.fromkeys(_tm_ringers(p, a)) if u in p["hunters"]]
-        if len(crew) == 1:
-            return f"🎯 All rings are full on the **{a['name']}**. Press **Fire**!"
-        return f"🎯 All rings are full on the **{a['name']}**. {_tm_names(p, who)}: press **Fire** now!"
-    return ""
+    H, crew, full, call = p["hunters"], _tm_active(p), [], set()
+    for a in sorted(p["st"]["animals"], key=lambda a: -a["need"]):
+        fire = [u for u in crew if H[u]["act"] and H[u]["act"][:2] == ["fire", a["id"]] and not H[u]["down"]]
+        free = [u for u in crew if not H[u]["act"] and not H[u]["down"] and _tm_sees(p, H[u], a)]
+        dog = bool(p["dog"] and a["need"] > 1 and _tm_sees(p, p["dog"], a))
+        sure = sum(_tm_weight(H[u], a) for u in fire) + dog
+        if free and sure < a["need"] <= sure + sum(_tm_weight(H[u], a) for u in free):      # it still waits for somebody, and they are enough
+            full.append(a["name"])
+            call.update(free)
+    if not full:
+        return ""
+    text = f"🎯 All rings are full on the **{_tm_list(full).replace(' and ', '** and the **').replace(', ', '**, the **')}**. "
+    return text + ("Press **Fire**!" if len(crew) == 1 else f"{_tm_names(p, [u for u in crew if u in call])}: press **Fire** now!")
 
 
 def build_team_components(p: dict, image: bool = True) -> list:
@@ -36768,7 +36775,8 @@ def _tm_help_text(uid: str) -> str:
 # Discord allows about 5 edits per 5 seconds: _tm_budget never lets a channel have more than 4.
 
 TEAM_EDITS, TEAM_EDIT_WINDOW = 4, 5.0
-TEAM_PLAN_DELAY = 1.5                                # "Sam aims at the Fox" is shown at most this often
+TEAM_PLAN_QUICK = .2                                 # so soon after a press everybody sees "ready" ...
+TEAM_PLAN_DELAY = 1.5                                # ... but at most this often
 _TM_TOKEN_S = 14 * 60
 _tm_edits: dict[int, deque] = {}                     # channel -> times of our last edits
 _tm_tasks: set = set()
@@ -36995,21 +37003,26 @@ def _tm_walk_in(p: dict) -> None:
         _tm_new_field(p, seed=p["st"]["seed"])
 
 
-def _tm_plan_soon(p: dict) -> None:
-    """Show the new plans in a moment, together with whatever else is pressed until then."""
+def _tm_plan_soon(p: dict, wait: float = TEAM_PLAN_QUICK) -> None:
+    """Show who is ready in a moment, together with whatever else is pressed until then."""
     live = _tm_l(p["id"])
     if not live["plan"]:
-        live["plan"] = asyncio.get_running_loop().call_later(TEAM_PLAN_DELAY, lambda seq=p["seq"]: _tm_spawn(_tm_plan_edit(p["id"], seq)))
+        wait = max(wait, live.get("plan_ts", 0) + TEAM_PLAN_DELAY - time.time())
+        live["plan"] = asyncio.get_running_loop().call_later(min(wait, TEAM_EDIT_WINDOW), lambda seq=p["seq"]: _tm_spawn(_tm_plan_edit(p["id"], seq)))
 
 
 async def _tm_plan_edit(pid: str, seq: int) -> None:
     p, live = _teams.get(pid), _tm_l(pid)
     if p and p["seq"] == seq:
         live["plan"] = None
-    if not p or p["seq"] != seq or p["phase"] != "plan" or live["send"].locked() or _tm_used(p["chan"]) >= TEAM_EDITS - 2:
-        return                                                          # the next picture shows it anyway
+    if not p or p["seq"] != seq or p["phase"] != "plan":
+        return
+    if live["send"].locked() or _tm_used(p["chan"]) >= TEAM_EDITS - 1:   # one edit is always kept for the next picture: try again soon
+        _tm_plan_soon(p, .5)
+        return
     async with live["send"]:
         if p["seq"] == seq and p["phase"] == "plan":
+            live["plan_ts"] = time.time()
             await _tm_budget(p["chan"])
             await _tm_edit(p, lambda image: build_team_components(p, image), live["png"])
 
