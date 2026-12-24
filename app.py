@@ -22001,11 +22001,34 @@ async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = T
             pass
 
     if not _tm_quiet(interaction, user_id, raw_cid):      # nothing pops up over a team hunt: these wait for the next press after it
-        await maybe_notify_inbox(interaction, user_id)
-        await maybe_notify_daily_theme(interaction, user_id)
-        await maybe_notify_event_start(interaction, user_id)
+        if interaction.type == discord.InteractionType.application_command and interaction.response.is_done() and not raw_cid:
+            t = asyncio.create_task(_notices_after(interaction, user_id))
+            _notice_tasks.add(t)
+            t.add_done_callback(_notice_tasks.discard)
+        else:
+            await _notices(interaction, user_id)
     track_play_time(user_id)
     return user_id
+
+
+# The first message after "thinking" is as public as the "thinking" was, whatever its own flags say. So the private notices of a
+# command wait until its answer is there; else everybody would read them, and the answer could end up private.
+NOTICE_DELAY_S = 2.5
+_notice_tasks: set = set()
+
+
+async def _notices(interaction: discord.Interaction, user_id: str) -> None:
+    await maybe_notify_inbox(interaction, user_id)
+    await maybe_notify_daily_theme(interaction, user_id)
+    await maybe_notify_event_start(interaction, user_id)
+
+
+async def _notices_after(interaction: discord.Interaction, user_id: str) -> None:
+    await asyncio.sleep(NOTICE_DELAY_S)
+    try:
+        await _notices(interaction, user_id)
+    except Exception:
+        logger.exception("late notices failed for %s", user_id)
 
 
 async def maybe_notify_event_start(interaction: discord.Interaction, user_id: str) -> None:
@@ -27833,6 +27856,10 @@ async def _hunt_typed(interaction: discord.Interaction, user_id: str) -> None:
     # ✅ SIMPLE RATE LIMIT CHECK - Just add this block
     can_hunt, remaining = await RateLimiter.can_hunt(user_id, hunt_cooldown_s(user_id))
     if not can_hunt:
+        try:                                          # without the public "thinking" the answer below is really private
+            await interaction.delete_original_response()
+        except Exception as e:
+            logger.info("thinking message stays: %s", e)
         await send_ephemeral_v2(
             interaction,
             f"{emoji('cooldown')} Please wait **{remaining:.1f} seconds** before hunting again!",
@@ -28716,10 +28743,11 @@ async def events_cmd(interaction: discord.Interaction):
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 async def shop_cmd(interaction: discord.Interaction):
-    user_id = await _common_init(interaction)
+    quiet = quiet_here(interaction)
+    user_id = await _common_init(interaction, private=quiet)
     if not user_id: return
     _tool_shop_page.pop(user_id, None)
-    await send_v2_followup(interaction, build_shop_components(user_id, shop_first_tab(user_id)))
+    await send_v2_followup(interaction, build_shop_components(user_id, shop_first_tab(user_id)), ephemeral=quiet)
     await check_everything(interaction, user_id)
 
 async def _world_screen(interaction: discord.Interaction):

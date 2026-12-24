@@ -545,6 +545,44 @@ def test_the_hard_words_are_gone():
         assert word not in texts, word
 
 
+def test_a_command_answers_first_and_the_private_notices_come_after():
+    """Discord shows the first message after a public "thinking" to everybody, also when it was meant to be private."""
+    import discord
+    _user(level=20)
+    order, keep = [], {n: getattr(app, n) for n in ("_notices", "NOTICE_DELAY_S", "update_user_servers", "_data_loaded_ok", "maintenance_mode")}
+
+    async def notices(_i, _u):
+        order.append("notice")
+
+    async def none(*_a, **_k):
+        return None
+    app._notices, app.NOTICE_DELAY_S, app.update_user_servers, app._data_loaded_ok, app.maintenance_mode = notices, .02, none, True, False
+    try:
+        for kind, want in ((discord.InteractionType.application_command, ["answer", "notice"]), (discord.InteractionType.component, ["notice", "answer"])):
+            order.clear()
+
+            async def go():
+                it = tr.FakeInteraction(U, "hunt:go:" + U)
+                it.type = kind
+                it.user.name = "x"
+                if kind == discord.InteractionType.application_command:
+                    it.data = {}
+                assert await app._common_init(it) == U
+                order.append("answer")
+                await asyncio.sleep(.08)
+            run(go())
+            assert order == want, (kind, order)
+    finally:
+        for n, v in keep.items():
+            setattr(app, n, v)
+
+
+def test_the_dearest_tool_earns_more_than_the_one_before_it():
+
+    t = lambda name: gd.TOOLS[name]["multi_catch"] * gd.tool_pay(name) * (1 + 2 * app.rare_catch_chance(gd.TOOLS[name]["boost_luck"]))
+    assert t("Nuke Launcher") > 1.04 * t("Cosmic RPG")
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())

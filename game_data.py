@@ -1785,7 +1785,7 @@ TOOL_PAY = {
     "Hunting Rifle": 1.25, "Shotgun": 1.35, "Sniper Rifle": 1.45, "Tranq Gun": 1.95,
     "Plasma Caster": 1.42, "Gravity Trap": 1.50, "Soul Snare": 1.58, "Void Bow": 1.65,
     "Celestial Lance": 1.40, "Mythic Net": 1.50, "Dragon Cannon": 1.60, "Cosmic RPG": 1.50,
-    "Nuke Launcher": 1.00,
+    "Nuke Launcher": 1.08,
 }
 
 
