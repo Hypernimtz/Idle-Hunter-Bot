@@ -1566,8 +1566,6 @@ UPGRADE_EMOJI = EMOJI["upgrade"]
 
 RARITY_KEYS = ("common", "uncommon", "rare", "epic", "legendary", "mythic")
 RARITY_ICONS = {r: EMOJI[f"rarity_{r}"] for r in RARITY_KEYS}
-# One colour per rarity, everywhere (cards, map rings, pictures). Grey, green, blue, purple, gold, red.
-RARITY_RGB = {"common": 0xB4BCC4, "uncommon": 0x43C463, "rare": 0x3B8BFF, "epic": 0xB05CF0, "legendary": 0xFFB020, "mythic": 0xFF4060}
 # A "shard" is just the rarity icon; a "crystal" has its own art.
 SHARD_ICONS   = dict(RARITY_ICONS)
 CRYSTAL_ICONS = {r: EMOJI[f"crystal_{r}"] for r in RARITY_KEYS}
