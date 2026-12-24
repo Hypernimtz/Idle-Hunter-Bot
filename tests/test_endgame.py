@@ -220,6 +220,231 @@ def test_tuning_is_in_the_shop_and_stays_after_a_prestige():
     assert app.tune_steps("nobody", "Cosmic RPG") == 0 and app.tune_price(U, "Shotgun") == 0
 
 
+# ── 3. the Mythical trail ────────────────────────────────────
+
+def _found_all(d, *regions):
+    for b in regions:
+        for a in app._region_species(b):
+            d.setdefault("record", {})[a] = {"count": 1, "best": 1, "total_earned": 1, "tools": {}}
+
+
+def _veteran(uid=U, level=940, regions=("forest", "swamp"), **kw):
+    d = _rich(uid, level, **kw)
+    _found_all(d, *regions)
+    return d
+
+
+def _buy_trail(region="forest", uid=U, twice=False):
+    return _press(f"mtrail:buy:{region}:{app.trail_price(uid)}:{uid}", uid, twice)
+
+
+class _Clock:
+    def __enter__(self):
+        self.real, self.off = time.time, 0.0
+        time.time = lambda: self.real() + self.off
+        return self
+
+    def __exit__(self, *a):
+        time.time = self.real
+
+
+def _win(uid=U):
+    app.data[uid]["_boss"]["mhp"] = 1
+    app.data[uid]["_boss"]["tell"] = {"m": "open"}
+    for _ in range(40):
+        b = app.data[uid].get("_boss")
+        if not b:
+            return
+        app.data[uid]["health"]["hp"] = 100
+        b["mhp"] = 1
+        h = _press(f"hunt:fight:attack:{app._fight_ref(b)}:{uid}", uid)
+    raise AssertionError("no win in 40 rounds")
+
+
+def test_a_trail_is_paid_once_a_day_in_a_finished_open_region():
+    tr._reset()
+    d = _veteran()
+    assert app.trail_regions(U) == ["swamp", "forest"]
+    price = app.trail_price(U)
+    assert abs(price / (20 * app.one_hunt_money(U)) - 1) < .01
+    for bad in (f"mtrail:buy:village:{price}:{U}", f"mtrail:buy:forest:0:{U}", f"mtrail:buy:forest:{price // 2}:{U}", f"mtrail:buy:nowhere:{price}:{U}"):
+        _press(bad)
+        assert d["money"] == 10 ** 9 and not d.get("mtrail"), bad
+    _buy_trail(twice=True)
+    assert d["money"] == 10 ** 9 - price and d["mtrail"]["r"] == "forest" and d["mtrail_day"] == app.today_utc()
+    d["mtrail"] = None
+    h = _buy_trail()
+    assert not d["mtrail"] and d["money"] == 10 ** 9 - price and "trail for today" in _text(h.panels[-1])
+    d["mtrail_day"] = "2020-01-01"
+    d["level"], d["owned_tools"], d["tool"] = 1, ["Bare Hands"], "Bare Hands"                # after a prestige: only what is open again
+    assert app.trail_regions(U) == [] and "First find all animals" in app.trail_blocked(U)
+    app.data[U].update(level=940, money=5, owned_tools=TOOLS)
+    _buy_trail()
+    assert d["money"] == 5 and not d["mtrail"]
+
+
+def test_a_trail_takes_ten_minutes_of_play_however_fast_somebody_presses():
+    ammo = [a for a, v in gd.AMMO.items() if v["ammo_type"] == "cosmic_round" and v["currency"] == "money"][0]
+    for step, hunts in ((4, 150), (8, 75), (60, 40)):
+        tr._reset()
+        d = _veteran(biome="swamp")
+        with _Clock() as clock:
+            _buy_trail()
+            n = 0
+            old = app.FEATURE_ANIMAL_COMBAT, app.BIOME_MYTHS["swamp"]
+            app.FEATURE_ANIMAL_COMBAT, app.BIOME_MYTHS["swamp"] = False, []
+            try:
+                while d["mtrail"]["st"] == "run" and n < 400:
+                    clock.off += step * random.uniform(.7, 1.3)
+                    d["equipped_ammo"], d["ammo_inv"] = ammo, {ammo: 50}
+                    d["verify"] = {"needed": False, "time": 10 ** 9, "code": "ABCD"}
+                    r = app.run_hunt(U)
+                    assert r["ok"], r
+                    n += 1
+            finally:
+                app.FEATURE_ANIMAL_COMBAT, app.BIOME_MYTHS["swamp"] = old
+            assert abs(n - hunts) <= hunts * .12, (step, n)
+            assert "at its end" in app.next_goal_line(U) and app._hunt_claim_btns(U)[0]["custom_id"] == f"mtrail:open:{U}"
+            assert app.menu_todo(U)[0][2]["custom_id"] == f"mtrail:open:{U}"
+
+
+def test_explore_steps_tracking_and_team_hunts_count_too():
+    tr._reset()
+    d = _veteran(biome="forest")
+    d["settings"] = {**d.get("settings", {}), "explore": True}
+    with _Clock() as clock:
+        _buy_trail()
+        app.explore_new(U)
+        clock.off += 10
+        for way in "nsew":
+            app.explore_move(U, way)
+        s = d["mtrail"]["s"]
+        assert 9 < s < 11
+        app._tracking_start(U, "Kelpie", "forest")
+        clock.off += 10
+        app.tracking_choice(U, "observe")
+        assert 19 < d["mtrail"]["s"] < 21
+        d["tracking"] = None
+        p = th._hunt([U])
+        p["hunters"][U]["played"], p["hunters"][U]["moved"] = [5, 0, 0], [1, 0, 0]
+        p.update(rounds=5, got=2)
+        p["field_t0"] = time.time() - 50
+        app._tm_bank_field(p)
+        app._tm_pay_one(p, U)
+        assert 68 < d["mtrail"]["s"] < 73
+
+
+def _ready(**kw):
+    d = _veteran(**kw)
+    _buy_trail()
+    app.trail_play(U, 600)
+    assert d["mtrail"]["st"] == "ready"
+    return d
+
+
+def test_the_trail_ends_at_a_mythical_you_never_beat_and_a_win_is_the_normal_win():
+    tr._reset()
+    d = _ready()
+    d["myth_record"] = {c: {"kills": 1, "first_kill_ts": 1, "best_hp_left": 1} for c in gd.BIOME_MYTHS["forest"][:3]}
+    d["stats"]["myths_killed"] = 3
+    last, money, gems = gd.BIOME_MYTHS["forest"][3], d["money"], d["gems"]
+    _limits_ok(app.build_trail_components(U))
+    h = _press(f"mtrail:fight:{U}", twice=True)
+    b = d["_boss"]
+    assert b["creature"] == last and b["biome"] == "forest" and d["mtrail"]["st"] == "fight" and d["mtrail"]["tries"] == 1
+    assert "only the trail is gone" in _text(h.panels[-1])
+    assert "Back to the fight" in _text(app.build_trail_components(U))
+    _win()
+    v = gd.MYTHIC_CREATURES[last]["value"]
+    assert 1.6 * v <= d["money"] - money <= 2.4 * v and 3 <= d["gems"] - gems <= 10 and d["mtrail"] is None
+    assert app.myth_marks(U) == ["forest"] and f"4 of 34 · all of {gd.BIOME_EMOJIS['forest']}" in app.myth_marks_line(U)
+    assert "You beat every Mythical of the **Forest" in app.myth_beaten_text({"n": 4, "first": True, "region": "forest", "title": ""})
+    assert app.trail_fight(U) == "You have no trail."
+
+
+def test_losing_or_running_costs_the_trail_and_no_money():
+    for action in ("lose", "flee"):
+        tr._reset()
+        d = _ready()
+        _press(f"mtrail:fight:{U}")
+        money = d["money"]
+        if action == "lose":
+            d["health"]["hp"] = 1
+            d["_boss"]["tell"] = {"m": "quick"}
+            for _ in range(60):
+                if not d.get("_boss"):
+                    break
+                d["_boss"]["mhp"] = 10 ** 6
+                d["health"]["hp"] = 1
+                h = _press(f"hunt:fight:attack:{app._fight_ref(d['_boss'])}:{U}")
+        else:
+            h = _press(f"hunt:fight:flee:{app._fight_ref(d['_boss'])}:{U}")
+        assert not d["_boss"] and d["mtrail"] is None and d["money"] == money, action
+        assert "Your trail is over" in _text(h.panels[-1])
+        _limits_ok(h.panels[-1])
+
+
+def test_a_fight_that_ran_out_of_time_comes_back_once():
+    tr._reset()
+    d = _ready()
+    for left in (True, False):
+        _press(f"mtrail:fight:{U}")
+        assert d["mtrail"]["st"] == "fight"
+        d["_boss"]["ts"] -= 10 ** 5
+        app.player_in_combat(U)
+        assert bool(app.trail_state(U)) is left
+    assert "trail for today" in app.trail_blocked(U)
+
+
+def test_first_in_this_server_is_saved_with_the_win_and_only_one_player_has_it():
+    tr._reset()
+    app._myth_first.clear(), app._myth_first_read.clear()
+    old, app._bot_server = app._bot_server, lambda: "55"
+    try:
+        a, b = _veteran(U), _rich(V)
+        for uid, first in ((U, True), (V, False), (U, False)):
+            app.data[uid].setdefault("myth_record", {}).setdefault("Kelpie", {"kills": 0})["kills"] += 1
+            assert app.myth_beaten(uid, "Kelpie", "55")["first"] is first
+        assert a["myth_first"] == {"55": ["Kelpie"]} and not b.get("myth_first")
+        app._myth_first.clear(), app._myth_first_read.clear()              # a restart: read from the players again
+        assert app.myth_first_of("55", "Kelpie") == U and app.myth_first_of("56", "Kelpie") == ""
+        page = app.build_trail_first_components(V)
+        assert "Kelpie" in _text(page) and "33 are still free" in _text(page) and "Kraken" not in _text(page)
+        _limits_ok(page)
+        a["myth_first"] = {}                                               # the save failed and was rolled back
+        assert app.myth_first_of("55", "Kelpie") == ""
+        for c in gd.MYTHIC_CREATURES:
+            app.data[V]["myth_record"][c] = {"kills": 1}
+            app.myth_beaten(V, c, "55")
+        assert b["earned_titles"].count("Legend of the 34") == 1 and len(app.myth_marks(V)) == 13
+        _limits_ok(app.build_trail_first_components(V))
+        _limits_ok(app.build_trail_components(V))
+        assert not app.myth_home_btns(V)
+    finally:
+        app._bot_server = old
+
+
+def test_the_page_is_on_home_and_on_the_mythicals_page_for_veterans():
+    tr._reset()
+    _veteran()
+    assert f"mtrail:open:{U}" in _text(app.build_menu_components(U, "x")) and f"mtrail:open:{U}" in _text(app.build_collection_mythicals_components(U))
+    _limits_ok(app.build_menu_components(U, "x"))
+    h = _press(f"mtrail:open:{U}")
+    assert "You beat 0 of 34" in _text(h.panels[-1]) and "Pay ◈" in _text(h.panels[-1])
+    _limits_ok(h.panels[-1])
+    h = _press(f"mtrail:pick:{U}", values=["forest"])
+    assert f"mtrail:buy:forest:{app.trail_price(U)}:{U}" in _text(h.panels[-1])
+    _rich(V, level=30, tool="Spear")
+    assert "mtrail" not in _text(app.build_menu_components(V, "x")) and "First find all animals of a region" in _text(app.build_trail_components(V))
+    app.FEATURE_MYTH_TRAIL = False
+    try:
+        assert "mtrail" not in _text(app.build_menu_components(U, "x")) + _text(app.build_collection_mythicals_components(U))
+        _press(f"mtrail:buy:forest:{app.trail_price(U)}:{U}")
+        assert not app.data[U].get("mtrail")
+    finally:
+        app.FEATURE_MYTH_TRAIL = True
+
+
 if __name__ == "__main__":
     run(tr._ensure_db())
     only, failed = sys.argv[1:], 0

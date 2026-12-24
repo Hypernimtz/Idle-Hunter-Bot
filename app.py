@@ -8678,6 +8678,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
                     "ammo_type": AMMO_TYPE_LABELS.get(get_tool_ammo_type(tool_name), "ammo"),
                     "tool_name": tool_name, "ran_out": True}
 
+    _trail_tick(user_id)
     boosts     = get_total_boosts(user_id)
     sell_boost = boosts["sell"]
     xp_boost   = boosts["xp"]
@@ -9357,6 +9358,7 @@ def tracking_choice(user_id: str, action: str) -> dict:
     if not tr or tr.get("expires_ts", 0) <= time.time():
         data[user_id]["tracking"] = None
         return {"kind": "none"}
+    _trail_tick(user_id)
     spec = TRACKING_ACTIONS.get(action)
     if action == "closein":
         if tr["progress"] >= tr["goal"]:
@@ -9554,6 +9556,7 @@ def build_tracking_outcome_components(user_id: str, outcome: dict) -> list:
     ]}]
 
 _TRACK_BONUS_BLURB = {
+    "trail": "Your trail ended here. If you lose or run away, only the trail is gone.",
     "ambush":  f"{emoji('target')} **You saw it first.** It starts with less HP and can't defend itself.",
     "careful": f"{emoji('telescope')} **You came near slowly.** It did not see you, so it can't defend itself yet.",
     "shaken":  f"{emoji('face_sweat')} **It heard you once** and almost ran away. You start a little hurt.",
@@ -10754,6 +10757,7 @@ def explore_move(user_id: str, sub: str) -> dict:
     if _ex_over(st):
         lines.append("🧭 **The light is fading — your expedition is over.**")
     st["msg"] = "\n".join(lines)
+    _trail_tick(user_id)
     mark_user_dirty(user_id)
     return {"kind": "moved"}
 
@@ -11962,6 +11966,8 @@ def _team_btns(row: list) -> list:
 def _hunt_claim_btns(user_id: str) -> list:
     """[the "Claim quest" button of a hunt result] while a finished quest waits, else []. See hunt:claim."""
     n = quests_ready(user_id) if FEATURE_HUNT_CLAIM else 0
+    if trail_btns(user_id):
+        return trail_btns(user_id)
     return [_mbtn(f"Claim {n} quests" if n > 1 else "Claim quest", f"hunt:claim:{user_id}", "gift", 3)] if n else []
 
 
@@ -11986,8 +11992,8 @@ def next_goal_line(user_id: str) -> str:
     upgrade you are close to, then your region's collection, then the next upgrade whatever the progress."""
     d = data[user_id]
     claim = quest_claim_line(user_id)
-    if claim:
-        return claim
+    if claim or trail_line(user_id):
+        return "\n".join(filter(None, (trail_line(user_id), claim)))
     up = ""
     t = next_worth_tool(user_id)
     if t:
@@ -13735,6 +13741,7 @@ def _myth_fight_win(user_id: str, name: str, c: dict, biome: str, b: dict) -> di
         quest_progress(user_id, "xp_earned_quest", xp_gain)
     if level_ups:
         quest_progress(user_id, "levels_gained_quest", level_ups)
+    beat = myth_beaten(user_id, name, _bot_server())
     mark_user_dirty(user_id)
     _sid = make_share(user_id, "myth_kill", creature=name, biome=biome, drop=drop, php=php_left, first_kill=is_first_kill)
     return {"kind": "kill", "creature": name, "bounty": bounty, "gems": gems_gain, "xp": xp_gain,
@@ -13743,7 +13750,7 @@ def _myth_fight_win(user_id: str, name: str, c: dict, biome: str, b: dict) -> di
             "level_ups": level_ups, "level": data[user_id]["level"],
             "balance": data[user_id]["money"], "php": php_left, "healed": healed,
             "is_first_kill": is_first_kill, "first_title": first_title, "sighting_bonus": sighting_bonus,
-            "called": b.get("called", ""), "share_id": _sid}
+            "called": b.get("called", ""), "share_id": _sid, "beat": beat}
 
 def _myth_fight_lose(user_id: str, name: str, c: dict, free: bool = False) -> dict:
     data[user_id]["_boss"] = None
@@ -13918,12 +13925,352 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
             h["hp"] = 1
             log.append(f"`🐍` **Immortal Head Tooth** saves you. You still have **1 HP**.")
         else:
-            return {**_myth_fight_lose(user_id, name, c, free=bool(b.get("loose"))), "last": log[-3:]}
+            return {**_myth_fight_lose(user_id, name, c, free=bool(b.get("loose") or b.get("trail"))), "last": log[-3:]}
 
     _fight_advance(b, action, _myth_style(name), opens, FIGHT_CORNERED_BLUR if b.get("cornered") else 0.0)
     b["log"] = log[-6:]
     mark_user_dirty(user_id)
     return {"kind": "ongoing"}
+
+# ═══════════════════════════════════════════════════════════════
+# THE 34 AND THE MYTHICAL TRAIL  ·  a hard goal for hunters who have everything (mtrail:...)
+# ═══════════════════════════════════════════════════════════════
+# Beat all 34 Mythicals. They come by chance; a trail makes it a plan: for the money of TRAIL_HUNTS own hunts, once a day, in
+# a region whose animals the player has all found. It needs TRAIL_SECONDS of play (hunts, steps on the Explore map, tracking
+# moves, team hunts; time between two presses counts up to TRAIL_BREAK_S) and ends at a Mythical they have not beaten yet.
+# Losing or running away costs the trail, nothing else. The win is the normal Mythical win, nothing on top.
+#   d["mtrail"]     = {"r": region, "s": seconds played, "t": last press, "st": "run" | "ready" | "fight", "eid": its fight, "tries"}
+#   d["mtrail_day"] = the UTC day the last trail was paid
+#   d["myth_first"] = {server: [Mythicals this player beat before anybody else there]}, saved together with the win
+FEATURE_MYTH_TRAIL = _flag("FEATURE_MYTH_TRAIL")
+TRAIL_HUNTS    = 20
+TRAIL_SECONDS  = 600
+TRAIL_BREAK_S  = 15            # a pause longer than this counts as this much
+TRAIL_TEAM_MAX = 240           # one team hunt counts at most this many seconds
+TRAIL_TRIES    = 2             # a fight that ran out of time may be started again once
+MYTH_TITLE     = "Legend of the 34"
+MYTH_VETERAN_LEVEL = 100       # from here Home shows the way to the page
+_myth_first: dict[str, dict[str, str]] = {}      # server -> {Mythical: player}: an index of d["myth_first"], see myth_first_of
+_myth_first_read: list = []                      # the player list the index was read from
+
+
+def myth_first_of(gid: str, creature: str) -> str:
+    """Who beat this Mythical first in the server ("" = nobody yet). The players' own records decide, the index only finds them."""
+    if not _myth_first_read:
+        _myth_first_read.append(True)
+        for u, d in data.items():
+            for g, names in (d.get("myth_first") or {}).items():
+                for n in names:
+                    _myth_first.setdefault(g, {})[n] = u
+    u = _myth_first.get(gid, {}).get(creature, "")
+    return u if creature in ((data.get(u) or {}).get("myth_first") or {}).get(gid, ()) else ""
+
+
+def myth_beaten(user_id: str, creature: str, gid: str) -> dict:
+    """A Mythical is beaten (its kill is counted already): the first in this server, the region's mark, the title for all 34.
+    Only inside a transaction. Returns what the result screen says: {"first", "region", "title", "n"}."""
+    d, out = data[user_id], {"first": False, "region": "", "title": "", "n": len(_myths_discovered(user_id))}
+    if not FEATURE_MYTH_TRAIL:
+        return out
+    if gid and not myth_first_of(gid, creature) and not d.get("is_tester"):
+        d.setdefault("myth_first", {}).setdefault(gid, []).append(creature)
+        _myth_first.setdefault(gid, {})[creature] = user_id
+        out["first"] = True
+    biome = MYTHIC_CREATURES[creature]["biome"]
+    if d["myth_record"][creature]["kills"] == 1 and biome in myth_marks(user_id):
+        out["region"] = biome
+    out["title"] = _myth_title(user_id)
+    mark_user_dirty(user_id)
+    return out
+
+
+def _myth_title(user_id: str) -> str:
+    """Give the title for all 34, once. Mutates."""
+    earned = data[user_id].setdefault("earned_titles", [])
+    if len(_myths_discovered(user_id).intersection(MYTHIC_CREATURES)) < len(MYTHIC_CREATURES) or MYTH_TITLE in earned:
+        return ""
+    earned.append(MYTH_TITLE)
+    mark_user_dirty(user_id)
+    return MYTH_TITLE
+
+
+def myth_beaten_text(beat: dict) -> str:
+    """The lines under a win: how many of the 34, and what was special about it."""
+    if not beat or not FEATURE_MYTH_TRAIL:
+        return ""
+    lines = [f"{emoji('ghost')} **{beat['n']} of {len(MYTHIC_CREATURES)}** Mythicals beaten."]
+    if beat["first"]:
+        lines.append("🥇 **You are the first in this server to beat it!**")
+    if beat["region"]:
+        lines.append(f"{BIOME_EMOJIS.get(beat['region'], '')} You beat every Mythical of the **{BIOME_NAMES[beat['region']]}**. The mark is on your profile.")
+    if beat["title"]:
+        lines.append(f"{emoji('label')} **You beat them all!** New title: **{beat['title']}**. Put it on in `/progression`.")
+    return "\n".join(lines)
+
+
+def myth_marks(user_id: str) -> list:
+    """The regions where this player has beaten every Mythical, in order of level."""
+    have = _myths_discovered(user_id)
+    return [b for b, _lvl in BIOME_LEVELS if BIOME_MYTHS.get(b) and have.issuperset(BIOME_MYTHS[b])]
+
+
+def myth_marks_line(user_id: str) -> str:
+    """The profile's line: "👻 Mythicals: 12 of 34 · all of 🌲 🏜️"."""
+    n = len(_myths_discovered(user_id))
+    if not FEATURE_MYTH_TRAIL or not n:
+        return ""
+    marks = " ".join(BIOME_EMOJIS.get(b, "") for b in myth_marks(user_id))
+    return f"{emoji('ghost')} **Mythicals beaten:** {n} of {len(MYTHIC_CREATURES)}" + (f" · all of {marks}" if marks else "")
+
+
+# ── the trail ──
+
+def trail_state(user_id: str) -> dict | None:
+    """The player's trail, or None. A fight that is gone without a result (it waited too long, a prestige) leaves the trail
+    ready again, once; then it is over."""
+    d = data[user_id]
+    t = d.get("mtrail")
+    if not isinstance(t, dict) or t.get("r") not in BIOME_MYTHS:
+        return None
+    if t["st"] == "fight" and (d.get("_boss") or {}).get("eid") != t.get("eid"):
+        if t.get("tries", 0) >= TRAIL_TRIES:
+            d["mtrail"] = None
+            mark_user_dirty(user_id)
+            return None
+        t["st"] = "ready"
+        mark_user_dirty(user_id)
+    return t
+
+
+def trail_play(user_id: str, seconds: float) -> None:
+    """Time played while a trail runs. Mutates."""
+    t = data[user_id].get("mtrail")
+    if t and t.get("st") == "run":
+        t["s"] = min(TRAIL_SECONDS, t["s"] + max(0, seconds))
+        if t["s"] >= TRAIL_SECONDS:
+            t["st"] = "ready"
+        mark_user_dirty(user_id)
+
+
+def _trail_tick(user_id: str) -> None:
+    """A hunt, a step on the map or a tracking move: the time since the last one counts, a long pause only a little."""
+    t = data[user_id].get("mtrail")
+    if t and t.get("st") == "run":
+        now = time.time()
+        gap, t["t"] = now - t.get("t", 0), now
+        trail_play(user_id, min(TRAIL_BREAK_S, gap) if gap >= 0 else 0)
+
+
+def _trail_min(t: dict) -> str:
+    return f"{int(t['s'] // 60)} of {TRAIL_SECONDS // 60} minutes"
+
+
+def trail_line(user_id: str) -> str:
+    """One line for the hunt cards while a trail is on, else ""."""
+    t = trail_state(user_id) if FEATURE_MYTH_TRAIL else None
+    if not t:
+        return ""
+    where = f"**{BIOME_NAMES[t['r']]}**"
+    return (f"🐾 Your Mythical trail in the {where}: {_trail_min(t)}. Go on playing." if t["st"] == "run"
+            else f"🐾 **Your trail is at its end.** A Mythical waits for you in the {where}.")
+
+
+def trail_btns(user_id: str) -> list:
+    """[the button to the end of the trail] when it is reached, else []."""
+    t = trail_state(user_id) if FEATURE_MYTH_TRAIL else None
+    return [_mbtn("Go to the Mythical", f"mtrail:open:{user_id}", "ghost", 4)] if t and t["st"] == "ready" else []
+
+
+def trail_price(user_id: str) -> int:
+    """◈ for a trail, in three clear digits."""
+    price = max(1, int(TRAIL_HUNTS * one_hunt_money(user_id)))
+    unit = 10 ** max(0, len(str(price)) - 3)
+    return round(price / unit) * unit
+
+
+def trail_regions(user_id: str) -> list:
+    """Where this player may buy a trail: open to them now, all animals found, those with a Mythical they never beat first."""
+    if not hunters_path_myths_allowed(user_id):
+        return []
+    found, beaten = animals_found(user_id), _myths_discovered(user_id)
+    out = [b for b, _lvl in reversed(BIOME_LEVELS) if BIOME_MYTHS.get(b) and _tm_open(user_id, b) and found.issuperset(_region_species(b))]
+    return sorted(out, key=lambda b: beaten.issuperset(BIOME_MYTHS[b]))
+
+
+def trail_blocked(user_id: str) -> str:
+    """Why no trail can be bought right now, or ""."""
+    if not FEATURE_MYTH_TRAIL:
+        return "The trails are closed right now."
+    if trail_state(user_id):
+        return "You are on a trail already."
+    if data[user_id].get("mtrail_day") == today_utc():
+        return f"You had your trail for today. The next one starts <t:{next_midnight_ts()}:R>."
+    if not trail_regions(user_id):
+        return "First find all animals of a region. Then you can buy a trail there."
+    return ""
+
+
+def trail_buy(user_id: str, region: str, shown: int) -> str:
+    """Pay a trail for the price that was on the screen. Only inside user_transaction. Returns what went wrong, or ""."""
+    why = trail_blocked(user_id)
+    if why:
+        return why
+    now = trail_price(user_id)
+    if region not in trail_regions(user_id):
+        return "You can not buy a trail in this region yet."
+    if shown <= 0 or now > shown * TUNE_DRIFT:
+        return "Your hunts pay more than before, so the price is new. You paid nothing yet."
+    if not spend_money(user_id, min(now, shown), "mythical trail", region):
+        return f"You need ◈ {min(now, shown):,} for that."
+    d = data[user_id]
+    d["mtrail"] = {"r": region, "s": 0, "t": time.time(), "st": "run", "tries": 0}
+    d["mtrail_day"] = today_utc()
+    mark_user_dirty(user_id)
+    analytics(user_id, "myth_trail_bought", biome=region)
+    return ""
+
+
+def trail_fight(user_id: str) -> str:
+    """Start the fight at the end of the trail. Only inside a transaction. Returns what is in the way, or ""."""
+    t = trail_state(user_id)
+    if not t or t["st"] != "ready":
+        return "Your trail is not at its end yet." if t else "You have no trail."
+    why = _ex_blocked(user_id)
+    if why:
+        return why
+    if not _tm_open(user_id, t["r"]):
+        return f"The {BIOME_NAMES[t['r']]} is closed to you right now. Your trail waits until you can hunt there again."
+    beaten = _myths_discovered(user_id)
+    creature = random.choice([c for c in BIOME_MYTHS[t["r"]] if c not in beaten] or BIOME_MYTHS[t["r"]])
+    t.update(st="fight", eid=secrets.token_hex(4), tries=t.get("tries", 0) + 1)
+    data[user_id]["_boss"] = {"creature": creature, "biome": t["r"], "ts": time.time(), "eid": t["eid"], "trail": True, "tracking_bonus": "trail"}
+    _myth_fight_ensure(user_id)
+    st = data[user_id].setdefault("stats", {})
+    st["myth_encounters"] = st.get("myth_encounters", 0) + 1
+    mark_user_dirty(user_id)
+    analytics(user_id, "myth_trail_fight", creature=creature, biome=t["r"])
+    return ""
+
+
+def trail_after_turn(user_id: str, b: dict, out: dict) -> None:
+    """The fight at the end of a trail is decided: the trail is over. Call it in the fight's transaction."""
+    if b.get("trail") and out.get("kind") in ("kill", "death", "escape"):
+        data[user_id]["mtrail"] = None
+        out["trail"] = True
+
+
+def trail_outcome_text(user_id: str, out: dict) -> str:
+    """What the result screen adds: a lost trail, or how many of the 34 are beaten."""
+    if out.get("kind") == "kill":
+        return myth_beaten_text(out.get("beat"))
+    if not out.get("trail"):
+        return ""
+    return ("🐾 Your trail is over. It cost you no more money. "
+            + ("You can buy the next one tomorrow." if data[user_id].get("mtrail_day") == today_utc() else "You can buy the next one now, in `/menu`."))
+
+
+def build_trail_components(user_id: str, region: str = "", note: str = "") -> list:
+    """The page of the 34: how many are beaten, region by region, and the trail."""
+    d, t, beaten = data[user_id], trail_state(user_id), _myths_discovered(user_id)
+    n, total = len(beaten), len(MYTHIC_CREATURES)
+    marks = [f"{BIOME_EMOJIS.get(b, '')} {BIOME_NAMES[b]} {len(beaten.intersection(BIOME_MYTHS[b]))}/{len(BIOME_MYTHS[b])}"
+             + (f" {emoji('check_mark')}" if beaten.issuperset(BIOME_MYTHS[b]) else "") for b, _lvl in BIOME_LEVELS if BIOME_MYTHS.get(b)]
+    head = (f"### {emoji('ghost')} The {total} Mythicals\n**You beat {n} of {total}.** "
+            + (f"You have them all, {MYTH_TITLE}!" if n >= total else f"Beat all {total} and you get the title **{MYTH_TITLE}**.")
+            + "\n" + "\n".join(" · ".join(marks[i:i + 3]) for i in range(0, len(marks), 3))
+            + "\n-# Beat every Mythical of a region and its mark is on your profile.")
+    lines, rows, btns = ["**🐾 The Mythical trail**", *([f"{emoji('warning')} {note}"] if note else [])], [], []
+    if t and t["st"] == "run":
+        lines += [f"Your trail in the **{BIOME_NAMES[t['r']]}**: **{_trail_min(t)}**",
+                  "Go on playing, in any region. Every hunt, step on the Explore map, tracking move and team hunt counts. Long breaks do not count."]
+        btns.append(_mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3))
+    elif t and t["st"] == "ready":
+        lines += [f"You are at the end of the trail in the **{BIOME_NAMES[t['r']]}**. "
+                  + ("**A Mythical you never beat is here.**" if not beaten.issuperset(BIOME_MYTHS[t["r"]]) else "**A Mythical is here.**"),
+                  f"{hp_status_line(user_id)}. Heal first if you are hurt.",
+                  "-# If you lose or run away, the trail is gone. You lose nothing else."]
+        btns.append(_mbtn("Fight it", f"mtrail:fight:{user_id}", "fight_punch", 4))
+    elif t:
+        lines.append("You are in the fight at the end of your trail.")
+        btns.append(_mbtn("Back to the fight", f"hunt:again:{user_id}", "fight_punch", 3))
+    else:
+        regions, why = trail_regions(user_id), trail_blocked(user_id)
+        lines.append(f"Pay for a trail and play for about {TRAIL_SECONDS // 60} minutes. At its end a Mythical waits that you never beat. "
+                     "If you lose, only the trail is gone. If you win, it is a normal Mythical win. One trail a day.")
+        if why:
+            lines.append(why)
+        else:
+            region = region if region in regions else (d.get("biome") if d.get("biome") in regions[:1] else regions[0])
+            price = trail_price(user_id)
+            left = len(BIOME_MYTHS[region]) - len(beaten.intersection(BIOME_MYTHS[region]))
+            lines.append(f"**{BIOME_NAMES[region]}:** " + (f"{left} here you never beat." if left else "you beat them all here, so you meet one of them again.")
+                         + f"\n**Price: ◈ {price:,}**, the money of about {TRAIL_HUNTS} of your own hunts.")
+            if len(regions) > 1:
+                rows.append({"type": 1, "components": [{"type": 3, "custom_id": f"mtrail:pick:{user_id}", "placeholder": "Another region",
+                    "min_values": 1, "max_values": 1, "options": [
+                        {"label": BIOME_NAMES[b], "value": b, "default": b == region,
+                         "description": f"{len(beaten.intersection(BIOME_MYTHS[b]))} of {len(BIOME_MYTHS[b])} beaten"} for b in regions]}]})
+            btns.append(_mbtn(f"Pay ◈ {_shop_price_str(price)}", f"mtrail:buy:{region}:{price}:{user_id}", "", 3, disabled=d["money"] < price))
+            if d["money"] < price:
+                lines.append(f"You need ◈ {_shop_price_str(price - d['money'])} more.")
+    if _bot_server():
+        btns.append(_mbtn("First in this server", f"mtrail:first:{user_id}", "trophy"))
+    btns += [_mbtn("By region", f"collection:mythicals:{user_id}", "ghost"), _mbtn("Menu", f"nav:menu:{user_id}", "home")]
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": head}, {"type": 14, "divider": True, "spacing": 1},
+        {"type": 10, "content": "\n".join(lines)}, *rows, {"type": 1, "components": btns}]}]
+
+
+def build_trail_first_components(user_id: str) -> list:
+    """Who beat which Mythical first in this server. Names nobody has beaten here stay a secret."""
+    gid = _bot_server()
+    got = [(c, myth_first_of(gid, c)) for c in MYTHIC_CREATURES if gid]
+    done = [(c, u) for c, u in got if u]
+    lines = ["### 🥇 First in this server", f"**{len(done)} of {len(MYTHIC_CREATURES)}** Mythicals were beaten here."]
+    lines += [f"{creature_emoji(c)} **{c}** · {'you' if u == user_id else _clip(get_username(u), 24)}" for c, u in done]
+    if len(done) < len(MYTHIC_CREATURES):
+        lines.append(f"-# {len(MYTHIC_CREATURES) - len(done)} are still free. Beat one before anybody else here and your name stands on this list.")
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": _clip("\n".join(lines), 3900)},
+        {"type": 1, "components": [_mbtn("Back", f"mtrail:open:{user_id}", "ghost"), _mbtn("Menu", f"nav:menu:{user_id}", "home")]}]}]
+
+
+def myth_home_btns(user_id: str) -> list:
+    """[Home's button to the page of the 34] for veterans, until they have beaten them all."""
+    n = len(_myths_discovered(user_id))
+    if not FEATURE_MYTH_TRAIL or data[user_id].get("level", 1) < MYTH_VETERAN_LEVEL or n >= len(MYTHIC_CREATURES) or not (n or trail_regions(user_id)):
+        return []
+    return [_mbtn(f"Mythicals {n}/{len(MYTHIC_CREATURES)}", f"mtrail:open:{user_id}", "ghost")]
+
+
+async def _trail_component(interaction, parts: list, values: list) -> None:
+    """Every mtrail:... button and menu."""
+    uid, sub, note = parts[-1], parts[1], ""
+    if str(interaction.user.id) != uid:
+        await send_ephemeral_v2(interaction, show_incorrect_user_message(uid), 0xE74C3C)
+        return
+    init_user(uid)
+    if sub == "first":
+        await smart_update_v2(interaction, build_trail_first_components(uid))
+        return
+    if sub == "fight":
+        async with user_transaction(uid):
+            note = trail_fight(uid)
+        if not note or (data[uid].get("_boss") or {}).get("trail"):
+            await smart_update_v2(interaction, build_myth_fight_components(uid, intro=True))
+            return
+    elif sub == "buy" and len(parts) == 5:
+        async with user_transaction(uid):
+            note = trail_buy(uid, parts[2], int(parts[3]))
+    elif _myth_title_due(uid):
+        async with user_transaction(uid):
+            _myth_title(uid)
+    await smart_update_v2(interaction, build_trail_components(uid, values[0] if sub == "pick" and values else "", note))
+
+
+def _myth_title_due(user_id: str) -> bool:
+    return len(_myths_discovered(user_id)) >= len(MYTHIC_CREATURES) and MYTH_TITLE not in data[user_id].get("earned_titles", [])
+
 
 # ═══════════════════════════════════════════════════════════════
 # THE ONE THAT GOT AWAY  ·  a Mythical that beat you stays in the server, hurt, for your friends
@@ -15326,6 +15673,8 @@ def menu_todo(user_id: str) -> list:
     if player_in_combat(user_id):
         out.append((f"{emoji('fight_punch')} **You are in a fight.** Finish it first.", "a fight",
                     _mbtn("Back to the fight", f"hunt:again:{user_id}", "fight_punch", 3)))
+    elif trail_btns(user_id):
+        out.append((f"{emoji('ghost')} {trail_line(user_id)}", "a Mythical", dict(trail_btns(user_id)[0], style=3)))
     if d.get("last_daily_date", "") != today_utc():
         out.append((f"{emoji('daily')} **Your daily reward is ready.**", "daily reward",
                     _mbtn("Claim daily", f"daily:claim:{user_id}", "daily", 3)))
@@ -15476,7 +15825,7 @@ def build_menu_components(user_id: str, display_name: str) -> list:
         *([{"type": 10, "content": "\n".join(news)}] if news else []),
         {"type": 1, "components": [_mbtn("Inventory", f"nav:inv:{user_id}", "inventory"), _mbtn("Shop", f"nav:shop:{user_id}", "shop"),
                                    _mbtn("World", f"nav:world:{user_id}", "earth"),
-                                   _mbtn("Collection", f"nav:guide:{user_id}", "collection")]},
+                                   _mbtn("Collection", f"nav:guide:{user_id}", "collection"), *myth_home_btns(user_id)]},
         *_btn_rows([_mbtn(t["label"], f"menu:topic:{k}:{user_id}", t["icon"], 1 if dot.get(k) else 2) for k, t in _MENU_TOPICS.items()]),
     ]}]
 
@@ -15720,7 +16069,7 @@ def build_profile_components(user_id: str, display_name: str,
                      f"{emoji('xp_boost')} XP +{b['xp']:,g}%")
     if "badges" in shown:
         lines += [ln for ln in (gemstone_line(user_id), keepsake_line(user_id), lodge_line(user_id),
-                                explore_keepsake_line(user_id), crown_profile_line(user_id), _profile_badge_line(user_id)) if ln]
+                                explore_keepsake_line(user_id), crown_profile_line(user_id), myth_marks_line(user_id), _profile_badge_line(user_id)) if ln]
     editor_on = own and profile_editor_on(user_id)
     if own and not editor_on:
         lines.append("-# Want a bio, or to hide something here? Turn it on under **Profile Editor** in `/settings`.")
@@ -16204,7 +16553,7 @@ def build_myth_outcome_components(user_id: str, outcome: dict) -> list:
     name = outcome.get("creature", "the creature")
     ico  = creature_emoji(name)
     kind = outcome.get("kind")
-    away = ga_outcome_text(user_id, outcome)
+    away = "\n".join(filter(None, (trail_outcome_text(user_id, outcome), ga_outcome_text(user_id, outcome))))
     away += "\n" if away else ""
 
     if kind == "kill":
@@ -17078,6 +17427,7 @@ def build_collection_mythicals_components(user_id: str, biome: str = None) -> li
         *([_info_pick_row(user_id, "More about a creature", [("myths", c, c) for c in beaten])] if beaten else []),
         {"type": 1, "components": [
             {"type": 2, "style": 2, "label": "◀ Collection", "custom_id": f"collection:hub:{user_id}"},
+            *([_mbtn(f"All {len(MYTHIC_CREATURES)} and the trail", f"mtrail:open:{user_id}", "ghost", 1)] if FEATURE_MYTH_TRAIL else []),
         ]},
     ]}]
 
@@ -23132,6 +23482,7 @@ _CROSS_USER_PANELS = {
     "guide":          lambda uid, it: build_collection_components(uid),
     "info":           lambda uid, it: build_collection_components(uid),
     "collection":     lambda uid, it: build_collection_components(uid),
+    "mtrail":         lambda uid, it: build_trail_components(uid),
     "exped":          lambda uid, it: build_expedition_components(uid),
     "tribe":          lambda uid, it: build_tribe_home(uid),
     "tfind":          lambda uid, it: build_tribe_find_components(uid),
@@ -24331,6 +24682,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     outcome = {"kind": "ongoing"}
                 else:
                     outcome = myth_fight_turn(owner_id, action)
+                    trail_after_turn(owner_id, boss, outcome)
                     ga_after_turn(owner_id, boss, outcome)
             if outcome.get("kind") == "gone":
                 await smart_update_v2(interaction, build_loose_gone_components(owner_id, boss["loose"]))
@@ -24717,6 +25069,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
     # ── MARKET ────────────────────────────────
     if parts[0] == "market":
         await _market_dispatch(interaction, parts, values)
+        return
+
+    if parts[0] == "mtrail":
+        await _trail_component(interaction, parts, values)
         return
 
     # ── COLLECTION ─────────────────────────────
@@ -37138,6 +37494,7 @@ def _tm_pay_one(p: dict, uid: str) -> dict:
     out = {"money": 0, "xp": 0, "ups": 0, "level": d["level"], "boost": boost, "new": [], "with": [], "first": [], "caught": 0, "drops": []}
     if m <= 0:
         return out
+    trail_play(uid, min(TRAIL_TEAM_MAX, sum(f["secs"] for f in p["fields"] if uid in f["moved"])))
     money, xp = (int(x * m) for x in _tm_rates(uid))
     xp = min(xp, _tm_xp_cap(uid))
     out.update(money=money, xp=xp)
