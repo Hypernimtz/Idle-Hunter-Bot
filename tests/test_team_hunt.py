@@ -1061,6 +1061,38 @@ def test_ready_is_shown_at_once_and_never_lost():
     run(go())
 
 
+def test_a_friend_who_stops_pressing_does_not_hold_the_others_up():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            await _press(dc, p, B, "join")
+            clock = lambda: int(_text(app.build_team_components(p)).split("<t:")[1].split(":")[0])
+            assert clock() >= p["deadline"] + 2, "the picture is there before the clock on the card is at zero"
+            await _press(dc, p, A, "stay")
+            assert p["deadline"] - time.time() > app.TEAM_WAIT_S + 2, "one slow round: the friend gets the whole clock"
+            await app._tm_clock(p["id"], p["seq"])
+            assert p["hunters"][B]["miss"] == 1 and p["rounds"] == 1
+            timer = app._tm_live[p["id"]]["timer"]
+            await _press(dc, p, A, "stay")
+            assert p["deadline"] - time.time() <= app.TEAM_WAIT_S and app._tm_live[p["id"]]["timer"] is not timer and p["rounds"] == 1
+            p["deadline"] = time.time() - 9
+            assert "<t:" not in _text(app.build_team_components(p)) and "starts now" in _text(app.build_team_components(p)), "never below zero"
+            await _press(dc, p, A, "stay")
+            assert p["rounds"] == 2 and app._tm_active(p) == [A], "a press after the end of the clock plays the round"
+            assert any("sits down" in n for n in p["news"]) and "sits down" in _text(dc.log[-1].comps)
+            # said even when a lot happened, and when the field ends in the same round
+            await _press(dc, p, B, "stay")
+            await _press(dc, p, B, "stay") if B not in app._tm_active(p) else None
+            p["hunters"][B]["miss"], p["round"] = 1, app.TEAM_ROUNDS[0]
+            n = len(p["st"]["animals"])
+            p["hunters"][A]["act"], p["hunters"][B]["act"] = ["stay"], None
+            app._tm_step(p)
+            assert p["field"] == 1 and any("Name2** did not press" in x for x in p["news"]) and any(f"{n} animal" in x and "got away" in x for x in p["news"]), p["news"]
+    run(go())
+
+
 def test_everybody_away_ends_and_pays_after_five_minutes():
     async def go():
         tr._reset()

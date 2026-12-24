@@ -35657,6 +35657,8 @@ TEAM_NOTICE       = 2               # an animal runs when a hunter is this close
 TEAM_ROUND_S      = float(os.getenv("TEAM_ROUND_S", "12"))
 TEAM_FIRST_S      = TEAM_ROUND_S + 8         # the first round of a trip
 TEAM_SLOW_S       = TEAM_ROUND_S + 4         # after a round somebody missed
+TEAM_WAIT_S       = 5               # everybody chose except somebody who missed the last round too: wait only this long for them
+TEAM_CLOCK_PAD    = 3               # the card counts down to when the next picture is there, not to when it starts to be drawn
 TEAM_IDLE_END_S   = 300             # nobody pressed for this long: the trip ends and is paid
 TEAM_CHANNEL_MAX, TEAM_BOT_MAX, TEAM_START_GAP_S = 2, 8, 20
 # rings per animal by number of people; the last one of field 3 is the big animal. 1 = alone with the dog
@@ -36063,13 +36065,18 @@ def _tm_close_round(p: dict, rng=random) -> list:
         news.append(f"👀 The **{a['name']}** saw {H[who]['name']} and moved back."
                     + (f" {_tm_names(p, still)} can still hit it." if still else ""))
     p["round"] += 1
+    sat = []
     for u in crew:
         H[u]["act"] = None
         if H[u]["miss"] >= 2:
             _tm_sit(p, u)
-            news.append(f"💤 {H[u]['name']} sits down. Any button brings you back.")
-    p["news"] = news[:4]
-    return news
+            sat.append(_tm_sat_line(H[u]["name"]))
+    p["news"] = news[:4] + sat                      # who sits down is always said
+    return news + sat
+
+
+def _tm_sat_line(name: str) -> str:
+    return f"💤 **{name}** did not press and sits down. Any button brings you back."
 
 
 def _tm_flee(p: dict, a: dict, people: list) -> None:
@@ -36513,7 +36520,7 @@ def _tm_bank_field(p: dict) -> None:
     played = {u: h["played"][p["field"]] for u, h in H.items() if h["played"][p["field"]]}
     p["fields"].append({"got": p["got"], "max": p["max"], "rounds": p["rounds"], "secs": round(max(0, time.time() - p["field_t0"]), 1),
                         "team": sum(n >= p["rounds"] / 2 for n in played.values()) >= 2, "played": played,
-                        "moved": [u for u in played if H[u]["moved"][p["field"]]], "caught": p["caught"]})
+                        "moved": [u for u in played if H[u]["moved"][p["field"]]], "caught": p["caught"], "left": len(p["st"]["animals"])})
 
 
 def _tm_key(p: dict) -> str:
@@ -36762,7 +36769,8 @@ def build_team_components(p: dict, image: bool = True) -> list:
     elif len(crew) == 1:
         text.append("-# No clock while you hunt alone. Every press is one round.")
     else:
-        text.append(f"-# Goes on <t:{int(p['deadline'])}:R>, or when everybody chose. Team hunts pay up to {TEAM_BOOST_MAX}% more.")
+        shown = int(p["deadline"]) + TEAM_CLOCK_PAD
+        text.append(f"-# Next round <t:{shown}:R>, or when everybody chose." if shown > time.time() + 1 else "-# The next round starts now.")
     comps.append({"type": 10, "content": _clip("\n".join(text), 2600)})
     return [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": comps}]
 
@@ -36974,10 +36982,11 @@ def _tm_let_in(p: dict) -> None:
 def _tm_step(p: dict) -> None:
     """Play the round that everybody chose, and set up whatever comes next: a round, a field, or the end."""
     _tm_busy(p)
-    for u in _tm_active(p):
-        if u not in data or is_banned(u) or _ex_blocked(u):              # on a trip, in a fight, banned: they sit down
-            _tm_sit(p, u)
+    gone = [u for u in _tm_active(p) if u not in data or is_banned(u) or _ex_blocked(u)]     # on a trip, in a fight, banned: they sit down
+    for u in gone:
+        _tm_sit(p, u)
     _tm_close_round(p)
+    p["news"] += [f"👋 **{p['hunters'][u]['name']}** left the field." for u in gone]
     if not _tm_field_over(p):
         _tm_let_in(p)
         return
@@ -36985,12 +36994,13 @@ def _tm_step(p: dict) -> None:
     if p["field"] == 2:
         _tm_over(p)
         return
-    news = p["news"][:3]
+    news, left = p["news"], p["fields"][-1]["left"]
     p["field"] += 1
     p["seats"] = {}                                                      # after the first field a free place is for anyone
     _tm_let_in(p)
     _tm_new_field(p)
-    p["news"] = news + [f"✅ Field {p['field']} is done. This is field {p['field'] + 1}."]
+    p["news"] = news + ([f"💨 {left} animal{'s' if left != 1 else ''} got away."] if left else []) + [
+        f"✅ Field {p['field']} is done. This is field {p['field'] + 1}."]
     p["field_t0"] = time.time()
 
 
@@ -37059,8 +37069,12 @@ def _tm_open_round(p: dict) -> None:
         early = h.pop("early", None)
         if early and not h["act"] and not h["down"] and _tm_walkable(p, h, early):
             h["act"] = ["move", early]
+    _tm_start_clock(p)
+
+
+def _tm_start_clock(p: dict) -> None:
     _tm_cancel(p["id"], "timer")
-    if len(crew) >= 2:
+    if len(_tm_active(p)) >= 2:
         _tm_l(p["id"])["timer"] = asyncio.get_running_loop().call_later(
             max(.1, p["deadline"] - time.time()), lambda seq=p["seq"]: _tm_spawn(_tm_clock(p["id"], seq)))
 
@@ -37396,10 +37410,20 @@ def _tm_press(p: dict, uid: str, name: str, sub: str) -> tuple:
         if not _tm_walkable(p, h, sub):
             return "You can not walk there. Try another arrow.", ""
         h["act"] = ["move", sub]
-    if _tm_ready(p):
+    late = len(_tm_active(p)) >= 2 and time.time() > p["deadline"] + 1     # the clock should have rung by now: do not wait for it
+    if _tm_ready(p) or late:
         _tm_step(p)
         return "", "push"
+    _tm_hurry(p)
     return "", "plan"
+
+
+def _tm_hurry(p: dict) -> None:
+    """Only people who missed the last round too are not ready: the others do not wait out the whole clock."""
+    slow = [h for h in (p["hunters"][u] for u in _tm_active(p)) if not h["act"] and not h["down"]]
+    if slow and all(h["miss"] for h in slow) and p["deadline"] > time.time() + TEAM_WAIT_S:
+        p["deadline"] = time.time() + TEAM_WAIT_S
+        _tm_start_clock(p)
 
 
 async def _team_component(interaction, parts: list) -> None:
