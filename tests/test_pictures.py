@@ -247,6 +247,50 @@ def test_every_region_draws_small_and_fast():
     assert first < .4 and later < .2                                              # (the build computer; a Pi 3B is about 10 times slower)
 
 
+# ── the profile card ──────────────────────────────────────────
+
+def test_profile_has_a_picture_and_a_text_version():
+    d = fresh(level=12, equipped_title="Rookie Hunter", record={BY["rare"]: {"count": 7, "best": 10}, BY["common"]: {"count": 2, "best": 5}})
+    d["badges"] = {k: {"tier": 1} for k in list(gd.BADGES)[:12]}
+    show = lambda it, **k: run(app.profile_show(it, U, "Ava", **k))
+    it = click()
+    show(it, new=True)
+    msg = it.client.http.sent[0]
+    text = json.dumps(msg.body["components"], ensure_ascii=False)
+    assert size(msg.png) == (looks.CARD_W, looks.CARD_H) and len(msg.png) < 150_000 and "attachment://profile.png" in text
+    assert "Rookie Hunter" not in text                                         # it is on the picture
+    spec, icons = app._card_facts(U, "Ava")
+    assert spec["animal"] == BY["rare"] and spec["title"] == "Rookie Hunter" and len(icons) <= 8 and len(spec["stats"]) <= 4
+    # hidden sections are hidden on the picture too, and money is never on it
+    d["profile_show"] = ["wealth"]
+    spec, icons = app._card_facts(U, "Ava")
+    assert spec["title"] == "" and not icons and "123456" not in json.dumps(spec)
+    d["profile_show"] = None
+    # text: pictures off (the reader decides), no Pillow, too slow, upload refused
+    tr._mk_user(V, pictures=False)
+    for how in ("off", "pillow", "slow", "refused"):
+        it, real = click(), looks.card_png
+        app._pics.clear()
+        ok = it.client.http.request
+        if how == "pillow":
+            looks.OK = False
+        if how == "slow":
+            looks.card_png, app.PROFILE_PIC_WAIT_S = (lambda *a: (time.sleep(.3), real(*a))[1]), .05
+        if how == "refused":
+            async def no(route, form=None, **k):
+                if form:
+                    raise app.discord.HTTPException(NS(status=400, reason="no"), "no")
+                return await ok(route, **k)
+            it.client.http.request = no
+        try:
+            show(it, new=True, viewer_id=V if how == "off" else None)
+            run(settle())
+        finally:
+            looks.OK, looks.card_png, app.PROFILE_PIC_WAIT_S = True, real, 2.5
+        text = json.dumps([s.body for s in it.client.http.sent], ensure_ascii=False)
+        assert len(it.client.http.sent) == 1 and "attachment://" not in text and "Rookie Hunter" in text, how
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tr._ensure_db())

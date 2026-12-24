@@ -15605,8 +15605,9 @@ def _profile_badge_line(user_id: str) -> str:
     return " ".join(parts[:_PROFILE_BADGES_SHOWN]) + (f" and {more} more badge{'s' if more != 1 else ''}" if more > 0 else "")
 
 def build_profile_components(user_id: str, display_name: str,
-                              active_panel: str = "main", viewer_id: str = None) -> list:
-    """The Overview tab. Only what the player chose to show (Profile Editor), and only lines that say something."""
+                              active_panel: str = "main", viewer_id: str = None, picture: bool = False) -> list:
+    """The Overview tab. Only what the player chose to show (Profile Editor), and only lines that say something.
+    picture=True: the title and the badges are on the picture above it (profile_show)."""
     d      = data[user_id]
     shown  = profile_shown(user_id)
     own    = not _viewing_other(user_id, viewer_id)
@@ -15614,7 +15615,7 @@ def build_profile_components(user_id: str, display_name: str,
     lines  = [_profile_title(USER_EMOJIS['profile'], display_name, 'Profile', user_id, viewer_id)]
     if d.get("is_tester"):
         lines.append(f"-# {emoji('test_tube')} **TESTER ACCOUNT**: not on any leaderboard.")
-    if d.get("equipped_title") and "title" in shown:
+    if d.get("equipped_title") and "title" in shown and not picture:
         lines.append(f'`🏷️` *"{d["equipped_title"]}"*')
     if d.get("bio") and "bio" in shown:
         lines += [f"> {ln}" for ln in d["bio"].split("\n") if ln.strip()]
@@ -15657,7 +15658,7 @@ def build_profile_components(user_id: str, display_name: str,
                      f"{emoji('xp_boost')} XP +{b['xp']:,g}%")
     if "badges" in shown:
         lines += [ln for ln in (gemstone_line(user_id), keepsake_line(user_id), lodge_line(user_id),
-                                explore_keepsake_line(user_id), crown_profile_line(user_id), _profile_badge_line(user_id)) if ln]
+                                explore_keepsake_line(user_id), crown_profile_line(user_id), "" if picture else _profile_badge_line(user_id)) if ln]
     editor_on = own and profile_editor_on(user_id)
     if own and not editor_on:
         lines.append("-# Want a bio, or to hide something here? Turn it on under **Profile Editor** in `/settings`.")
@@ -21954,7 +21955,7 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
     elif panel == "tribe":
         await smart_update_v2(interaction, build_tribe_home(user_id))
     elif panel == "profile":
-        await smart_update_v2(interaction, build_profile_components(user_id, dn, active_panel="main"))
+        await profile_show(interaction, user_id, dn)
     elif panel == "progression":
         await check_achievements_and_badges(interaction, user_id)            # pays anything just reached
         await smart_update_v2(interaction, build_progression_hub(user_id))
@@ -26525,11 +26526,11 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             async with user_transaction(self_id):
                 data[self_id]["profile_show"] = [k for k in PROFILE_SECTION_KEYS if k in set(values)]
                 mark_user_dirty(self_id)
-            await smart_update_v2(interaction, build_profile_components(target_id, nm, "main", viewer_id=vid))
+            await profile_show(interaction, target_id, nm)
             return
 
         if panel == "main":
-            await smart_update_v2(interaction, build_profile_components(target_id, nm, "main", viewer_id=vid))
+            await profile_show(interaction, target_id, nm, vid)
             return
         if panel == "inventory":
             await smart_update_v2(interaction, build_inventory_components(target_id, nm, viewer_id=vid))
@@ -27042,8 +27043,7 @@ class ProfileBioModal(_V2Modal, title="Edit Your Bio"):
         async with user_transaction(self.user_id):
             data[self.user_id]["bio"] = bio
             mark_user_dirty(self.user_id)
-        await smart_update_v2(interaction, build_profile_components(
-            self.user_id, interaction.user.display_name, "main"))
+        await profile_show(interaction, self.user_id, interaction.user.display_name)
 
 class CustomColorModal(_V2Modal, title="Custom Embed Color"):
     hex_input = discord.ui.TextInput(
@@ -27733,8 +27733,7 @@ async def profile_cmd(interaction: discord.Interaction, user: discord.User = Non
     init_user(target_id)
     data[target_id]["_display_name"] = target.display_name
     vid = None if target_id == viewer_id else viewer_id
-    await send_v2_followup(interaction,
-        build_profile_components(target_id, target.display_name, viewer_id=vid))
+    await profile_show(interaction, target_id, target.display_name, vid, new=True)
     await check_everything(interaction, viewer_id)
 
 def build_balance_components(user_id: str, display_name: str, viewer_id: str | None = None) -> list:
@@ -38926,9 +38925,82 @@ async def share_send(interaction, sid: str) -> None:
             pic = [dict(comps[0], components=[_pic_gallery("hunt.png", spec["animal"]), *comps[0]["components"]])]
             await _send_png_panel(interaction, pic, png, "hunt.png", new=True)
             return
-        except discord.HTTPException:
+        except Exception:
             logger.exception("show off picture upload failed; posting the card without it")
     await send_v2_followup(interaction, comps, ephemeral=False)
+
+
+# ── the profile card ──
+# d["looks"] = {"own": [bought keys of looks.LOOKS], "on": {"banner": key, "style": key, "frame": key}}. Missing = nothing bought.
+# Like every cosmetic it stays through a prestige and a reset (apply_account_reset does not touch it).
+
+PROFILE_PIC_WAIT_S = 2.5         # /profile waits this long for its picture, then it goes out as text
+
+
+def look_owned(user_id: str, key: str) -> bool:
+    """Bought, earned (that follows from the player's own records, nothing is stored) or free for everybody."""
+    it, d = looks.LOOKS.get(key), data[user_id]
+    if it is None:
+        return False
+    if key in (d.get("looks") or {}).get("own", ()) or looks.is_free(key):
+        return True
+    earn = it.get("earn")
+    return (bool(d.get("region_decor")) if earn == "region" else len(_myths_discovered(user_id)) >= 1 if earn == "myth" else
+            len(_myths_discovered(user_id)) >= 5 if earn == "myth5" else (d.get("crowns") or {}).get("n", 0) > 0 if earn == "crown" else False)
+
+
+def look_on(user_id: str, kind: str) -> str:
+    """What the player wears: always something that exists and is theirs."""
+    key = ((data[user_id].get("looks") or {}).get("on") or {}).get(kind, "")
+    return key if looks.LOOKS.get(key, {}).get("kind") == kind and look_owned(user_id, key) else looks.DEFAULT[kind]
+
+
+def _card_facts(user_id: str, name: str, **wear) -> tuple:
+    """(spec, badge icons) for looks.card_png: only what this player's profile shows. `wear`: try on something, for the shop."""
+    d, shown = data[user_id], profile_shown(user_id)
+    g = guide_completion(user_id)
+    rec = [(e.get("count", 0), a) for a, e in (d.get("record") or {}).items() if a in ANIMAL_DATA]
+    fav = max(rec, key=lambda e: (e[0], RARITY_KEYS.index(ANIMAL_DATA[e[1]].get("rarity", "common"))))[1] if rec else best_ever(user_id)["catch"][0]
+    myths = sum(e.get("kills", 0) for e in (d.get("myth_record") or {}).values())
+    crowns, streak = (d.get("crowns") or {}).get("n", 0), int(d.get("best_daily_streak", 0) or 0)
+    stats = [(_short_num(lifetime_caught(user_id)) if lifetime_caught(user_id) >= 10 ** 6 else f"{lifetime_caught(user_id):,}", "animals"),
+             (f"{g['species_have']}/{g['species_total']}", "kinds found")]
+    stats += [(f"{n:,}", word) for n, word in ((d.get("prestige", 0), "prestige"), (myths, "Mythicals won"), (crowns, "crowns won"), (streak, "best streak")) if n]
+    feat = _profile_badge_line(user_id) if "badges" in shown else ""
+    spec = {"card": 1, **{k: wear.get(k) or look_on(user_id, k) for k in looks.KINDS}, "name": name, "spare": get_username(user_id),
+            "title": d.get("equipped_title") or "" if "title" in shown else "", "level": d.get("level", 1),
+            "animal": fav if fav in ANIMAL_DATA else "", "stats": stats[:4]}
+    return spec, re.findall(r"<a?:\w+:\d+>", feat)[:8]
+
+
+async def _card_png(user_id: str, name: str, **wear) -> bytes | None:
+    spec, icons = _card_facts(user_id, name, **wear)
+    spec["icons"] = icons
+    return await _pic_make(spec, lambda s, art, b=(): looks.card_png(s, art, b), animal=spec["animal"], badges=icons)
+
+
+async def profile_show(interaction, user_id: str, name: str, viewer_id: str | None = None, *, new: bool = False) -> None:
+    """The Overview of /profile: with its picture card when the reader has pictures on, else (or when it takes too long) as text."""
+    png = None
+    if pictures_on(viewer_id or user_id):
+        t = asyncio.create_task(_card_png(user_id, name))
+        _pic_tasks.add(t)                                          # a slow one goes on in the background: it is ready for the next look
+        t.add_done_callback(_pic_tasks.discard)
+        done, _ = await asyncio.wait({t}, timeout=PROFILE_PIC_WAIT_S)
+        png = t.result() if done else None
+    if png is not None:
+        comps = build_profile_components(user_id, name, "main", viewer_id=viewer_id, picture=True)
+        comps[0]["components"].insert(0, _pic_gallery("profile.png", f"{name}, level {data[user_id].get('level', 1)}"))
+        try:
+            await _send_png_panel(interaction, comps, png, "profile.png", new=new)
+            return
+        except Exception:
+            logger.exception("profile picture upload failed; sending the text version")
+    comps = build_profile_components(user_id, name, "main", viewer_id=viewer_id)
+    if new:
+        await send_v2_followup(interaction, comps)
+    else:
+        await smart_update_v2(interaction, comps)
 
 # ─────────────────────────────────────────────
 # RUN
