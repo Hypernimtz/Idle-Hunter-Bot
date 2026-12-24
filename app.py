@@ -1094,7 +1094,7 @@ def _hunt_money(user_id: str, biome: str, tool: str, ammo_sell: int = 0, ammo_lu
     t    = TOOLS.get(tool, {})
     sell = b.get("p_sell", 0) + b.get("t_sell", 0) + b.get("prestige_b", 0) + ammo_sell
     luck = b.get("p_luck", 0) + b.get("t_luck", 0) + b.get("prestige_b", 0) + t.get("boost_luck", 0) + ammo_luck
-    return (biome_catch_value(biome) * t.get("multi_catch", 1) * tool_pay(tool) * ACTIVE_HUNT_SELL_MULT
+    return (biome_catch_value(biome) * t.get("multi_catch", 1) * tuned_pay(user_id, tool) * ACTIVE_HUNT_SELL_MULT
             * (1 + sell / 100) * (1 + 2 * rare_catch_chance(luck)))
 
 
@@ -1157,6 +1157,101 @@ def tool_missing(user_id: str, tool: str) -> str:
         return ""
     return (f"First buy the **{TOOL_LADDER_TOOL}** (◈ {_short_num(TOOLS[TOOL_LADDER_TOOL]['price'])}), or reach level {TOOL_LADDER_LEVEL}. "
             f"You are level {d.get('level', 1):,}.")
+
+
+# ── TUNING ──  Coins make a tool pay a little more: five steps of +2% money. d["tool_tune"] = {tool: steps paid}. It is a use for
+# coins at the top, so every step costs more of the player's own hunts. The tuning belongs to the tool's name and stays after
+# a prestige: whoever buys the tool again has it tuned. With the switch off nobody can buy a step; what is paid keeps working.
+FEATURE_TUNE  = _flag("FEATURE_TUNE")
+TUNE_MIN_TIER = 12
+TUNE_PCT      = 2                              # money per step
+TUNE_HUNTS    = (25, 50, 100, 200, 400)        # what each step costs, in the player's own hunts
+TUNE_DRIFT    = 1.10                           # a price on an old screen still counts while today's price is at most this much higher
+
+
+def tune_steps(user_id: str, tool: str) -> int:
+    return min(len(TUNE_HUNTS), max(0, int((data.get(user_id, {}).get("tool_tune") or {}).get(tool, 0))))
+
+
+def tuned_pay(user_id: str, tool: str) -> float:
+    """What a tool multiplies this player's money by: the tool's own number and their tuning."""
+    return tool_pay(tool) * (1 + TUNE_PCT * tune_steps(user_id, tool) / 100)
+
+
+def tune_price(user_id: str, tool: str) -> int:
+    """◈ for the next step, in three clear digits. 0 when the tool has no next step."""
+    n = tune_steps(user_id, tool)
+    if TOOLS[tool]["tier"] < TUNE_MIN_TIER or n >= len(TUNE_HUNTS):
+        return 0
+    price = int(TUNE_HUNTS[n] * one_hunt_money(user_id))
+    unit = 10 ** max(0, len(str(price)) - 3)
+    return max(1, round(price / unit)) * unit
+
+
+def _tune_shop(user_id: str, tool: str, button: dict) -> str:
+    """An owned tool in the shop: turns its "Owned" button into "Tune" and returns the words for its line."""
+    if TOOLS[tool]["tier"] < TUNE_MIN_TIER:
+        return ""
+    n = tune_steps(user_id, tool)
+    if FEATURE_TUNE and n < len(TUNE_HUNTS):
+        button.update(label="Tune", style=1, disabled=False, custom_id=f"shop:tune:{tool}:{user_id}")
+    return f" · Tuned {n} of {len(TUNE_HUNTS)}" if n else ""
+
+
+def build_tune_components(user_id: str, tool: str, note: str = "") -> list:
+    """One tool's tuning: what the next step gives, its price, when it pays back, and what a prestige does to it."""
+    d, n, price = data[user_id], tune_steps(user_id, tool), tune_price(user_id, tool)
+    best = max([t for t in d.get("owned_tools", []) if t in TOOLS] + ["Bare Hands"], key=get_tool_tier)
+    lines = [f"### {tool_emoji(tool)} Tune your {tool}", *([note] if note else []),
+             "A tuned tool pays more money for every animal: in Quick Hunt, Explore and Team Hunt.",
+             f"**Now:** step {n} of {len(TUNE_HUNTS)}, **+{n * TUNE_PCT}% money**"]
+    if price:
+        lines += [f"**Next:** step {n + 1}, **+{(n + 1) * TUNE_PCT}% money**, for **◈ {price:,}**",
+                  f"-# That is the money of about {TUNE_HUNTS[n]} of your own hunts. You earn it back in about "
+                  f"{round(TUNE_HUNTS[n] * (1 + n * TUNE_PCT / 100) / TUNE_PCT * 100, -1):,.0f} hunts, so it is for players with coins to spare."]
+        if d["money"] < price:
+            lines.append(f"You need ◈ {_shop_price_str(price - d['money'])} more.")
+    else:
+        lines.append(f"{emoji('check_mark')} This tool is fully tuned.")
+    lines.append(f"-# The tuning is only for the {tool}. **You keep it after a Prestige:** the tool goes, but when you buy it again it is tuned already.")
+    if TOOLS[best]["tier"] > TOOLS[tool]["tier"]:
+        lines.append(f"{emoji('warning')} Your **{best}** is better. Tune that one first.")
+    return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
+        {"type": 10, "content": "\n".join(lines)},
+        {"type": 1, "components": [
+            *([dict(_mbtn(f"Pay ◈ {_shop_price_str(price)}", f"shop:tune_pay:{tool}:{n}:{price}:{user_id}", "", 3), disabled=d["money"] < price)]
+              if price and FEATURE_TUNE else []),
+            _mbtn("Back to the shop", f"nav:shop_tools:{user_id}", "shop")]},
+    ]}]
+
+
+def tune_buy(user_id: str, tool: str, step: int, shown: int) -> str:
+    """Pay the step that was on the screen, for the price that was on the screen. Only inside user_transaction. Returns what to say."""
+    d, now = data[user_id], tune_price(user_id, tool)
+    if not FEATURE_TUNE:
+        return "Tuning is closed right now."
+    if tool not in d.get("owned_tools", []) or not now or step != tune_steps(user_id, tool):
+        return f"{emoji('warning')} That step is done already. You paid nothing."
+    if shown <= 0 or now > shown * TUNE_DRIFT:
+        return f"{emoji('warning')} Your hunts pay more than before, so the price is new. You paid nothing yet."
+    price = min(shown, now)
+    if not spend_money(user_id, price, "tool tuning", f"{tool} {step + 1}"):
+        return f"{emoji('cross_mark')} You need ◈ {price:,} for that."
+    d.setdefault("tool_tune", {})[tool] = step + 1
+    mark_user_dirty(user_id)
+    return f"{emoji('check_mark')} **Done!** Your {tool} pays **+{(step + 1) * TUNE_PCT}% money** now. You paid ◈ {price:,}."
+
+
+async def _tune_component(interaction, user_id: str, parts: list) -> None:
+    """shop:tune:<tool> opens the page, shop:tune_pay:<tool>:<step>:<price> pays."""
+    tool, note = parts[2], ""
+    if tool not in TOOLS or tool not in data[user_id].get("owned_tools", []) or TOOLS[tool]["tier"] < TUNE_MIN_TIER:
+        await send_ephemeral_v2(interaction, "You do not own this tool.", 0xE74C3C)
+        return
+    if parts[1] == "tune_pay":
+        async with user_transaction(user_id):
+            note = tune_buy(user_id, tool, int(parts[3]), int(parts[4]))
+    await smart_update_v2(interaction, build_tune_components(user_id, tool, note))
 
 
 def new_tool_line(user_id: str) -> str:
@@ -8699,7 +8794,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
     total_val = 0
 
     # Hunting in person out-earns the same animal from the idle camp (ACTIVE_HUNT_*).
-    _sell_ev = ev_sell_mult() * world_mods["sell_mult"] * ACTIVE_HUNT_SELL_MULT * tool_pay(tool_name)
+    _sell_ev = ev_sell_mult() * world_mods["sell_mult"] * ACTIVE_HUNT_SELL_MULT * tuned_pay(user_id, tool_name)
     _xp_ev   = ev_xp_mult()   * world_mods["xp_mult"] * theme_xp_mult(user_id) * ACTIVE_HUNT_XP_MULT   # Training Tuesday
     _rare_p  = min(RARE_CATCH_MAX_WORLD if world_mods["rare_mult"] > 1 else 1.0,
                    rare_catch_chance(luck_boost) * world_mods["rare_mult"]
@@ -12756,7 +12851,7 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
         _hits = max(1, int(fight_.get("explore_hits", 1)))
         explore_x, explore_xp = explore_pay(user_id, _tool, _hits)
         _mods   = get_world_modifiers(biome)                                                             # as in run_hunt
-        hand_x  = ACTIVE_HUNT_SELL_MULT * tool_pay(_tool) * _mods["sell_mult"] * EXPLORE_FIGHT_X
+        hand_x  = ACTIVE_HUNT_SELL_MULT * tuned_pay(user_id, _tool) * _mods["sell_mult"] * EXPLORE_FIGHT_X
         hand_xp = ACTIVE_HUNT_XP_MULT * theme_xp_mult(user_id) * _mods["xp_mult"] * EXPLORE_FIGHT_X
         mult    = max(mult, explore_x * hand_x * (1 + healthy_bonus) * bonus_mult)
         xp_mult = max(xp_mult, explore_xp * hand_xp * (1 + healthy_bonus) * bonus_mult)
@@ -17325,6 +17420,9 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                                                          f" (you have {int(balance * 100 / max(1, _pr))}%)") if x)
                     acc_label, acc_style, acc_dis = "Locked", 2, True
                     acc_emoji = emoji_partial("lock")
+            tune = {}
+            if already:
+                status_line += _tune_shop(user_id, name, tune)
             content = (f"{t['emoji']} **{name}** · {status_line}\n"
                        + (f"{tool_pay_line(user_id, name)}\n" if tool_pay_line(user_id, name) else "")
                        + f"-# {tool_stats(name)}" + (f"\n-# {detail_line}" if detail_line else "")
@@ -17332,7 +17430,7 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
             accessory = {"type": 2, "style": acc_style,
                 "label": acc_label,
                 "custom_id": f"shop:tool_buy_acc:{name}:{user_id}",
-                "disabled": acc_dis}
+                "disabled": acc_dis, **tune}
             if acc_emoji:
                 accessory["emoji"] = acc_emoji
             item_sections.append({
@@ -18837,7 +18935,7 @@ _PRESTIGE_RESETS = ("Level and XP, money, personal and temporary boosts, tools, 
                     "animal records (catches and personal bests), total caught, travel, camp (hunters, upgrades, haul, place), crates and "
                     "materials, items and healing items, daily and weekly quests, HP and any live fight")
 _PRESTIGE_KEEPS = ("Gems, prestige bonus, badges, achievements, titles, tribe, special badges, lifetime stats, cosmetics, hunt history, "
-                   "trophies, season level, Field Guide (every animal you found, Explore stars and Mythicals), your best ever line")
+                   "trophies, tool tuning, season level, Field Guide (every animal you found, Explore stars and Mythicals), your best ever line")
 
 
 def prestige_faster(current: int) -> float:
@@ -24931,6 +25029,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         if parts[1] == "tool_noop":
+            return
+
+        if parts[1] in ("tune", "tune_pay"):
+            await _tune_component(interaction, owner_id, parts)
             return
 
         if parts[1] in ("tool_buy_acc", "tool_buy_money"):
