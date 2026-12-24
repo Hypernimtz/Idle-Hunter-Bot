@@ -407,14 +407,14 @@ def test_first_in_this_server_is_saved_with_the_win_and_only_one_player_has_it()
         for uid, first in ((U, True), (V, False), (U, False)):
             app.data[uid].setdefault("myth_record", {}).setdefault("Kelpie", {"kills": 0})["kills"] += 1
             assert app.myth_beaten(uid, "Kelpie", "55")["first"] is first
-        assert a["myth_first"] == {"55": ["Kelpie"]} and not b.get("myth_first")
+        assert a["myth_first"] == {"55": {"Kelpie": ""}} and not b.get("myth_first")
         app._myth_first.clear(), app._myth_first_read.clear()              # a restart: read from the players again
-        assert app.myth_first_of("55", "Kelpie") == U and app.myth_first_of("56", "Kelpie") == ""
+        assert app.myth_first_of("55", "Kelpie") == [U] and app.myth_first_of("56", "Kelpie") == []
         page = app.build_trail_first_components(V)
         assert "Kelpie" in _text(page) and "33 are still free" in _text(page) and "Kraken" not in _text(page)
         _limits_ok(page)
         a["myth_first"] = {}                                               # the save failed and was rolled back
-        assert app.myth_first_of("55", "Kelpie") == ""
+        assert app.myth_first_of("55", "Kelpie") == []
         for c in gd.MYTHIC_CREATURES:
             app.data[V]["myth_record"][c] = {"kills": 1}
             app.myth_beaten(V, c, "55")
@@ -445,6 +445,293 @@ def test_the_page_is_on_home_and_on_the_mythicals_page_for_veterans():
         assert not app.data[U].get("mtrail")
     finally:
         app.FEATURE_MYTH_TRAIL = True
+
+
+# ── 4. a Mythical as the boss of a team hunt ─────────────────
+
+BOSS = ["7961", "7962", "7963", "7964"]
+
+
+def _boss_hunt(n=2, level=300, region="forest", **kw):
+    """The last field with a Mythical, everybody on an open field: it stands in the middle at 3,2."""
+    for u in BOSS[:n]:
+        th._user(u, level=level)
+        app.data[u].update(json.loads(json.dumps(kw)))
+    p = app._tm_new(region, chan=77, guild=55)
+    p["boss_on"], p["field"] = True, 2
+    for i, u in enumerate(BOSS[:n]):
+        app._tm_enter_new(p, u, f"P{i + 1}")
+    app._tm_new_field(p, random.Random(3))
+    a = app._tm_boss(p)
+    if a:
+        p["st"]["seed"], p["st"]["strike"] = -1, []
+        a.update(x=3, y=2)
+    return p, a
+
+
+def _at(p, *spots, dog=None):
+    for u, (x, y) in zip(p["hunters"], spots):
+        p["hunters"][u].update(x=x, y=y, role="quiet")
+    if dog:
+        p["dog"] = {"x": dog[0], "y": dog[1]}
+
+
+def test_a_mythical_comes_only_when_the_team_asks_and_everybody_is_level_100():
+    tr._reset()
+    p, a = _boss_hunt()
+    assert a and a["name"] in app.BIOME_MYTHS["forest"] and len(p["st"]["animals"]) == 1
+    app.data[BOSS[1]]["level"] = 99
+    app._tm_new_field(p, random.Random(1))
+    assert app._tm_boss(p) is None and any(x["big"] for x in p["st"]["animals"]) and "level 100" in _text(app.build_team_components(p))
+    app.data[BOSS[1]]["level"] = 100
+    p["boss_on"] = False
+    app._tm_new_field(p, random.Random(1))
+    assert app._tm_boss(p) is None
+    p["boss_on"], p["field"] = True, 1
+    app._tm_new_field(p, random.Random(1))
+    assert app._tm_boss(p) is None, "only on the last field"
+    keep, app.FEATURE_TEAM_BOSS, p["field"] = app.FEATURE_TEAM_BOSS, False, 2
+    try:
+        app._tm_new_field(p, random.Random(1))
+        assert app._tm_boss(p) is None and not app._tm_boss_btns({**p, "field": 0})
+    finally:
+        app.FEATURE_TEAM_BOSS = keep
+    # one that most of them never beat comes first, and the one that got away comes back
+    p, _ = _boss_hunt()
+    here = app.BIOME_MYTHS["forest"]
+    for u in BOSS[:2]:
+        app.data[u]["myth_record"] = {c: {"kills": 1, "first_kill_ts": 1, "best_hp_left": 0} for c in here[:-1]}
+    assert {app._tm_boss_pick(p, random.Random(i)) for i in range(20)} == {here[-1]}
+    p["boss_rival"] = here[0]
+    assert app._tm_boss_pick(p, random.Random(1)) == here[0]
+
+
+def test_a_hit_needs_full_rings_and_two_sides():
+    tr._reset()
+    p, a = _boss_hunt()
+    aid, hearts = a["id"], a["hp"]
+    fire = {u: ["fire", aid] for u in BOSS[:2]}
+    _at(p, (2, 5), (3, 5))                                                 # both below it
+    assert len(app._tm_ringers(p, a)) == 1, "the last ring stays empty"
+    assert "all on one side" in app._tm_hint(p)
+    news = th._play(p, fire)
+    assert a["hp"] == hearts and "two different sides" in _text(p["news"] or news)
+    a.update(x=3, y=2)
+    p["st"]["strike"] = []
+    _at(p, (3, 5), (5, 2))
+    assert len(app._tm_ringers(p, a)) == 2 and "Fire" in app._tm_hint(p)
+    th._play(p, {BOSS[0]: ["fire", aid], BOSS[1]: ["stay"]})
+    assert a["hp"] == hearts, "one alone does nothing"
+    a.update(x=3, y=2)
+    _at(p, (3, 5), (5, 2))
+    th._play(p, fire)
+    assert a["hp"] == hearts - 1 and p["got"] == 1 and (a["x"], a["y"]) != (3, 2), "a heart less, and it moved"
+    # a Strong hunter fills two rings but still stands on one side
+    p, a = _boss_hunt()
+    _at(p, (3, 5), (0, 6))
+    p["hunters"][BOSS[0]]["role"] = "strong"
+    assert len(app._tm_ringers(p, a)) == 1
+    th._play(p, {BOSS[0]: ["fire", a["id"]]})
+    assert a["hp"] == a["hp_max"]
+    # alone: the dog is the other side
+    p, a = _boss_hunt(1)
+    _at(p, (3, 5), dog=(5, 2))
+    assert len(app._tm_ringers(p, a)) == 2
+    th._play(p, {BOSS[0]: ["fire", a["id"]]})
+    assert a["hp"] == a["hp_max"] - 1
+
+
+def test_it_strikes_the_marked_squares_every_second_round():
+    tr._reset()
+    p, a = _boss_hunt()
+    _at(p, (3, 5), (0, 6))
+    p["st"]["strike"] = [[3, 5], [3, 6]]
+    assert "stand" in app._tm_hint(p)
+    th._play(p, {BOSS[0]: ["stay"], BOSS[1]: ["stay"]})
+    assert p["hunters"][BOSS[0]]["down"] == 1 and p["hunters"][BOSS[1]]["down"] == 0 and p["st"]["strike"] == [], "then it rests"
+    th._play(p, {BOSS[0]: ["fire", a["id"]], BOSS[1]: ["stay"]})
+    assert p["hunters"][BOSS[0]]["down"] == 0 and p["st"]["strike"], "up again, and new squares are marked"
+    p["st"]["strike"] = [[3, 5]]
+    _at(p, (3, 5), (0, 6))
+    th._play(p, {BOSS[0]: ["move", "s"], BOSS[1]: ["stay"]})
+    assert not p["hunters"][BOSS[0]]["down"], "one step and you are safe"
+    # there is always a free square one step away for everybody who stands in it
+    for seed in range(60):
+        rng = random.Random(seed)
+        p, _ = _boss_hunt(1 + seed % 4, region=rng.choice(list(app.BIOME_MYTHS)))
+        app._tm_new_field(p, rng)
+        a, free = app._tm_boss(p), app._tm_free(p["st"]["seed"], p["st"]["biome"])
+        crew, spots = app._tm_active(p), rng.sample(sorted(c for c in free if c != (a["x"], a["y"])), 4)
+        _at(p, *spots)
+        app._tm_boss_aim(p, a, rng)
+        strike, taken = app._tm_strike(p), app._tm_taken(p)
+        for u in crew:
+            c = (p["hunters"][u]["x"], p["hunters"][u]["y"])
+            near = {(c[0] + dx, c[1] + dy) for dx, dy in app._EX_NEIGHBOURS} & set(free) - taken
+            assert c not in strike or near - strike or not near or app._ex_dist(*c, a["x"], a["y"]) <= 1, (seed, c)
+
+
+def _boss_plan(p, rng, slip):
+    """Test players who follow a plan: two go to two sides, away from the marked squares. `slip`: how often one presses anything."""
+    H, a, crew = p["hunters"], app._tm_boss(p), [u for u in app._tm_active(p) if not p["hunters"][u]["down"]]
+    free, strike, wild = app._tm_free(p["st"]["seed"], p["st"]["biome"]), app._tm_strike(p), {(a["x"], a["y"])}
+    team = {u: (H[u]["x"], H[u]["y"]) for u in crew}
+    if p["dog"]:
+        team["dog"] = (p["dog"]["x"], p["dog"]["y"])
+    way = {u: app._tm_paths(free, c, wild) for u, c in team.items()}
+    near = {u: sorted((c for c in way[u] if app._tm_sees(p, {"x": c[0], "y": c[1]}, a)), key=lambda c: (way[u][c], c))[:14] for u in team}
+    best = min(((max(way[u][c], way[w][e]), way[u][c] + way[w][e], u, c, w, e) for u in team for w in team if u < w
+                for c in near[u] for e in near[w] if c != e and app._tm_two_sides(a, (c, e))), default=None)
+    goal = {best[2]: best[3], best[4]: best[5]} if best else {}
+    full = len(app._tm_ringers(p, a)) >= a["need"]
+    for u in crew:
+        if rng.random() < slip:
+            H[u]["act"] = rng.choice([["move", rng.choice(list(th.DIRS))], ["stay"]])
+        elif full and app._tm_sees(p, H[u], a):
+            H[u]["act"] = ["fire", a["id"]]
+        else:
+            back = app._tm_paths(free, goal.get(u) or (near[u] or [team[u]])[0], wild)
+            steps = [(back[n] + 3 * (n in strike), k) for k, (dx, dy) in [("stay", (0, 0)), *app._EX_DIRS.items()]
+                     if (n := (team[u][0] + dx, team[u][1] + dy)) in back and (k == "stay" or n not in app._tm_taken(p))]
+            k = min(steps)[1] if steps else "stay"
+            H[u]["act"] = ["stay"] if k == "stay" else ["move", k]
+
+
+def _boss_trip(n, seed, slip, region):
+    rng = random.Random(seed)
+    p, _ = _boss_hunt(n, region=region)
+    p["fields"] = []
+    for u, t in zip(BOSS, rng.sample(list(th.TOOL), 4)):
+        if u in app.data:
+            app.data[u]["tool"] = th.TOOL[t]
+    for f in range(3):
+        p["field"] = f
+        app._tm_new_field(p, rng)
+        while not app._tm_field_over(p):
+            if app._tm_boss(p):
+                _boss_plan(p, rng, slip)
+            else:
+                th._choose(p, dict.fromkeys(BOSS, "team" if not slip else "near"), rng)
+            app._tm_close_round(p, rng)
+        app._tm_bank_field(p)
+        p["fields"][-1]["secs"] = p["rounds"] * (9 if n > 1 else 4)
+    return p
+
+
+def test_a_good_team_can_win_alone_it_is_hard_and_the_pay_keeps_its_limits():
+    tr._reset()
+    for n, low, high in ((1, .3, .8), (2, .5, 1), (3, .4, 1), (4, .5, 1)):
+        for slip in (0, .25):
+            trips = [_boss_trip(n, s, slip, r) for s in range(9) for r in ("forest", "swamp", "celestial_peaks")]
+            won = sum(bool(p["fields"][2].get("boss")) for p in trips) / len(trips)
+            real = sum(sum(f["secs"] for f in p["fields"]) + 12 for p in trips) / 60
+            pay = sum(app._tm_minutes(p, BOSS[0], 10 * (n - 1)) for p in trips) / real
+            assert (low <= won <= high) if not slip else won <= .6, (n, slip, won)
+            assert pay <= (1.45 if n > 1 else 1.18), (n, slip, pay)
+            most = max(app._tm_minutes(p, BOSS[0], 40 if n > 1 else 0) / (sum(f["secs"] for f in p["fields"]) / 60) for p in trips)
+            assert most <= 1.5 + 1e-6, (n, most)
+
+
+def _paid_boss(n=2, **kw):
+    p, a = _boss_hunt(n, **kw)
+    a["hp"] = 1
+    _at(p, (3, 5), (5, 2), (1, 2), (0, 6))
+    th._play(p, {u: ["fire", a["id"]] for u in BOSS[:n]})
+    assert app._tm_field_over(p) and p["boss_won"]["name"] == a["name"]
+    rec = app._tm_field_record(p)
+    p["fields"] = [{**rec, "got": 3, "max": 3, "secs": 60, "caught": [], "boss": None}] * 2 + [{**rec, "secs": 60, "got": rec["max"]}]
+    p["phase"] = "pay"
+    app._teams[p["id"]] = p
+    return p, a["name"]
+
+
+def test_the_win_counts_once_for_everybody_who_helped_and_pays_nothing_extra():
+    async def go():
+        await th._ready(*BOSS[:2], level=300)
+        with th.Disc():
+            p, name = _paid_boss(2, stats={}, myth_record={})
+            gems = {u: app.data[u].get("gems") for u in BOSS[:2]}
+            raw = json.loads(json.dumps(p))
+            app._tm_over(p)
+            assert p["won"] and p["title"] == f"🏆 You beat the {name}!" and p["rival"] is None
+            await app._tm_finish(p)
+            for u in BOSS[:2]:
+                d = app.data[u]
+                assert d["myth_record"][name]["kills"] == 1 and not d["stats"].get("myths_killed"), "the first own win keeps its bonus"
+                assert d.get("gems") == gems[u] and d["level"] <= 305 and p["pay"][u]["money"] > 0
+                assert name not in d.get("record", {})
+            end = app.build_team_end_components(p)
+            _limits_ok(end)
+            assert "1 of 34" in _text(end) and "a new one!" in _text(end)
+            # the bot died after paying: the old file pays and counts nothing twice
+            app._teams.clear()
+            q = json.loads(json.dumps(raw))
+            app._teams[q["id"]] = q
+            app._tm_over(q)
+            await app._tm_finish(q)
+            assert all(app.data[u]["myth_record"][name]["kills"] == 1 for u in BOSS[:2])
+    tr._reset()
+    run(go())
+
+
+def test_who_did_not_help_or_is_under_level_100_gets_no_mark():
+    tr._reset()
+    p, a = _boss_hunt(3)
+    app.data[BOSS[1]]["level"] = 60                                       # came in later
+    a["hp"] = 1
+    _at(p, (3, 5), (5, 2), (0, 6))
+    th._play(p, {BOSS[0]: ["fire", 1], BOSS[1]: ["fire", 1]})
+    assert p["boss_won"]["who"] == [BOSS[0]]
+
+
+def test_a_team_is_first_in_the_server_together():
+    tr._reset()
+    for u in BOSS[:3]:
+        th._user(u, level=300)
+    app._myth_first.clear()
+    c = "Bigfoot" if "Bigfoot" in app.MYTHIC_CREATURES else next(iter(app.MYTHIC_CREATURES))
+    for u in BOSS[:3]:
+        app.data[u]["myth_record"] = {c: {"kills": 1, "first_kill_ts": 1, "best_hp_left": 0}}
+    assert app.myth_beaten(BOSS[0], c, "55", "t1.1")["first"] and app.myth_beaten(BOSS[1], c, "55", "t1.1")["first"]
+    assert not app.myth_beaten(BOSS[2], c, "55", "t2.1")["first"] and not app.myth_beaten(BOSS[2], c, "55")["first"]
+    assert app.myth_first_of("55", c) == BOSS[:2]
+    app._myth_first.clear()
+
+
+def test_it_got_away_and_comes_back():
+    tr._reset()
+    p, a = _boss_hunt()
+    p["round"] = app.TEAM_BOSS_ROUNDS + 1
+    p["fields"] = [{**app._tm_field_record(p)}] * 3
+    app._tm_over(p)
+    assert not p["won"] and p["rival"] is None and p["boss_rival"] == a["name"] and "got away" in p["title"]
+
+
+def test_the_boss_cards_the_button_the_picture_and_the_text_field():
+    async def go():
+        await th._ready(*BOSS[:4], level=300)
+        with th.Disc() as dc:
+            p = await th._go(dc, BOSS[0])
+            btn = [c for c in _walk(app.build_team_components(p)) if c.get("custom_id", "").startswith("team:boss:")]
+            assert btn and btn[0]["label"] == "Mythical"
+            await th._press(dc, p, BOSS[0], "boss")
+            assert p["boss_on"] and "waits on the last field" in _text(app.build_team_components(p))
+            await th._press(dc, p, BOSS[1], "boss")
+            assert p["boss_on"], "only the people on the field"
+            app.data[BOSS[0]]["level"] = 50
+            assert not app._tm_boss_btns(p)
+    tr._reset()
+    run(go())
+    for region in app.BIOME_MYTHS:
+        p, a = _boss_hunt(4, region=region)
+        app._tm_new_field(p, random.Random(5))
+        comps = app.build_team_components(p)
+        _limits_ok(comps)
+        assert "❤️" in _text(comps) and "two different sides" in _text(comps)
+        if app._PILImage:
+            assert app._tm_render(app._tm_snapshot(p))[:4] == b"\x89PNG"
+        assert "🟥" in app._tm_text_field(p)
+    json.dumps(app._encode_runtime_state())
 
 
 if __name__ == "__main__":

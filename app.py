@@ -11774,7 +11774,7 @@ async def _ex_fetch_sprites(names) -> None:
     for n in names:
         if n in _ex_sprites:
             continue
-        url = _emoji_cdn_url(animal_emoji(n), size=128)
+        url = _emoji_cdn_url((creature_emoji if n in MYTHIC_CREATURES else animal_emoji)(n), size=128)
         if not url:
             _ex_sprites[n] = None
         else:
@@ -13942,7 +13942,7 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
 # Losing or running away costs the trail, nothing else. The win is the normal Mythical win, nothing on top.
 #   d["mtrail"]     = {"r": region, "s": seconds played, "t": last press, "st": "run" | "ready" | "fight", "eid": its fight, "tries"}
 #   d["mtrail_day"] = the UTC day the last trail was paid
-#   d["myth_first"] = {server: [Mythicals this player beat before anybody else there]}, saved together with the win
+#   d["myth_first"] = {server: {Mythical this player beat before anybody else there: the team hunt it was in, or ""}}, saved with the win
 FEATURE_MYTH_TRAIL = _flag("FEATURE_MYTH_TRAIL")
 TRAIL_HUNTS    = 20
 TRAIL_SECONDS  = 600
@@ -13951,31 +13951,33 @@ TRAIL_TEAM_MAX = 240           # one team hunt counts at most this many seconds
 TRAIL_TRIES    = 2             # a fight that ran out of time may be started again once
 MYTH_TITLE     = "Legend of the 34"
 MYTH_VETERAN_LEVEL = 100       # from here Home shows the way to the page
-_myth_first: dict[str, dict[str, str]] = {}      # server -> {Mythical: player}: an index of d["myth_first"], see myth_first_of
+_myth_first: dict[str, dict[str, list]] = {}     # server -> {Mythical: players}: an index of d["myth_first"], see myth_first_of
 _myth_first_read: list = []                      # the player list the index was read from
 
 
-def myth_first_of(gid: str, creature: str) -> str:
-    """Who beat this Mythical first in the server ("" = nobody yet). The players' own records decide, the index only finds them."""
+def myth_first_of(gid: str, creature: str) -> list:
+    """Who beat this Mythical first in the server: nobody yet ([]), one player, or the team that did it together. The players' own
+    records decide, the index only finds them."""
     if not _myth_first_read:
         _myth_first_read.append(True)
         for u, d in data.items():
             for g, names in (d.get("myth_first") or {}).items():
                 for n in names:
-                    _myth_first.setdefault(g, {})[n] = u
-    u = _myth_first.get(gid, {}).get(creature, "")
-    return u if creature in ((data.get(u) or {}).get("myth_first") or {}).get(gid, ()) else ""
+                    _myth_first.setdefault(g, {}).setdefault(n, []).append(u)
+    return [u for u in _myth_first.get(gid, {}).get(creature, ()) if creature in ((data.get(u) or {}).get("myth_first") or {}).get(gid, ())]
 
 
-def myth_beaten(user_id: str, creature: str, gid: str) -> dict:
+def myth_beaten(user_id: str, creature: str, gid: str, trip: str = "") -> dict:
     """A Mythical is beaten (its kill is counted already): the first in this server, the region's mark, the title for all 34.
-    Only inside a transaction. Returns what the result screen says: {"first", "region", "title", "n"}."""
+    Only inside a transaction. ``trip``: the team hunt it was beaten in, everybody in it is first together.
+    Returns what the result screen says: {"first", "region", "title", "n"}."""
     d, out = data[user_id], {"first": False, "region": "", "title": "", "n": len(_myths_discovered(user_id))}
     if not FEATURE_MYTH_TRAIL:
         return out
-    if gid and not myth_first_of(gid, creature) and not d.get("is_tester"):
-        d.setdefault("myth_first", {}).setdefault(gid, []).append(creature)
-        _myth_first.setdefault(gid, {})[creature] = user_id
+    had = myth_first_of(gid, creature) if gid else []
+    if gid and user_id not in had and not d.get("is_tester") and (not had or (trip and all(data[u]["myth_first"][gid][creature] == trip for u in had))):
+        d.setdefault("myth_first", {}).setdefault(gid, {})[creature] = trip
+        _myth_first.setdefault(gid, {})[creature] = [*had, user_id]
         out["first"] = True
     biome = MYTHIC_CREATURES[creature]["biome"]
     if d["myth_record"][creature]["kills"] == 1 and biome in myth_marks(user_id):
@@ -14230,9 +14232,9 @@ def build_trail_first_components(user_id: str) -> list:
     """Who beat which Mythical first in this server. Names nobody has beaten here stay a secret."""
     gid = _bot_server()
     got = [(c, myth_first_of(gid, c)) for c in MYTHIC_CREATURES if gid]
-    done = [(c, u) for c, u in got if u]
+    done = [(c, who) for c, who in got if who]
     lines = ["### 🥇 First in this server", f"**{len(done)} of {len(MYTHIC_CREATURES)}** Mythicals were beaten here."]
-    lines += [f"{creature_emoji(c)} **{c}** · {'you' if u == user_id else _clip(get_username(u), 24)}" for c, u in done]
+    lines += [f"{creature_emoji(c)} **{c}** · " + ", ".join("you" if u == user_id else _clip(get_username(u), 20) for u in who) for c, who in done]
     if len(done) < len(MYTHIC_CREATURES):
         lines.append(f"-# {len(MYTHIC_CREATURES) - len(done)} are still free. Beat one before anybody else here and your name stands on this list.")
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
@@ -36717,6 +36719,8 @@ def _tm_animal(p: dict, aid) -> dict | None:
 
 def _tm_ringers(p: dict, a: dict) -> list:
     """Who fills this animal's rings right now, one entry per ring: hunters who already aim at it first. "dog" = the dog."""
+    if a.get("boss"):
+        return _tm_boss_ringers(p, a)
     can = [u for u in _tm_active(p) if not p["hunters"][u]["down"] and _tm_sees(p, p["hunters"][u], a)]
     can.sort(key=lambda u: (p["hunters"][u]["act"] or [""])[:2] != ["fire", a["id"]])
     out = [u for u in can for _ in range(_tm_weight(p["hunters"][u], a))]
@@ -36828,6 +36832,7 @@ def _tm_new_field(p: dict, rng=random, seed: int | None = None) -> None:
         p["st"]["animals"].append({"id": i + 1, "name": name, "x": spots[i][0], "y": spots[i][1], "need": need, "pts": need, "big": big,
                                    "held": 0, "mood": "calm", "by": None})
     p.update(round=1, got=0, max=sum(needs), rounds=0, caught=[])
+    _tm_boss_field(p, rng)
 
 
 # ── one round ──
@@ -36835,6 +36840,8 @@ def _tm_new_field(p: dict, rng=random, seed: int | None = None) -> None:
 def _tm_dog_act(p: dict) -> list:
     """The dog helps its hunter: it shares their shot, otherwise it walks to where it can see an animal that needs two."""
     me = p["hunters"][_tm_active(p)[0]]
+    if _tm_boss(p):
+        return _tm_boss_dog(p, me, _tm_boss(p))
     if me["act"] and me["act"][0] == "fire":
         a = _tm_animal(p, me["act"][1])
         if a and a["need"] > 1 and _tm_sees(p, p["dog"], a):
@@ -36906,6 +36913,9 @@ def _tm_close_round(p: dict, rng=random) -> list:
         a = _tm_animal(p, aid)
         force = sum(_tm_weight(H[u], a) for u in us) + (dog_act == ["fire", aid])
         who = _tm_names(p, us) + (" and the dog" if dog_act == ["fire", aid] else "")
+        if a.get("boss"):
+            _tm_boss_shot(p, a, us, force, dog_act == ["fire", aid], who, news)
+            continue
         for u in us:
             H[u]["shots"] += force >= a["need"]
         if force >= a["need"]:
@@ -36968,7 +36978,7 @@ def _tm_close_round(p: dict, rng=random) -> list:
         if u in going and u not in waiting and H[u]["role"] == "runner":
             n = (H[u]["x"] + going[u][0], H[u]["y"] + going[u][1])
             if n not in at and (not p["dog"] or (p["dog"]["x"], p["dog"]["y"]) != n) \
-                    and all(_ex_dist(*n, *w) > TEAM_NOTICE for w in wild):
+                    and all(_ex_dist(*n, *w) > TEAM_NOTICE for w in wild) and n not in _tm_strike(p):
                 waiting.add(u)
                 go(u, going[u])
                 waiting.discard(u)
@@ -36983,7 +36993,9 @@ def _tm_close_round(p: dict, rng=random) -> list:
         people.append((p["dog"]["x"], p["dog"]["y"], TEAM_NOTICE, None))
     near = lambda a: min((_ex_dist(a["x"], a["y"], h[0], h[1]) for h in people), default=9)
     ran = []
-    for a in sorted(st["animals"], key=near):
+    if _tm_boss(p):
+        _tm_boss_turn(p, _tm_boss(p), [u for u in crew if u not in down_now], news, rng)
+    for a in sorted((a for a in st["animals"] if not a.get("boss")), key=near):
         a["mood"] = "calm"
         if a["held"]:
             a["held"], a["mood"] = 0, "held"
@@ -37040,7 +37052,7 @@ def _tm_flee(p: dict, a: dict, people: list) -> None:
 
 
 def _tm_field_over(p: dict) -> bool:
-    return not p["st"]["animals"] or p["round"] > TEAM_ROUNDS[p["field"]]
+    return not p["st"]["animals"] or p["round"] > p["st"].get("rounds", TEAM_ROUNDS[p["field"]])
 
 
 def _tm_names(p: dict, uids) -> str:
@@ -37084,7 +37096,7 @@ def _tm_snapshot(p: dict) -> dict:
             if pr and _ex_kind(st, tx, ty) != "bush":
                 props[(pr["ax"], pr["ay"])] = {"id": pr["id"], "size": pr["size"], "kind": _ex_kind(st, tx, ty)}
     free, near = _tm_free(st["seed"], st["biome"]), _tm_notice(p)
-    zone = sorted({(x, y) for a in st["animals"] for x in range(n) for y in range(n) if _ex_dist(x, y, a["x"], a["y"]) <= near})
+    zone = sorted({(x, y) for a in st["animals"] if not a.get("boss") for x in range(n) for y in range(n) if _ex_dist(x, y, a["x"], a["y"]) <= near})
     stops, crew = set(), [H[u] for u in _tm_active(p)]
     for a in st["animals"]:                                       # an empty ring and a rock in the way: show which rock
         if len(_tm_ringers(p, a)) < a["need"]:
@@ -37099,7 +37111,7 @@ def _tm_snapshot(p: dict) -> dict:
         animals.append({"tx": a["x"], "ty": a["y"], "name": a["name"], "need": a["need"], "rings": rings, "big": a["big"], "mood": a["mood"],
                         "hp": animal_combat_stats(a["name"], st["home"])["hp"]})
     return {"seed": st["seed"], "biome": st["biome"], "cells": cells, "props": props, "animals": animals, "zone": zone,
-            "stops": sorted(stops - {None}), "pup": pup,
+            "stops": sorted(stops - {None}), "pup": pup, "boss": _tm_boss_snap(p),
             "hunters": [{"tx": H[u]["x"], "ty": H[u]["y"], "n": H[u]["n"], "down": H[u]["down"]} for u in _tm_active(p)],
             "dog": (p["dog"]["x"], p["dog"]["y"]) if p["dog"] else None}
 
@@ -37243,6 +37255,7 @@ def _tm_render(snap: dict) -> bytes:
     canvas = _tm_ground_image(snap["seed"], snap["biome"], snap["cells"], snap["props"]).copy()
     d = _PILDraw.Draw(canvas, "RGBA")
     _tm_put_zone(canvas, d, T, snap["zone"], snap["cells"])
+    _tm_put_strike(canvas, d, T, snap.get("boss"))
     if snap["pup"]:
         x, y = snap["pup"]
         art = _ex_resize(_ex_art.get("hunting_dog") or _tm_dog_art(), int(T * .7), int(T * .7))
@@ -37273,6 +37286,7 @@ def _tm_render(snap: dict) -> bytes:
         _tm_put_stop(canvas, d, T, x, y + _TM_STRIP / T)
     for a in snap["animals"]:                                     # last, so nothing ever covers a ring
         _tm_put_rings(canvas, d, T, a["tx"], a["ty"], a["need"], a["rings"])
+    _tm_put_hearts(canvas, d, T, snap.get("boss"))
     buf = _io.BytesIO()
     canvas.save(buf, "PNG", compress_level=2)
     return buf.getvalue()
@@ -37307,7 +37321,7 @@ def _tm_team_png(snap: dict) -> bytes:
 
 async def _tm_draw_end(p: dict) -> bytes | None:
     """The team picture of a finished trip, or None (no Pillow, nobody was paid): the card goes out without one."""
-    caught = [(c[0], c[3]) for f in p["fields"] for c in f["caught"]]
+    caught = [(c[0], c[3]) for f in p["fields"] for c in f["caught"]] + [(f["boss"]["name"], True) for f in p["fields"] if f.get("boss")]
     crew = sorted((p["hunters"][u]["n"] for u in p["pay"]))[:TEAM_MAX_PEOPLE]
     if not _PIL_OK or not crew:
         return None
@@ -37349,7 +37363,7 @@ def _tm_text_field(p: dict) -> str:
         who = _tm_ringers(p, a)
         dots = " ".join([TEAM_COLOURS[p["hunters"][u]["n"]][1] if u in p["hunters"] else "🐕" for u in who] + ["⚪"] * (a["need"] - len(who)))
         legend.append(f"{m} {'big ' if a['big'] else ''}{a['name']} {dots}")
-    rows = ["".join(at.get((x, y)) or ("🟩" if (x, y) in free else "🌲") for x in range(EXPLORE_BASE)) for y in range(EXPLORE_BASE)]
+    rows = ["".join(at.get((x, y)) or ("🟥" if (x, y) in _tm_strike(p) else "🟩" if (x, y) in free else "🌲") for x in range(EXPLORE_BASE)) for y in range(EXPLORE_BASE)]
     return "\n".join(rows + legend)
 
 # ── pay ──
@@ -37482,7 +37496,8 @@ def _tm_field_record(p: dict) -> dict:
     return {"got": p["got"], "max": p["max"], "rounds": p["rounds"], "secs": round(max(0, time.time() - p["field_t0"]), 1),
             "team": sum(n >= p["rounds"] / 2 for n in played.values()) >= 2, "played": played,
             "moved": [u for u in played if H[u]["moved"][p["field"]]], "caught": list(p["caught"]),
-            "left": len(p["st"]["animals"]) if _tm_field_over(p) else 0}         # stopped in the middle: nothing got away
+            "left": len(p["st"]["animals"]) if _tm_field_over(p) else 0,         # stopped in the middle: nothing got away
+            **({"boss": p["boss_won"]} if p["field"] == 2 and p.get("boss_won") else {})}
 
 
 def _tm_key(p: dict) -> str:
@@ -37571,6 +37586,7 @@ def _tm_pay_one(p: dict, uid: str) -> dict:
         st["team_trips"] = st.get("team_trips", 0) + 1
     if H.get("big"):
         st["team_big"] = st.get("team_big", 0) + 1
+    _tm_boss_beaten(p, uid, out)
     mark_user_dirty(uid)
     return out
 
@@ -37693,6 +37709,8 @@ def _tm_tool_line(p: dict, u: str) -> str:
 def _tm_hint(p: dict) -> str:
     """The one line that says what to do now."""
     H, crew, full, call = p["hunters"], _tm_active(p), [], set()
+    if _tm_boss(p):
+        return _tm_boss_hint(p, _tm_boss(p))
     for a in sorted(p["st"]["animals"], key=lambda a: -a["need"]):
         fire = [u for u in crew if H[u]["act"] and H[u]["act"][:2] == ["fire", a["id"]] and not H[u]["down"]]
         free = [u for u in crew if not H[u]["act"] and not H[u]["down"] and _tm_sees(p, H[u], a)]
@@ -37710,7 +37728,7 @@ def _tm_hint(p: dict) -> str:
 def build_team_components(p: dict, image: bool = True) -> list:
     """The hunt while it runs. One card for everybody: the bot knows who pressed."""
     crew, f = _tm_active(p), p["field"]
-    left = max(1, TEAM_ROUNDS[f] - p["round"] + 1)
+    left = max(1, p["st"].get("rounds", TEAM_ROUNDS[f]) - p["round"] + 1)
     head = (f"### 🏹 Team Hunt · {BIOME_NAMES.get(p['region'], p['region'])}\n"
             f"-# Field {f + 1} of 3 · {left} round{'s' if left != 1 else ''} left")
     comps = [{"type": 10, "content": head}]
@@ -37720,15 +37738,15 @@ def build_team_components(p: dict, image: bool = True) -> list:
                       "A white ✖ shows the one that is in your way."})
     else:
         big = next((a for a in p["st"]["animals"] if a["big"]), None)
-        comps.append({"type": 10, "content": (f"🔴 The **big {big['name']}** is here. It needs **{big['need']}** hunters at the same time.\n" if big else "")
+        comps.append({"type": 10, "content": _tm_boss_text(p, big)} if big and big.get("boss") else {"type": 10, "content": (f"🔴 The **big {big['name']}** is here. It needs **{big['need']}** hunters at the same time.\n" if big else "")
                       + "-# Striped squares are too close. Rocks and trees stop shots (✖)."})
     comps.append({"type": 12, "items": [{"media": {"url": "attachment://team.png"}, "description": "The field with hunters and animals"}]} if image
                  else {"type": 10, "content": _tm_text_field(p)})
     comps.append({"type": 1, "components": [_tm_btn(p, "w", "◀"), _tm_btn(p, "n", "▲"), _tm_btn(p, "s", "▼"), _tm_btn(p, "e", "▶"),
                                             _tm_btn(p, "fire", "Fire", 4, "target")]})
     comps.append({"type": 1, "components": [_tm_btn(p, "join", "Join", 3), _tm_btn(p, "stay", "Stay"), _tm_btn(p, "help", "?"),
-                                            _tm_btn(p, "stop", "Stop and take pay", 2, "coin_sample")]})
-    text = list(p["news"])
+                                            _tm_btn(p, "stop", "Stop and take pay", 2, "coin_sample"), *_tm_boss_btns(p)]})
+    text = list(p["news"]) + _tm_boss_wish_lines(p)
     hint = _tm_hint(p)
     text += [hint] if hint else []
     for u in crew:
@@ -37804,6 +37822,7 @@ def build_team_end_components(p: dict, image: bool = True, again: bool = True) -
         lines.append(f"\n🤝 {_tm_names(p, pair)}: **{n}** hunt{'s' if n != 1 else ''} together" + (" · your first one!" if n == 1 else ""))
     elif any(p["pay"][u]["first"] for u in pair):
         lines.append("\n🤝 Somebody hunted with a new friend. That pays more the first time.")
+    lines += _tm_boss_end_lines(p)
     if len(p["pay"]) > 1:
         lines.append("-# Everybody is paid at their own level.")
     comps.append({"type": 10, "content": _clip("\n".join(lines), 3000)})
@@ -37828,6 +37847,7 @@ def _tm_help_text(uid: str) -> str:
             "**6.** Your friend is not there yet? Press **Stay** and wait.\n\n"
             f"{_tm_role_text(uid)}\n\n"
             + "\n".join(f"{i} **{n}**: {w}" for i, n, w in TEAM_ROLES.values())
+            + (f"\n\n👻 **Everybody level {TEAM_BOSS_LEVEL}?** Press **Mythical** on field 1 or 2. Then a Mythical waits on field 3." if FEATURE_TEAM_BOSS else "")
             + "\n\n-# You need no ammo and you lose no health. The pay fits your own level. "
               "A good team earns up to 40% more than you do alone in Explore. "
               "Press **Stop and take pay** to leave early with your money. For another tool, press **Gear** in `/menu`.")
@@ -38001,6 +38021,7 @@ def _tm_over(p: dict, note: str = "") -> None:
         p["note"] = f"It is back in the next hunt. Press **Again** and get it!{chr(10) + note if note else ''}"
     else:
         p["title"] = "🏹 The hunt is over"
+    _tm_boss_over(p)
 
 
 async def _tm_push(p: dict) -> None:
@@ -38145,7 +38166,7 @@ def _tm_joinable(p: dict, uid: str) -> bool:
 
 
 def _tm_last_rounds(p: dict) -> bool:
-    return p["field"] == 2 and TEAM_ROUNDS[2] - p["round"] + 1 <= 3
+    return p["field"] == 2 and p["st"].get("rounds", TEAM_ROUNDS[2]) - p["round"] + 1 <= 3
 
 
 def _tm_link(p: dict) -> str:
@@ -38529,6 +38550,9 @@ async def _team_component(interaction, parts: list) -> None:
     if sub == "stop":
         await _tm_stop(interaction, p, uid)
         return
+    if sub == "boss":
+        await _tm_boss_wish(interaction, p, uid)
+        return
     why = _ex_blocked(uid)
     if why:
         await send_ephemeral_v2(interaction, why, 0xE67E22)
@@ -38619,6 +38643,325 @@ async def teams_recover() -> None:
                 await _tm_finish(p)
         except Exception:
             logger.exception("team hunt recovery failed for %s", pid)
+
+
+# ═══════════════════════════════════════════════════════════════
+# A MYTHICAL AS THE BOSS OF A TEAM HUNT  ·  the last field, when the team asks for it (team:boss)
+# ═══════════════════════════════════════════════════════════════
+# Everybody on the field must be level TEAM_BOSS_LEVEL. Then any of them can press "Mythical" on field 1 or 2 and the last field
+# has a Mythical instead of the big animal. It has hearts. A hit takes one heart and needs all rings full at the same time, with
+# two hunters (or the hunter and the dog) on two different sides of it. Each round the picture marks the squares it will strike:
+# who still stands there after the steps lies on the ground for one round. Nothing about it is luck once the picture is out.
+# The hearts are the points of the field, so the pay is the pay of any other last field (TEAM_PAY and its ceiling). The win counts
+# as beating that Mythical for everybody of level TEAM_BOSS_LEVEL who helped, once a trip (the trip's marker), without the
+# bounty, gems and trophy of a fight alone.
+#   p["boss_on"] the team wants one, p["boss_rival"] the one that got away, p["boss_won"] = {"name", "who": [...]}
+#   the animal: {..., "boss": True, "hp", "hp_max"}, p["st"]["strike"] = [[x, y], ...]
+FEATURE_TEAM_BOSS = _flag("FEATURE_TEAM_BOSS")
+TEAM_BOSS_LEVEL   = 100
+# measured with test players that follow a plan (tests/test_endgame.py): they win 6 to 8 of 10; with one random press in five, 2 to 4 of 10
+TEAM_BOSS_HEARTS  = {1: 3, 2: 2, 3: 3, 4: 3}        # by number of hunters (two have to walk the most, so it has fewer)
+TEAM_BOSS_NEED    = {1: 2, 2: 2, 3: 2, 4: 3}        # rings; alone the dog is the second one
+TEAM_BOSS_ROUNDS  = 10
+TEAM_BOSS_JUMP    = 1                               # how far it moves after a hit
+
+
+def _tm_boss(p: dict) -> dict | None:
+    return next((a for a in (p.get("st") or {}).get("animals", ()) if a.get("boss")), None)
+
+
+def _tm_strike(p: dict) -> set:
+    """The squares the Mythical strikes at the end of this round."""
+    return {tuple(c) for c in (p.get("st") or {}).get("strike") or ()}
+
+
+def _tm_boss_low(p: dict) -> list:
+    """Names of the hunters here who are not level TEAM_BOSS_LEVEL yet."""
+    return [p["hunters"][u]["name"] for u in _tm_active(p) if data.get(u, {}).get("level", 1) < TEAM_BOSS_LEVEL]
+
+
+def _tm_boss_can(p: dict) -> bool:
+    return FEATURE_TEAM_BOSS and bool(BIOME_MYTHS.get(p["region"])) and bool(_tm_active(p)) and not _tm_boss_low(p)
+
+
+def _tm_boss_btns(p: dict) -> list:
+    """The "Mythical" switch, before the last field, when everybody here is strong enough."""
+    if p["field"] > 1 or not _tm_boss_can(p):
+        return []
+    on = p.get("boss_on")
+    return [_tm_btn(p, "boss", "Mythical: on" if on else "Mythical", 3 if on else 2, "ghost")]
+
+
+def _tm_boss_wish_lines(p: dict) -> list:
+    if not p.get("boss_on") or not FEATURE_TEAM_BOSS or _tm_boss(p):
+        return []
+    low = _tm_boss_low(p)
+    if p["field"] > 1 and not low:
+        return []
+    if low:
+        return [f"-# 👻 No Mythical while {_tm_list(low)} is here: everybody must be level {TEAM_BOSS_LEVEL}."]
+    return ["👻 **A Mythical waits on the last field.** Press **Mythical** again for the normal big animal."]
+
+
+async def _tm_boss_wish(interaction, p: dict, uid: str) -> None:
+    """The switch. Anybody on the field may press it, everybody sees it."""
+    if uid not in _tm_active(p):
+        await send_ephemeral_v2(interaction, "Press **Join** first.", 0xE67E22)
+        return
+    if p["field"] > 1 or not _tm_boss_can(p):
+        await send_ephemeral_v2(interaction, f"Not now. A Mythical comes on the last field, when everybody here is level {TEAM_BOSS_LEVEL}.", 0xE67E22)
+        return
+    p["boss_on"], p["touched"] = not p.get("boss_on"), time.time()
+    _tm_plan_soon(p)
+
+
+def _tm_boss_pick(p: dict, rng) -> str:
+    """The one that got away last time, else one that most of the team has not beaten yet."""
+    here = BIOME_MYTHS[p["region"]]
+    if p.get("boss_rival") in here:
+        return p["boss_rival"]
+    new = {c: sum(c not in _myths_discovered(u) for u in _tm_active(p)) for c in here}
+    return rng.choice([c for c in here if new[c] == max(new.values())])
+
+
+def _tm_boss_field(p: dict, rng=random) -> None:
+    """The last field gets its Mythical, if the team wants one and may have one."""
+    p["boss_won"] = None
+    if p["field"] != 2 or not p.get("boss_on") or not _tm_boss_can(p):
+        return
+    for h in p["hunters"].values():
+        h["boss_hit"] = 0
+    crew, free = _tm_active(p), _tm_free(p["st"]["seed"], p["st"]["biome"])
+    here = [(p["hunters"][u]["x"], p["hunters"][u]["y"]) for u in crew]
+    room = lambda c: len(_tm_boss_room(free, c))
+    x, y = max((c for c in free if 1 <= c[1] <= 3 and 1 <= c[0] <= 5 and all(_ex_dist(*c, *h) > TEAM_NOTICE for h in here)),
+               key=lambda c: (room(c), c), default=(3, 1))
+    n = max(1, min(TEAM_MAX, len(crew)))
+    p["st"]["animals"] = [{"id": 1, "name": _tm_boss_pick(p, rng), "x": x, "y": y, "need": TEAM_BOSS_NEED[n], "pts": 0, "big": True, "held": 0,
+                           "mood": "calm", "by": None, "boss": True, "hp": TEAM_BOSS_HEARTS[n], "hp_max": TEAM_BOSS_HEARTS[n]}]
+    p["max"], p["st"]["rounds"] = TEAM_BOSS_HEARTS[n], TEAM_BOSS_ROUNDS
+    _tm_boss_aim(p, _tm_boss(p), rng)
+
+
+def _tm_boss_room(free, c) -> list:
+    """The squares it can be hit from when it stands at c. Empty when they are all on one side of it."""
+    spots = [f for f in free if f != c and _ex_dist(*c, *f) <= TEAM_REACH and _tm_clear(free, c, f)]
+    return spots if len(spots) >= 6 and _tm_two_sides({"x": c[0], "y": c[1]}, spots) else []
+
+
+def _tm_two_sides(a: dict, spots) -> bool:
+    """Do two of these places look at it from different sides (at least 60 degrees apart)?"""
+    v = [(x - a["x"], y - a["y"]) for x, y in spots]
+    return any(s[0] * t[0] + s[1] * t[1] <= .5 * _math.hypot(*s) * _math.hypot(*t) + 1e-9 for i, s in enumerate(v) for t in v[:i])
+
+
+def _tm_boss_ringers(p: dict, a: dict) -> list:
+    """Who fills its rings, one entry per ring. All on one side: the last ring stays empty."""
+    H = p["hunters"]
+    can = [u for u in _tm_active(p) if not H[u]["down"] and _tm_sees(p, H[u], a)]
+    spots = {u: (H[u]["x"], H[u]["y"]) for u in can}
+    if p["dog"] and _tm_sees(p, p["dog"], a):
+        spots["dog"] = (p["dog"]["x"], p["dog"]["y"])
+        can.append("dog")
+    can.sort(key=lambda u: u != "dog" and (H[u]["act"] or [""])[0] != "fire")
+    pair = next(([u, w] for i, u in enumerate(can) for w in can[i + 1:] if _tm_two_sides(a, (spots[u], spots[w]))), [])
+    can = pair + [u for u in can if u not in pair]                       # each hunter once first, then the second ring of a Strong one
+    out = can + [u for u in can if u != "dog" and _tm_weight(H[u], a) > 1]
+    out.sort(key=[*can].index)
+    return out[:a["need"] if pair else a["need"] - 1] if len(out) >= a["need"] else out
+
+
+def _tm_boss_shot(p: dict, a: dict, us: list, force: int, dog: bool, who: str, news: list) -> None:
+    """Somebody fired at it. One heart when all rings were full and two sides fired."""
+    H = p["hunters"]
+    spots = [(H[u]["x"], H[u]["y"]) for u in us] + ([(p["dog"]["x"], p["dog"]["y"])] if dog else [])
+    if force < a["need"] or not _tm_two_sides(a, spots):
+        if any(H[u]["role"] == "trapper" for u in us):
+            a["held"] = 1
+        news.append(f"❗ The **{a['name']}** " + (f"needs {a['need'] - force} more hunter{'s' if a['need'] - force > 1 else ''} in the same round."
+                                                 if force < a["need"] else "saw that shot coming: fire from **two different sides**.")
+                    + (" A net holds it: it can not move this round." if a["held"] else ""))
+        return
+    a["hp"] -= 1
+    a["hit"] = True
+    p["got"] += 1
+    for u in us:
+        H[u]["shots"] += 1
+        H[u]["boss_hit"] = H[u].get("boss_hit", 0) + 1
+    if a["hp"] > 0:
+        news.insert(0, f"💥 **You hit the {a['name']}!** ({who}) {_tm_boss_hearts(a)}")
+        return
+    p["st"]["animals"].remove(a)
+    p["st"]["strike"] = []
+    f = p["field"]
+    helped = [u for u, h in H.items() if u in data and data[u].get("level", 1) >= TEAM_BOSS_LEVEL and not h.get("out")
+              and (h.get("boss_hit") or (h["moved"][f] and h["played"][f] >= p["rounds"] / 2))]
+    p["boss_won"] = {"name": a["name"], "who": helped}
+    news.insert(0, f"🏆 **You beat the {a['name']}!** ({who})")
+
+
+def _tm_boss_turn(p: dict, a: dict, standing: list, news: list, rng=random) -> None:
+    """It strikes the marked squares, moves, and marks the next ones."""
+    H, strike = p["hunters"], _tm_strike(p)
+    down = [u for u in standing if (H[u]["x"], H[u]["y"]) in strike and not H[u]["away"]]
+    for u in down:
+        H[u]["down"] = 1
+    if down:
+        news.append(f"💢 The **{a['name']}** hit {_tm_names(p, down)}: on the ground for one round.")
+    a["mood"], hit = "held" if a["held"] else "calm", a.pop("hit", False)
+    if hit and not a["held"]:                               # hurt: it moves to a place where they have to set up again
+        free = _tm_free(p["st"]["seed"], p["st"]["biome"])
+        people = [(H[u]["x"], H[u]["y"]) for u in _tm_active(p)]
+        to = [c for c, n in _tm_paths(free, (a["x"], a["y"]), _tm_taken(p) - {(a["x"], a["y"])}).items()
+              if 0 < n <= TEAM_BOSS_JUMP and all(_ex_dist(*c, *h) > 1 for h in people) and _tm_boss_room(free, c)]
+        if to:
+            best = {c: sum(_tm_sees(p, {"x": h[0], "y": h[1]}, {"x": c[0], "y": c[1]}) for h in people) + rng.random() * 1.5 for c in to}
+            a["x"], a["y"] = min(to, key=best.get)
+    a["held"] = 0
+    _tm_boss_aim(p, a, rng)
+
+
+def _tm_boss_aim(p: dict, a: dict, rng=random) -> None:
+    """Mark the squares of its next strike: everything next to it, and a line or a block where a hunter stands. One step always
+    gets everybody out who has a free square beside them."""
+    p["st"]["strike"] = []
+    if p["rounds"] % 2:                                     # it strikes every second round, in between it rests: time to set up
+        return
+    H, free = p["hunters"], _tm_free(p["st"]["seed"], p["st"]["biome"])
+    on = {(a["x"] + dx, a["y"] + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+    up = [(H[u]["x"], H[u]["y"]) for u in _tm_active(p) if not H[u]["down"]]
+    taken = _tm_taken(p)
+    shapes = []
+    for x, y in up:
+        shapes += [{(i, y) for i in range(EXPLORE_BASE)}, {(x, i) for i in range(EXPLORE_BASE)}]
+        shapes += [{(x, y), (x + dx, y), (x, y + dy), (x + dx, y + dy)} for dx in (-1, 1) for dy in (-1, 1)]
+    rng.shuffle(shapes)
+
+    def fair(area: set) -> bool:
+        return all((c not in area) or any((n := (c[0] + dx, c[1] + dy)) in free and n not in area and n not in taken for dx, dy in _EX_NEIGHBOURS) for c in up)
+    for want in range(min(2, len(up)), 0, -1):              # best a shape that chases two of them
+        pick = next((s for s in shapes if sum(c in s for c in up) >= want and fair(on | s)), None)
+        if pick:
+            on |= pick
+            break
+    p["st"]["strike"] = sorted([x, y] for x, y in on if (x, y) in free and (x, y) != (a["x"], a["y"]))
+
+
+def _tm_boss_dog(p: dict, me: dict, a: dict) -> list:
+    """The dog fires with its hunter when it stands on another side, otherwise it runs there."""
+    dog, free = p["dog"], _tm_free(p["st"]["seed"], p["st"]["biome"])
+    good = lambda c: _tm_sees(p, {"x": c[0], "y": c[1]}, a) and _tm_two_sides(a, (c, (me["x"], me["y"])))
+    at = (dog["x"], dog["y"])
+    if good(at):
+        return ["fire", a["id"]] if (me["act"] or [""])[0] == "fire" else ["stay"]
+    block = _tm_taken(p) - {at}
+    ways = {c: n for c, n in _tm_paths(free, at, block).items() if good(c)}
+    if not ways:
+        return ["stay"]
+    goal = min(ways, key=lambda c: (ways[c], c))
+    back = _tm_paths(free, goal, block)
+    steps = [(back[n], k) for k, (dx, dy) in _EX_DIRS.items() if (n := (at[0] + dx, at[1] + dy)) in back]
+    return ["move", min(steps)[1]] if steps else ["stay"]
+
+
+# ── words ──
+
+def _tm_boss_hearts(a: dict) -> str:
+    return "❤️" * a["hp"] + "🖤" * (a["hp_max"] - a["hp"])
+
+
+def _tm_boss_text(p: dict, a: dict) -> str:
+    alone = len(_tm_active(p)) < 2
+    return (f"👻 **{a['name']}** {_tm_boss_hearts(a)}\n"
+            + (f"All **{a['need']}** rings full? **Fire together!** You must stand on **two different sides** of it" + (", you and your dog.\n" if alone else ".\n"))
+            + "**Squares with ! are hit at the end of this round.** Step away in time, or you lie on the ground for one round.")
+
+
+def _tm_boss_hint(p: dict, a: dict) -> str:
+    H, crew, strike = p["hunters"], _tm_active(p), _tm_strike(p)
+    out = []
+    if len(_tm_ringers(p, a)) >= a["need"]:
+        call = [u for u in crew if not H[u]["act"] and not H[u]["down"] and _tm_sees(p, H[u], a)]
+        if call:
+            out.append(f"🎯 All rings are full on the **{a['name']}**. " + ("Press **Fire**!" if len(crew) == 1 else f"{_tm_names(p, call)}: press **Fire** now!"))
+    elif len(crew) > 1 and sum(_tm_sees(p, H[u], a) for u in crew if not H[u]["down"]) >= 2 and not _tm_two_sides(
+            a, [(H[u]["x"], H[u]["y"]) for u in crew if not H[u]["down"] and _tm_sees(p, H[u], a)]):
+        out.append("↔️ You are all on one side. One of you goes round to the other side.")
+    hot = [u for u in crew if (H[u]["x"], H[u]["y"]) in strike and not H[u]["down"]]
+    if hot:
+        out.append("❗ " + (f"{_tm_names(p, hot)}: you stand" if len(crew) > 1 else "You stand") + " on a square with **!**.")
+    return "\n".join(out)
+
+
+def _tm_boss_over(p: dict) -> None:
+    """The headline of a trip with a Mythical, and which one comes back next time."""
+    won = p["fields"][-1].get("boss") if len(p["fields"]) == 3 else None
+    if won:
+        p.update(won=True, title=f"🏆 You beat the {won['name']}!", boss_rival=None)
+    elif p.get("rival") in MYTHIC_CREATURES:
+        name = p["rival"]
+        p.update(rival=None, boss_rival=name, title=f"💨 The {name} got away")
+
+
+def _tm_boss_beaten(p: dict, uid: str, out: dict) -> None:
+    """The win counts as beating this Mythical. Called while the trip is paid, so its marker keeps it to once."""
+    won = next((f["boss"] for f in p["fields"] if f.get("boss")), None)
+    if not won or uid not in won["who"]:
+        return
+    d, name = data[uid], won["name"]
+    entry = d.setdefault("myth_record", {}).setdefault(name, {"kills": 0, "first_kill_ts": int(time.time()), "best_hp_left": 0})
+    entry["kills"] += 1
+    st = d.setdefault("stats", {})
+    st["team_myths"] = st.get("team_myths", 0) + 1
+    bump_caught(uid)
+    quest_progress(uid, "animals_caught", 1)
+    quest_progress(uid, "rarity_caught", 1, rarity="mythic")
+    gid = str(p.get("guild") or "")
+    out["boss"] = {**myth_beaten(uid, name, gid if gid.isdigit() and bot.get_guild(int(gid)) else "", _tm_key(p)), "new": entry["kills"] == 1}
+    analytics(uid, "team_myth_beaten", creature=name, people=len(won["who"]))
+
+
+def _tm_boss_end_lines(p: dict) -> list:
+    """What the win means for each hunter, one line each."""
+    won, lines = next((f["boss"] for f in p["fields"] if f.get("boss")), None), []
+    for u in sorted((u for u in p["pay"] if p["pay"][u].get("boss")), key=lambda u: p["hunters"][u]["n"]):
+        b = p["pay"][u]["boss"]
+        bits = [f"**{b['n']} of {len(MYTHIC_CREATURES)}** Mythicals beaten" + (" (a new one!)" if b["new"] else "")]
+        bits += ["🥇 first in this server"] if b["first"] else []
+        bits += [f"all of the {BIOME_NAMES[b['region']]}"] if b["region"] else []
+        bits += [f"new title: {b['title']}"] if b["title"] else []
+        lines.append(f"👻 {p['hunters'][u]['name']}: " + " · ".join(bits))
+    return ["", *lines, f"-# It counts as beating the {won['name']}. The bounty and the trophy are only for a fight alone."] if lines else []
+
+
+# ── picture: two small layers of their own ──
+
+def _tm_boss_snap(p: dict) -> dict | None:
+    a = _tm_boss(p)
+    return {"x": a["x"], "y": a["y"], "hp": a["hp"], "max": a["hp_max"], "strike": sorted(_tm_strike(p))} if a else None
+
+
+def _tm_put_strike(canvas, d, T: int, boss: dict | None) -> None:
+    """The squares it hits next: red with a thick frame and a "!", so it does not depend on the colour."""
+    for x, y in (boss or {}).get("strike", ()):
+        d.rectangle([x * T + 2, y * T + 2, x * T + T - 3, y * T + T - 3], fill=(200, 30, 20, 95), outline=(255, 255, 255, 255), width=2)
+        d.text((x * T + 13, y * T + T - 16), "!", font=_ex_font(int(T * .42)), fill=(255, 235, 60, 255), anchor="mm", stroke_width=4, stroke_fill=(30, 10, 10, 255))
+
+
+def _tm_put_hearts(canvas, d, T: int, boss: dict | None) -> None:
+    """Its hearts under its feet: full ones are red, lost ones only a dark outline."""
+    if not boss:
+        return
+    s, n = 13, boss["max"]
+    x0 = max(2, min(canvas.width - n * (s + 3) - 6, boss["x"] * T + T // 2 - n * (s + 3) // 2 - 2))
+    y0 = min(canvas.height - s - 6, boss["y"] * T + _TM_STRIP + T - s - 3)
+    d.rounded_rectangle([x0, y0, x0 + n * (s + 3) + 4, y0 + s + 5], radius=6, fill=(20, 20, 26, 235), outline=(255, 255, 255, 235), width=1)
+    for i in range(n):
+        x, y, full = x0 + 4 + i * (s + 3), y0 + 3, i < boss["hp"]
+        col = (235, 50, 60, 255) if full else (70, 70, 80, 255)
+        d.ellipse([x, y, x + s * .56, y + s * .56], fill=col)
+        d.ellipse([x + s * .44, y, x + s, y + s * .56], fill=col)
+        d.polygon([(x + 1, y + s * .4), (x + s - 1, y + s * .4), (x + s / 2, y + s)], fill=col)
 
 
 if FEATURE_WORLD_SIGHTINGS:
