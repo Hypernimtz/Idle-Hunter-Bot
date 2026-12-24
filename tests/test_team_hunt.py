@@ -929,6 +929,56 @@ def test_join_answers():
     run(go())
 
 
+def test_the_help_comes_once_and_nothing_else_pops_up_during_a_trip():
+    async def go():
+        tr._reset()
+        await _ready(A, B)
+        with Disc() as dc:
+            p = await _go(dc, A)
+            assert dc.eph()[-1].startswith("### 🏹 Team Hunt") and app.data[A]["tm_help"]
+            await _press(dc, p, B, "join")
+            helps = [t for t in dc.eph() if "### 🏹 Team Hunt" in t]
+            assert len(helps) == 2 and "You are in!" in helps[1] and helps[1].count("so you are") == 1
+            await _press(dc, p, B, "stop")
+            app._tm_started.clear()
+            await _go(dc, B, chan=78)
+            assert len([t for t in dc.eph() if "### 🏹 Team Hunt" in t]) == 2, "once per player"
+            seen, keep = [], {n: getattr(app, n) for n in ("maybe_notify_inbox", "maybe_notify_daily_theme", "maybe_notify_event_start")}
+
+            async def note(interaction, uid):
+                seen.append(uid)
+            for n in keep:
+                setattr(app, n, note)
+            try:
+                it = _ix(dc, A, msg=p["msg"])
+                it.data["custom_id"] = f"team:stay:{p['id']}"
+                await app._common_init(it, auto_defer=False)
+                it.data["custom_id"] = f"nav:shop:{A}"
+                await app._common_init(it, auto_defer=False)
+                assert seen == [], "in a hunt, whatever is pressed"
+                await _press(dc, p, A, "stop")
+                await app._common_init(it, auto_defer=False)
+                assert seen == [A] * 3, "after the hunt they come"
+            finally:
+                for n, f in keep.items():
+                    setattr(app, n, f)
+    run(go())
+
+
+def test_the_cards_say_what_they_mean():
+    tr._reset()
+    p = _hunt([A, B], roles=["strong", "quiet"])
+    card = _text(app.build_team_components(p))
+    assert "Shotgun" in card and "than one hunter alone in Explore" in card and "Rocks and trees stop shots" in card
+    p.update(fields=_fields({A: 6, B: 6}), phase="over")
+    p["fields"][0]["left"] = 2
+    p["pay"] = {u: {"money": 5, "xp": 5, "ups": 0, "level": 60, "boost": 0, "new": [], "with": [], "first": [], "caught": 3, "drops": []} for u in (A, B)}
+    p["hunters"][A]["shots"], p["hunters"][B]["drove"] = 5, ["Striped Skunk", "P1"]
+    end = _text(app.build_team_end_components(p))
+    assert "You got **3** animals. **2** got away." in end and "rings" not in end and "hit 3 animals" in end
+    assert "helped P1 to get the Striped Skunk" in end, end
+
+
 def test_travelers_and_fighters_can_not_join():
     async def go():
         tr._reset()
@@ -998,7 +1048,7 @@ def test_discord_refuses_the_first_message():
         # only the picture is refused: the hunt goes on as text
         with Disc(fail=lambda r: _http(413, 40005) if r.png else None) as dc:
             p = await _go(dc, A)
-            assert p["phase"] == "plan" and "🟩" in _text(dc.log[-1].comps)
+            assert p["phase"] == "plan" and "🟩" in _text([r for r in dc.log if r.kind != "eph"][-1].comps)
             await _press(dc, p, A, "stay")
             assert p["rounds"] == 1 and "🟩" in _text(dc.log[-1].comps)
     run(go())

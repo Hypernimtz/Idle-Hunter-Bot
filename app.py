@@ -21713,9 +21713,10 @@ async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = T
         except Exception:
             pass
 
-    await maybe_notify_inbox(interaction, user_id)
-    await maybe_notify_daily_theme(interaction, user_id)
-    await maybe_notify_event_start(interaction, user_id)
+    if not _tm_quiet(interaction, user_id, raw_cid):      # nothing pops up over a team hunt: these wait for the next press after it
+        await maybe_notify_inbox(interaction, user_id)
+        await maybe_notify_daily_theme(interaction, user_id)
+        await maybe_notify_event_start(interaction, user_id)
     track_play_time(user_id)
     return user_id
 
@@ -36732,7 +36733,16 @@ def _tm_plan_line(p: dict, u: str) -> str:
     mark = "" if alone else "✅ " if act or h["down"] else "⏳ "
     if mark and act and not h["down"]:
         plan = f"ready: {plan}"
-    return f"{mark}{TEAM_COLOURS[h['n']][1]} **{h['n']} {h['name']}** {TEAM_ROLES[h['role']][0]} {plan}".rstrip()
+    return f"{mark}{TEAM_COLOURS[h['n']][1]} **{h['n']} {h['name']}** {plan}".rstrip()
+
+
+def _tm_tool_line(p: dict, u: str) -> str:
+    """'💥 Shotgun · ◈ 1.2M so far': the tool in hand (only a look, it reaches as far as any other) and the money until now."""
+    if u not in data:
+        return ""
+    money = _tm_money_now(p, u) if "wealth" in profile_shown(u) else 0
+    return (f"-# {TEAM_ROLES[p['hunters'][u]['role']][0]} {data[u].get('tool', 'Bare Hands')}"
+            + (f" · ◈ {_short_num(money)} so far" if money else ""))
 
 
 def _tm_hint(p: dict) -> str:
@@ -36777,10 +36787,7 @@ def build_team_components(p: dict, image: bool = True) -> list:
     hint = _tm_hint(p)
     text += [hint] if hint else []
     for u in crew:
-        text.append(_tm_plan_line(p, u))
-        money = _tm_money_now(p, u) if "wealth" in profile_shown(u) else 0
-        if money:
-            text.append(f"-# ◈ {_short_num(money)} so far")
+        text += [line for line in (_tm_plan_line(p, u), _tm_tool_line(p, u)) if line]
     if p["dog"] and crew:
         text.append("🐕 Your dog helps you. A friend can press **Join** at any time.")
     if p["joining"]:
@@ -36794,6 +36801,8 @@ def build_team_components(p: dict, image: bool = True) -> list:
     else:
         shown = int(p["deadline"]) + TEAM_CLOCK_PAD
         text.append(f"-# Next round <t:{shown}:R>, or when everybody chose." if shown > time.time() + 1 else "-# The next round starts now.")
+        if f == 0:
+            text.append("-# A good team earns up to 40% more than one hunter alone in Explore.")
     comps.append({"type": 10, "content": _clip("\n".join(text), 2600)})
     return [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": comps}]
 
@@ -36803,9 +36812,10 @@ def _tm_fact(p: dict, u: str) -> str:
     h = p["hunters"][u]
     total = sum(len(f["caught"]) for f in p["fields"])
     if h["drove"]:
-        return f"drove the {h['drove'][0]} to {h['drove'][1]}"
+        return f"helped {h['drove'][1]} to get the {h['drove'][0]}"
     if h["shots"] and total:
-        return f"hit {min(h['shots'], total)} of {total} animals"
+        n = min(h["shots"], total)
+        return f"hit {n} animal{'s' if n != 1 else ''}"
     if not h["miss_all"] and _tm_share(p, u) >= .9:
         return "was there every round"
     if h["joined"] == 2:
@@ -36816,14 +36826,14 @@ def _tm_fact(p: dict, u: str) -> str:
 def build_team_end_components(p: dict, image: bool = True, again: bool = True) -> list:
     """The end of a trip: the team, what it caught, what everybody earned, and Again."""
     caught = [c for f in p["fields"] for c in f["caught"]]
-    got, mx = sum(f["got"] for f in p["fields"]), sum(f["max"] for f in p["fields"])
+    mx, left = sum(f["max"] for f in p["fields"]), sum(f.get("left", 0) for f in p["fields"])
     title = p.get("title") or "🏹 The hunt is over"
     comps = [{"type": 10, "content": f"### {title}"}]
     if image:
         comps.append({"type": 12, "items": [{"media": {"url": "attachment://team.png"}, "description": "The team and its animals"}]})
     lines = ([p["note"]] if p.get("note") else [])
     if mx:
-        lines.append(f"**{len(caught)}** animal{'s' if len(caught) != 1 else ''} caught · **{got}** of **{mx}** rings")
+        lines.append(f"🎯 You got **{len(caught)}** animal{'s' if len(caught) != 1 else ''}." + (f" **{left}** got away." if left else " Not one got away!"))
     elif not p["fields"]:
         lines.append("Nobody finished a field, so there is no pay this time.")
     for u in sorted(p["pay"], key=lambda u: p["hunters"][u]["n"]):
@@ -36874,7 +36884,8 @@ def _tm_help_text(uid: str) -> str:
             f"{_tm_role_text(uid)}\n\n"
             + "\n".join(f"{i} **{n}**: {w}" for i, n, w in TEAM_ROLES.values())
             + "\n\n-# You need no ammo and you lose no health. The pay fits your own level. "
-              f"With friends you get up to {TEAM_BOOST_MAX}% more. For another tool, press **Gear** in `/menu`.")
+              "A good team earns up to 40% more than you do alone in Explore. "
+              "Press **Stop and take pay** to leave early with your money. For another tool, press **Gear** in `/menu`.")
 
 
 # ── sending ──
@@ -37245,6 +37256,23 @@ def _tm_join(p: dict, uid: str, name: str) -> tuple:
     return f"You walk in next round. {_tm_role_text(uid)}", "plan"
 
 
+def _tm_quiet(interaction, uid: str, cid: str) -> bool:
+    """Is this press a part of a team hunt, or made during one?"""
+    p = _teams.get(_team_of.get(uid, ""))
+    return (cid.startswith("team:") or getattr(getattr(interaction, "command", None), "name", "") == "team"
+            or bool(p and p["phase"] in TEAM_RUNNING))
+
+
+def _tm_first_help(uid: str) -> str:
+    """The "?" page, once, on somebody's first trip."""
+    d = data[uid]
+    if d.get("tm_help") or d.get("stats", {}).get("team_trips"):
+        return ""
+    d["tm_help"] = True
+    mark_user_dirty(uid)
+    return _tm_help_text(uid)
+
+
 def _tm_running(chan=None) -> list:
     return [p for p in _teams.values() if p["phase"] in TEAM_RUNNING and (chan is None or p["chan"] == chan)]
 
@@ -37302,7 +37330,10 @@ async def team_go(interaction, uid: str) -> None:
         return
     if target:
         text, effect = _tm_join(target, uid, name)
-        await say(f"{text} {_tm_link(target)}".rstrip(), True)
+        first = _tm_first_help(uid) if effect and uid in _team_of else ""
+        if first:                                                          # it says the tool's role too
+            text = text.replace(_tm_role_text(uid), "").rstrip()
+        await say(f"{text} {_tm_link(target)}".rstrip() + (f"\n\n{first}" if first else ""), True)
         await _tm_effect(target, effect)
         if old:
             await _tm_finish(old)
@@ -37318,6 +37349,9 @@ async def team_go(interaction, uid: str) -> None:
     if not await _tm_first_send(interaction, p):
         await say("I could not post the hunt here. Try another channel.")
         return
+    first = _tm_first_help(uid)
+    if first:
+        await say(first, True)
     analytics(uid, "team_start")
 
 
@@ -37560,6 +37594,9 @@ async def _team_component(interaction, parts: list) -> None:
             return
     text, effect = (_tm_join if sub in ("join", "again") else lambda q, u, n: _tm_press(q, u, n, sub))(p, uid, _tm_name(interaction.user.display_name))
     if text:
+        first = _tm_first_help(uid) if effect and _team_of.get(uid) == pid else ""
+        if first:
+            text = text.replace(_tm_role_text(uid), "").rstrip() + "\n\n" + first
         await send_ephemeral_v2(interaction, text, 0x2ECC71 if effect else 0xE67E22)
     await _tm_effect(p, effect)
     if old:
