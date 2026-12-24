@@ -261,6 +261,25 @@ def _win(uid=U):
     raise AssertionError("no win in 40 rounds")
 
 
+def test_a_tuned_tool_shows_it_and_the_first_screen_says_the_whole_price():
+    tr._reset()
+    d = _rich(level=940, tool="Cosmic RPG")
+    page = _text(app.build_tune_components(U, "Cosmic RPG"))
+    assert "There are 5 steps, up to **+10% money**" in page and "All of them cost about" in page
+    assert app.tuned_name(U, "Cosmic RPG") == "Cosmic RPG"
+    d["tool_tune"] = {"Cosmic RPG": 3}
+    assert app.tuned_name(U, "Cosmic RPG") == "Cosmic RPG +3" and app.tuned_name(U, "Gravity Trap") == "Gravity Trap"
+    d["tool_tune"] = {"Cosmic RPG": 5}
+    assert app.tuned_name(U, "Cosmic RPG").startswith("Cosmic RPG +5 ")
+
+
+def test_the_trail_page_names_the_missing_animals_and_the_price():
+    names = list(app._region_species("village"))
+    text = app._missing_animals("village", set(names[4:]))
+    assert sum(n in text for n in names[:4]) == 3 and "and 1 more" in text
+    assert app._missing_animals("village", set(names[1:])).startswith(f"**{names[0]}** (")
+
+
 def test_a_trail_is_paid_once_a_day_in_a_finished_open_region():
     tr._reset()
     d = _veteran()

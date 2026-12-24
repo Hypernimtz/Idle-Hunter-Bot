@@ -1184,6 +1184,12 @@ def tune_steps(user_id: str, tool: str) -> int:
     return min(len(TUNE_HUNTS), max(0, int((data.get(user_id, {}).get("tool_tune") or {}).get(tool, 0))))
 
 
+def tuned_name(user_id: str, tool: str) -> str:
+    """"Cosmic RPG +3": the tool with its tuning, for places where others see it. The last step also gets a star."""
+    n = tune_steps(user_id, tool)
+    return tool + (f" +{n}" if n else "") + (f" {emoji('gold_star')}" if n >= len(TUNE_HUNTS) else "")
+
+
 def tuned_pay(user_id: str, tool: str) -> float:
     """What a tool multiplies this player's money by: the tool's own number and their tuning."""
     return tool_pay(tool) * (1 + TUNE_PCT * tune_steps(user_id, tool) / 100)
@@ -1216,11 +1222,13 @@ def build_tune_components(user_id: str, tool: str, note: str = "") -> list:
     best = max([t for t in d.get("owned_tools", []) if t in TOOLS] + ["Bare Hands"], key=get_tool_tier)
     lines = [f"### {tool_emoji(tool)} Tune your {tool}", *([note] if note else []),
              "A tuned tool pays more money for every animal: in Quick Hunt, Explore and Team Hunt.",
-             f"**Now:** step {n} of {len(TUNE_HUNTS)}, **+{n * TUNE_PCT}% money**" if n else "**Now:** not tuned yet"]
+             f"**Now:** step {n} of {len(TUNE_HUNTS)}, **+{n * TUNE_PCT}% money**" if n else
+             f"**Now:** not tuned yet. There are {len(TUNE_HUNTS)} steps, up to **+{len(TUNE_HUNTS) * TUNE_PCT}% money**. "
+             f"All of them cost about ◈ {_shop_price_str(int(sum(TUNE_HUNTS) * one_hunt_money(user_id)))}."]
     if price:
         lines += [f"**Next:** step {n + 1}, **+{(n + 1) * TUNE_PCT}% money**, for **◈ {price:,}**",
-                  f"-# That is the money of about {TUNE_HUNTS[n]} of your own hunts. You earn it back in about "
-                  f"{round(TUNE_HUNTS[n] * (1 + n * TUNE_PCT / 100) / TUNE_PCT * 100, -1):,.0f} hunts, so it is for players with coins to spare."]
+                  f"-# That is the money of about {TUNE_HUNTS[n]:,} of your own hunts, so it takes long to earn back. "
+                  + (f"The tool gets **+{n + 1}** behind its name" + (" and a star" if n + 1 == len(TUNE_HUNTS) else "") + ", on your hunts and your profile.")]
         if d["money"] < price:
             lines.append(f"You need ◈ {_shop_price_str(price - d['money'])} more.")
     else:
@@ -14184,6 +14192,14 @@ def trail_regions(user_id: str) -> list:
     return sorted(out, key=lambda b: beaten.issuperset(BIOME_MYTHS[b]))
 
 
+def _missing_animals(region: str, found: set) -> str:
+    """"Snow Leopard (Epic), Yak (Common) and 2 more": what is left to find in a region, the easiest first."""
+    order = list(RARITY_KEYS)
+    of = lambda a: ANIMAL_DATA.get(a, {}).get("rarity", "common")
+    gone = sorted((a for a in set(_region_species(region)) - found), key=lambda a: (order.index(of(a)) if of(a) in order else 0, a))
+    return ", ".join(f"**{a}** ({rarity_text(of(a))})" for a in gone[:3]) + (f" and {len(gone) - 3} more" if len(gone) > 3 else "")
+
+
 def trail_blocked(user_id: str) -> str:
     """Why no trail can be bought right now, or ""."""
     if not FEATURE_MYTH_TRAIL:
@@ -14197,7 +14213,8 @@ def trail_blocked(user_id: str) -> str:
         left = {b: len(set(_region_species(b)) - found) for b, _lvl in BIOME_LEVELS if BIOME_MYTHS.get(b) and _tm_open(user_id, b)}
         near = min(reversed(left), key=left.get, default="")
         return ("First find all animals of a region. Then you can buy a trail there."
-                + (f" Nearest: **{BIOME_NAMES[near]}**, {left[near]} animal{'s' if left[near] != 1 else ''} to go." if near else ""))
+                + (f" Nearest: **{BIOME_NAMES[near]}**. You still need: {_missing_animals(near, found)}.\n"
+                   f"**Price of a trail: ◈ {trail_price(user_id):,}**" if near else ""))
     return ""
 
 
@@ -16140,7 +16157,7 @@ def build_profile_components(user_id: str, display_name: str,
                      f"{BIOME_EMOJIS[biome]} **{BIOME_NAMES[biome]}** · {biome_region(biome)['region']}")
     if "gear" in shown:
         tool, ammo, veh = d.get("tool", "Bare Hands"), d.get("equipped_ammo"), d.get("vehicle", "None")
-        gear = [f"{tool_emoji(tool)} **{tool}**"]
+        gear = [f"{tool_emoji(tool)} **{tuned_name(user_id, tool)}**"]
         if ammo:
             gear.append(f"{ammo_emoji(ammo)} {ammo} ×{get_ammo_count(user_id, ammo):,}")
         elif tool_needs_ammo(tool):
@@ -16395,7 +16412,7 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
     hp, mx = player_hp(user_id)
     hp_ico = emoji("hp")
     header = ui_header(tool_emoji(tool_name), f"{result['biome_name']} Hunt",
-                        f"{crown_mark(user_id, result['biome'])}{get_username(user_id)} · {tool_name} · " + (f"{ammo_line} · " if ammo_line else "") + f"{hp_ico} {hp}/{mx}")
+                        f"{crown_mark(user_id, result['biome'])}{get_username(user_id)} · {tuned_name(user_id, tool_name)} · " + (f"{ammo_line} · " if ammo_line else "") + f"{hp_ico} {hp}/{mx}")
 
     catch_parts = _catch_blocks(result["catches"])
     _share_animal = _share_rarity = None
@@ -17663,7 +17680,7 @@ def build_equip_components(user_id: str) -> list:
         return " · ".join(b for b in bits if b)
 
     lines = [f"## {emoji('equipment')} Equipment",
-             f"{tool_emoji(tool)} **{tool}**",
+             f"{tool_emoji(tool)} **{tuned_name(user_id, tool)}**",
              f"-# {tool_stats(tool)}",
              *([f"-# {tool_pay_line(user_id, tool)}"] if tool_pay_line(user_id, tool) else []),
              "-# **Power** says how strong a tool is. More Power opens more regions and does more damage in fights."]
