@@ -8901,6 +8901,14 @@ def fresh_tracks_target(user_id: str, biome: str) -> tuple[str, bool]:
     return max(roster, key=lambda a: (RARITY_KEYS.index(ANIMAL_DATA[a]["rarity"]), ANIMAL_DATA[a]["value"])), False
 
 
+def fresh_tracks_line(user_id: str) -> str:
+    """What Fresh Tracks do for the next hunt, in one or two sentences."""
+    biome = data[user_id].get("biome", "village")
+    what = "an animal **you do not have yet**" if fresh_tracks_target(user_id, biome)[1] else "the **rarest animal** there"
+    return (f"Your next hunt in **{BIOME_NAMES[biome]}** finds {what}, as a Perfect Catch."
+            + (" On the Explore map, follow the golden footprints to it." if explore_enabled(user_id) else ""))
+
+
 def tracking_active(user_id: str) -> bool:
     tr = data.get(user_id, {}).get("tracking")
     if not tr:
@@ -18204,15 +18212,18 @@ def _daily_gift_what(name: str) -> str:
     return next((g[4] for g in DAILY_GIFTS + DAILY_GIFTS_RARE if g[0] == name), DAILY_GIFTS[-1][4])
 
 
-def give_daily_gift(user_id: str, day: str, index: int) -> str:
+def give_daily_gift(user_id: str, day: str, index: int, picked: bool = False) -> str:
     """Hand out one of the three gifts of the claim made on `day`. Returns its name, '' when there is nothing to pick
-    (already taken, or an old message). Mutates, call inside a user_transaction."""
+    (already taken, or an old message). ``picked``: the player pressed it, so Fresh Tracks start at once instead of waiting
+    in the bag. Mutates, call inside a user_transaction."""
     last = data[user_id].get("daily_last") or {}
     if last.get("tag") != day or last.get("got") or not 0 <= index < len(last.get("gifts") or []):
         return ""
     gift = last["gifts"][index]
     name, bag, qty = gift
-    if bag == "items":
+    if picked and name == "Fresh Tracks" and not data[user_id].get("_fresh_tracks"):
+        data[user_id]["_fresh_tracks"] = True
+    elif bag == "items":
         add_item(user_id, name, qty)
     else:
         inv = data[user_id].setdefault("healing_inv" if bag == "heal" else "ammo_inv", {})
@@ -18287,6 +18298,8 @@ def build_daily_components(user_id: str, claimed: bool = False) -> list:
                 lines.append(f"You did not pick your last gift, so you got **{last['late']}**.")
             if last.get("got"):
                 lines.append(f"{emoji('gift')} Your gift today: **{last['got']}**.")
+                if last["got"] == "Fresh Tracks" and d.get("_fresh_tracks"):
+                    lines.append(f"{emoji('fresh_tracks')} **It is on.** {fresh_tracks_line(user_id)} Press **Hunt**.")
             else:
                 gifts = last.get("gifts") or []
         lines.append(f"{_daily_card_line(card)}\nNext traps <t:{next_ts}:R> (new day at <t:{next_ts}:t>)")
@@ -18299,8 +18312,10 @@ def build_daily_components(user_id: str, claimed: bool = False) -> list:
         main = _next_thing_btn(user_id)
         btns = [_mbtn(_daily_gift_name(g), f"daily:gift:{last['tag']}:{i}:{user_id}", _use_info(g[0])[1] or "target", 3)
                 for i, g in enumerate(gifts)] or [main]
-        if last.get("got") == "Fresh Tracks" and item_count(user_id, "Fresh Tracks"):
-            btns.insert(0, _mbtn("Use Fresh Tracks", f"use:card:Fresh Tracks:{user_id}", "fresh_tracks", 3))
+        if last.get("got") == "Fresh Tracks" and d.get("_fresh_tracks"):
+            btns = [_mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3)] + [b for b in btns if not b["custom_id"].startswith("hunt:again")]
+        elif last.get("got") == "Fresh Tracks" and item_count(user_id, "Fresh Tracks"):
+            btns.insert(0, _use_btn(user_id, "Fresh Tracks", "Use Fresh Tracks"))
     else:
         missed = daily_days_missed(d.get("last_daily_date", ""))
         extra  = min(DAILY_HUNTS_MISSED_MAX, DAILY_HUNTS_MISSED * missed)
@@ -18807,7 +18822,7 @@ def build_crate_result_components(user_id: str, crate_name: str, reward: dict,
         btns.insert(0, {"type": 2, "style": 3, "label": "Open Another",
                          "custom_id": f"crate:open_again:{crate_name}:{user_id}"})
     if any(n == "Fresh Tracks" for n, _ in extras.get("items") or []):
-        btns.insert(0, _mbtn("Use Fresh Tracks", f"use:card:Fresh Tracks:{user_id}", "fresh_tracks", 3))
+        btns.insert(0, _use_btn(user_id, "Fresh Tracks", "Use Fresh Tracks"))
 
     return [{"type": 17, "accent_color": crate["color"], "spoiler": False, "components": [
         {"type": 10, "content": content},
@@ -24837,7 +24852,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
         async with user_transaction(owner_id):
-            give_daily_gift(owner_id, parts[2], int(parts[3]))
+            give_daily_gift(owner_id, parts[2], int(parts[3]), picked=True)
         await smart_update_v2(interaction, build_daily_components(owner_id))
         return
 
@@ -30300,7 +30315,7 @@ def build_info_components(user_id: str) -> list:
 
     btns = []
     if cat == "items" and key != "Scratch Pad" and _use_owned(user_id)["heal" if key in HEALING_ITEMS else "item"].get(key):
-        btns.append({"type": 2, "style": 3, "label": "Use it", "custom_id": f"use:card:{key}:{user_id}"})
+        btns.append(_use_btn(user_id, key, "Use it"))
     elif cat in ("tools", "ammo"):
         btns.append({"type": 2, "style": 2, "label": "Equipment", "emoji": emoji_partial("equipment"), "custom_id": f"nav:equip:{user_id}"}
                     if cat == "tools" and key in data[user_id].get("owned_tools", []) else
@@ -30596,16 +30611,11 @@ async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: 
             msg = f"{it['emoji']} Jolted up — **+{HUNTERS_STIM_PCT}% damage dealt** for {HUNTERS_STIM_MINUTES} min, in any danger encounter."
 
         elif item_name == "Fresh Tracks":
-            biome = data[user_id].get("biome", "village")
             if data[user_id].get("_fresh_tracks"):
                 msg, color, consume = f"{emoji('cross_mark')} You already follow fresh tracks. Go hunting first.", 0xE74C3C, False
             else:
                 data[user_id]["_fresh_tracks"] = True
-                _, is_new = fresh_tracks_target(user_id, biome)
-                where = "On the Explore map, follow the golden footprints to it." if explore_enabled(user_id) else "Go hunting now."
-                msg = (f"{it['emoji']} You found fresh tracks! Your next hunt in **{BIOME_NAMES[biome]}** finds "
-                       + ("an animal **you do not have yet**" if is_new else "the **rarest animal** there")
-                       + f", as a Perfect Catch. {where}")
+                msg = f"{it['emoji']} You found fresh tracks! {fresh_tracks_line(user_id)}"
 
         elif item_name in _TEMP_BOOST_ITEMS:
             stat, amount, minutes, verb = _TEMP_BOOST_ITEMS[item_name]
@@ -30778,9 +30788,16 @@ def build_use_components(user_id: str, note: str = "") -> list:
         *rows, {"type": 1, "components": btns + [menu]}]}]
 
 
+def _use_btn(user_id: str, name: str, label: str) -> dict:
+    """A button that uses one `name` at once. The count in its id makes a double click or an old message use nothing."""
+    kind = _use_info(name)[0]
+    icon = "fresh_tracks" if name == "Fresh Tracks" else ""
+    return _mbtn(label, f"use:go:{_use_owned(user_id).get(kind, {}).get(name, 0)}:1:{name}:{user_id}", icon, 3)
+
+
 def build_use_card_components(user_id: str, name: str, note: str = "") -> list:
     """One item: what it does, how many you have, and the amounts as buttons. The count you have is in each button's id,
-    so a double click uses one, not two."""
+    so a double click uses one, not two. After a use (``note``) the way on is a Hunt button."""
     kind, em, what = _use_info(name)
     have = _use_owned(user_id).get(kind, {}).get(name, 0)
     body = (f"### {em} {name}\n" + (f"{note}\n" if note else "") + f"-# {what}\nYou have **{have:,}**.")
@@ -30793,7 +30810,9 @@ def build_use_card_components(user_id: str, name: str, note: str = "") -> list:
             btns.append({"type": 2, "style": 2 if i else 3, "label": f"Open {n}" if n < have or n == 1 else f"Open all {n}",
                          "custom_id": f"use:go:{have}:{n}:{name}:{user_id}"})
     elif have:
-        btns.append({"type": 2, "style": 3, "label": "Use it", "custom_id": f"use:go:{have}:1:{name}:{user_id}"})
+        btns.append({"type": 2, "style": 2 if note else 3, "label": "Use another" if note else "Use it", "custom_id": f"use:go:{have}:1:{name}:{user_id}"})
+    if note and kind != "crate" and not player_in_combat(user_id):
+        btns.insert(0, _mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3))
     back = {"type": 2, "style": 2, "label": "◀ All items", "custom_id": f"use:open:{user_id}"}
     rows = [btns + [back]] if len(btns) < 4 else [btns, [back]]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
@@ -30827,6 +30846,9 @@ async def use_click(interaction, parts: list, values: list) -> None:
     """use:open | use:pick_<kind> | use:go:<count you had>:<amount>:<name>"""
     uid = parts[-1]
     if parts[1] == "card" and len(parts) == 4 and _use_info(parts[2])[0]:
+        if parts[2] == "Fresh Tracks" and item_count(uid, "Fresh Tracks") and time.time() >= _use_busy.get(uid, 0):     # an old "Use Fresh Tracks" button
+            await use_click(interaction, ["use", "go", str(item_count(uid, "Fresh Tracks")), "1", "Fresh Tracks", uid], values)
+            return
         await smart_update_v2(interaction, build_use_card_components(uid, parts[2]))
         return
     if parts[1].startswith("pick_") and values and _use_info(values[0])[0]:
@@ -30859,7 +30881,9 @@ async def use_cmd(interaction: discord.Interaction, item: str | None = None, qua
         return
     name = _use_resolve(item) if item else None
     if name and (_use_owned(user_id)[_use_info(name)[0]].get(name) or (name == "Scratch Pad" and data[user_id].get("scratch_pad"))):
-        await _use_now(interaction, user_id, name, quantity)
+        async def say(text, _color):                       # the result with its buttons (Hunt), only for the player
+            await send_v2_followup(interaction, build_use_card_components(user_id, name, text), ephemeral=True)
+        await _use_now(interaction, user_id, name, quantity, say)
         return
     note = ""
     if name:
