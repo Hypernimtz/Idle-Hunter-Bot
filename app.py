@@ -10062,7 +10062,7 @@ def _ex_advance(user_id: str, st: dict) -> list[str]:
         _ex_spawn(st)
         for a in st["animals"][had:had + 1]:
             if _ex_seen(st, a):
-                lines.append(f"{animal_emoji(a['name'])} A **{a['name']}** comes into view.")
+                lines.append(f"{animal_emoji(a['name'])} {'An' if a['name'][0] in 'AEIO' else 'A'} **{a['name']}** comes into view.")
     st["steps"] = st.get("steps", 0) + 1            # counted before the clues: a step can widen the land and move the picture,
     #                                                 and a clue must speak of the map the player is about to see
     # clues: appear when something unseen is near, stay fresh while you close in, fade otherwise
@@ -10576,7 +10576,7 @@ def explore_walk(user_id: str, sub: str) -> dict:
         known, alarms = _ex_sights(st), _ex_alarms(st)
         out = explore_move(user_id, sub)
         new = [ln for ln in st.get("msg", "").split("\n") if ln]
-        lines += [ln for ln in new if ln not in lines]
+        lines = list(dict.fromkeys(lines + new))
         if (out["kind"] != "moved" or any(ln not in _EX_WALK_PAST and not ln.startswith("-# ") for ln in new)
                 or _ex_over(st) or _ex_near(st) or _ex_sights(st) - known or _ex_alarms(st) - alarms
                 or not _ex_walk_on(st, _EX_DIRS[sub])):
@@ -10591,10 +10591,10 @@ def _ex_good_ground(st: dict, x: int, y: int) -> bool:
     return _ex_walkable(st, x, y) and _ex_animal_safe(st, x, y) and not (p and p["eff"] in ("damage", "push_back"))
 
 
-def _ex_tracks_dir(st: dict) -> str:
-    """The arrow to press for the shortest way to the nearest animal ("" when there is none)."""
+def _ex_tracks_dir(st: dict, a: dict | None = None) -> str:
+    """The arrow to press for the shortest way to the nearest animal, or to animal `a` ("" when there is none)."""
     start = (st["x"], st["y"])
-    goals = {(a["x"], a["y"]) for a in st["animals"]}
+    goals = {(b["x"], b["y"]) for b in ([a] if a else st["animals"])}
     if not goals:
         return ""
     for safe in (True, False):                               # round lava and thorns; through them only when there is no other way
@@ -11906,7 +11906,8 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
             label = "Rustling bush" if _ex_bush_shown(st, a) else _EX_CLUE_LABEL.get(beh, "Nearby movement")
             if a.get("gold"):
                 label = "✨ Golden footprints"
-            nearby.append(f"{arrow}  **{label}** · roughly {max(2, 2 * round(dd / 2))} tiles away")
+            way = _EX_DIR_WORDS.get(_ex_tracks_dir(st, a)) if FEATURE_EXPLORE_WALK and not nearby and not over else None      # round the rocks
+            nearby.append(f"{arrow}  **{label}** · roughly {max(2, 2 * round(dd / 2))} tiles away" + (f" · press {way[0]}" if way else ""))
     if len(nearby) > EXPLORE_NEARBY_SHOWN:
         nearby[EXPLORE_NEARBY_SHOWN:] = [f"-# +{len(nearby) - EXPLORE_NEARBY_SHOWN} more around you"]
     msg = "\n".join(ln for ln in st.get("msg", "").split("\n") if ln.strip())

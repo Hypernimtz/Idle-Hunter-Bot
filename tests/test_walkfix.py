@@ -145,6 +145,10 @@ def test_tracks_go_the_way_round_and_never_into_lava():
         assert app._ex_tracks_dir(st) == "e"
         blob = json.dumps(app.build_explore_components(U), ensure_ascii=False)
         assert "Tracks go right" in blob and "Press ▶" in blob
+    with _world({(7, y): "stone" for y in range(4, 12)}):                         # a track behind a wall: the way round it is on the line
+        d, st = _field()
+        te._calm(st, dx=5, clue=3)
+        assert "tiles away · press ▲" in json.dumps(app.build_explore_components(U), ensure_ascii=False)
     with _world({(7, y): "lava" for y in range(4, 12)}):
         d, st = _field()
         te._calm(st, dx=6)
