@@ -324,6 +324,8 @@ def test_the_page_opens_and_counts_at_most_once_a_minute():
 def test_errors_are_kept_without_secrets_and_the_same_one_is_one_line():
     _reset()
     app._adm_errors.clear()
+    if os.path.exists(app.ADM_ERROR_FILE):
+        os.remove(app.ADM_ERROR_FILE)
     app._ADM_SECRETS.append("sup3r-s3cret-token")
 
     async def go():
@@ -337,7 +339,7 @@ def test_errors_are_kept_without_secrets_and_the_same_one_is_one_line():
         app.print("world_condition_task error:", ValueError("boom"))
         app.print("⏱️ Event loop stalled ~2.5s at 10:00:00Z")
         app.print("everything is fine")
-        await asyncio.sleep(1.2)
+        await asyncio.sleep(1.6)
     try:
         run(go())
         assert len(app._adm_errors) == 5, list(app._adm_errors)
@@ -354,7 +356,7 @@ def test_errors_are_kept_without_secrets_and_the_same_one_is_one_line():
         assert app._adm_stalls[-1][1] == 2.5
         app._adm_errors.clear()
         app._adm_trim_errors()                                            # after a restart they are still there
-        assert len(app._adm_errors) == 5
+        assert len(app._adm_errors) == 5, list(app._adm_errors)
     finally:
         app._ADM_SECRETS.remove("sup3r-s3cret-token")
         app._adm_errors.clear()
@@ -372,7 +374,128 @@ def test_the_error_pages_fit_with_a_lot_of_trouble():
 # ── who may press ─────────────────────────────────────────────
 
 PRESSES = [f"admin:nav:switches:{ADMIN}", f"admin:swpage:hunt:{ADMIN}", f"admin:swpick:hunt:{ADMIN}",
-           f"admin:aform:off-FEATURE_CROWN:{ADMIN}", f"admin:nav:today:{ADMIN}", f"admin:errors:0:{ADMIN}", f"admin:usage:0:{ADMIN}"]
+           f"admin:aform:off-FEATURE_CROWN:{ADMIN}", f"admin:nav:today:{ADMIN}", f"admin:errors:0:{ADMIN}", f"admin:usage:0:{ADMIN}",
+           f"insp:what:{OTHER}:0:{ADMIN}", f"insp:gback:{OTHER}:{ADMIN}", f"insp:aform:msg-{OTHER}:{ADMIN}", f"insp:aform:back-{OTHER}-e1:{ADMIN}",
+           f"insp:aform:op-{OTHER}:{ADMIN}"]
+
+
+# ── what happened to a player ─────────────────────────────────
+
+BIG = "123456789012345678"
+
+
+def _story():
+    """A bad day: bought a tool, sent money away, lost crates."""
+    _reset()
+    app._adm_errors.clear()
+    app._outages[:] = []
+    d = tr._mk_user(BIG, money=1000, gems=5, level=30)
+    d["crate_inv"] = {}
+
+    async def go():
+        for i in range(4):
+            app.add_money(BIG, 10, "sell")
+        app.spend_money(BIG, 300, "gift send", f"to {OTHER}")
+        app.spend_gems(BIG, 2, "shop: boost")
+        await asyncio.sleep(0.05)
+        await backend.flush_economy_buffer()
+        backend.log_item_event(BIG, "crate", "Rare Crate", -3, 0, "cmd:/use")
+        await backend.flush_item_buffer()
+    run(go())
+    return d
+
+
+def _refs():
+    return {(r["kind"], r["source"]): r["ref"] for r in run(backend.admin_read(lambda c: backend.admin_events(c, BIG)))}
+
+
+def test_what_happened_shows_it_all_in_words():
+    _story()
+    app._adm_error("Button failed: fight:shoot", "KeyError: 'hp'", BIG)
+    app._adm_error("Button failed: somebody else", "KeyError: 'x'", OTHER)
+    app._outages.append([int(time.time()) - 400, int(time.time()) - 200])
+    app._append_line(app.ADMIN_LOG_FILE, json.dumps({"ts": int(time.time()), "admin": ADMIN, "action": "warn", "detail": f"{BIG} reason='rude'"}))
+    app._append_line(app.ADMIN_LOG_FILE, json.dumps({"ts": int(time.time()), "admin": ADMIN, "action": "warn", "detail": f"9{BIG} reason='another player'"}))
+    try:
+        with Desk() as d:
+            t = d.press(f"insp:user:{BIG}:{ADMIN}")
+            _check(d.h.panels[-1])
+            assert f"insp:what:{BIG}:0:{ADMIN}" in t
+            t = d.press(f"insp:what:{BIG}:0:{ADMIN}")
+            _check(d.h.panels[-1])
+            assert "**+40** (4x): sell" in t and f"to user{OTHER} ({OTHER})" in t.replace(app.get_username(OTHER), f"user{OTHER}")
+            assert "fight:shoot" in t and "somebody else" not in t and "offline** for 3" in t
+            assert "rude" in t and "another player" not in t and "**-3** Rare Crate" in t
+            d.press(f"insp:what:{BIG}:7:{ADMIN}")                          # an old button after rows went away
+            _check(d.h.panels[-1])
+    finally:
+        app._outages[:] = []
+        app._adm_errors.clear()
+
+
+def test_give_back_needs_a_reason_and_works_once():
+    d = _story()
+    refs = _refs()
+    money, gift = d["money"], refs[("money", "gift send")]
+    with Desk() as k:
+        t = k.press(f"insp:gback:{BIG}:{ADMIN}", [gift])
+        _check(k.h.panels[-1])
+        assert "who keeps it" in t and "In the same moment they got" in t and d["money"] == money
+        k.press(f"insp:aform:back-{BIG}-{gift}:{ADMIN}")
+        first, second = k.modals[-1], None
+        assert "Write down why" in k.fill("  ") and d["money"] == money
+        k.press(f"insp:aform:back-{BIG}-{gift}:{ADMIN}")
+        second = k.modals[-1]
+        assert second is not first
+        assert "got back" in k.fill("sent to the wrong one", "Take care!")
+        assert d["money"] == money + 300 and d["given_back"] == [gift] and "Take care!" in d["inbox"][-1]["t"]
+        assert k.log == [(ADMIN, "give_back", k.log[0][2])] and "sent to the wrong one" in k.log[0][2] and BIG in k.log[0][2]
+        k.modals.append(first)                                            # the first form, sent again later
+        assert "already given back" in k.fill("again") and d["money"] == money + 300 and len(k.log) == 1
+        assert "can't be given back" in k.press(f"insp:gback:{BIG}:{ADMIN}", [gift])
+        for key in (("gems", "shop: boost"), ("crate", "cmd:/use")):
+            k.press(f"insp:gback:{BIG}:{ADMIN}", [refs[key]])
+            _check(k.h.panels[-1])
+            assert "got back" in run(app.adm_give_back(BIG, refs[key], ADMIN, "crash"))
+        assert d["gems"] == 5 and d["crate_inv"] == {"Rare Crate": 3}
+        for bad in (refs[("money", "sell")], "e999999", "x1", "", "e1 OR 1=1"):     # not a loss, not there, rubbish
+            assert "got back" not in run(app.adm_give_back(BIG, bad, ADMIN, "x"))
+        assert "is gone" in run(app.adm_give_back(OTHER, gift, ADMIN, "x"))       # somebody else's loss
+        t = k.press(f"insp:what:{BIG}:0:{ADMIN}")
+        assert "admin give back" in t and "insp:gback" not in t                    # all is given back
+    kept = backend.migrate_user_dict(json.loads(json.dumps(d)))
+    assert len(kept["given_back"]) == 3                                   # it is still known after a restart
+
+
+def test_two_admins_at_once_give_back_once():
+    d = _story()
+    money, gift = d["money"], _refs()[("money", "gift send")]
+
+    async def both():
+        return await asyncio.gather(*[app.adm_give_back(BIG, gift, ADMIN, "x") for _ in range(4)])
+    got = run(both())
+    assert sum("got back" in g for g in got) == 1 and d["money"] == money + 300
+
+
+def test_write_to_a_player_and_the_filled_in_forms():
+    d = _story()
+    with Desk() as k:
+        k.press(f"insp:aform:msg-{BIG}:{ADMIN}")
+        assert "next command" in k.fill("Your crates are back.")
+        assert "Your crates are back." in d["inbox"][-1]["t"] and k.log[-1][1] == "write_to"
+        for op in app._ADM_PLAYER_OPS:
+            k.modals.clear()
+            k.press(f"insp:aform:op-{BIG}:{ADMIN}", [op])
+            assert k.modals and k.modals[0].uid_in.default == BIG, op
+        assert run(_form_of(app.AdminBanModal)).uid_in.default is None      # the usual form stays empty
+        k.modals.clear()
+        k.press(f"insp:aform:op-{BIG}:{ADMIN}", ["delete_account"])
+        assert not k.modals
+        assert "no longer exists" in k.press(f"insp:aform:msg-404:{ADMIN}")
+
+
+async def _form_of(cls):
+    return cls(ADMIN)
 
 
 async def _form(what, arg):
@@ -383,7 +506,7 @@ def test_nobody_else_gets_anywhere():
     _reset()
     with Desk() as d:
         for cid in PRESSES:
-            for c in (cid, cid.replace(ADMIN, OTHER)):                       # my panel, and one they made up
+            for c in (cid, cid[:-len(ADMIN)] + OTHER):                       # my panel, and one they made up
                 t = d.press(c, ["FEATURE_CROWN"], uid=OTHER)
                 assert "Admins only" in t and not d.h.panels and not d.modals, c
         for what in app._ADM_FORMS:                                          # a form that was open when the right was taken away

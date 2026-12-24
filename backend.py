@@ -3072,3 +3072,27 @@ def admin_usage(conn, now: float, events, exclude=()) -> dict:
                 day.add(uid)
         out[ev] = [len(day - {None}), n[0], len(people - {None}), n[1]]
     return out
+
+
+_ADMIN_ROW = ("ref", "created_at", "kind", "name", "source", "delta", "detail", "ctx")
+_ADMIN_ECO = "SELECT 'e' || id, created_at, currency, '', source, delta, COALESCE(detail, ''), COALESCE(ctx, '') FROM economy_log WHERE user_id = ? "
+_ADMIN_ITEM = "SELECT 'i' || id, created_at, kind, name, source, delta, '', source FROM item_log WHERE user_id = ? "
+
+
+def admin_events(conn, user_id: str, limit: int = 500) -> list[dict]:
+    """One player's newest money, gem and item changes, newest first. "ref" names the row for admin_event."""
+    rows = [r for sql in (_ADMIN_ECO, _ADMIN_ITEM)
+            for r in conn.execute(sql + "ORDER BY created_at DESC, id DESC LIMIT ?", (str(user_id), limit))]
+    return sorted((dict(zip(_ADMIN_ROW, r)) for r in rows), key=lambda r: r["created_at"], reverse=True)[:limit]
+
+
+def admin_event(conn, user_id: str, ref: str) -> tuple[dict | None, list[dict]]:
+    """(this one change of this player, what else changed for them in the same moment)"""
+    if ref[:1] not in "ei" or not ref[1:].isdigit():
+        return None, []
+    row = conn.execute((_ADMIN_ECO if ref[0] == "e" else _ADMIN_ITEM) + "AND id = ?", (str(user_id), int(ref[1:]))).fetchone()
+    if row is None:
+        return None, []
+    near = [dict(zip(_ADMIN_ROW, r)) for sql in (_ADMIN_ECO, _ADMIN_ITEM) for r in conn.execute(
+        sql + "AND created_at BETWEEN datetime(?, '-2 seconds') AND datetime(?, '+2 seconds') LIMIT 20", (str(user_id), row[1], row[1]))]
+    return dict(zip(_ADMIN_ROW, row)), [r for r in near if r["ref"] != ref]

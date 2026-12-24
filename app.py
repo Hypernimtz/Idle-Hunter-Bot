@@ -4260,8 +4260,9 @@ def _write_text(path: str, text: str, order: int | None = None) -> None:
         _write_done[path] = order
 
 def _append_line(path: str, line: str) -> None:
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(line + "\n")
+    with _write_locks.setdefault(path, threading.Lock()):          # two lines at once: on Windows one was lost
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
 
 async def _locked_write(path: str, text: str, order: int | None = None) -> None:
     global _file_write_lock
@@ -32854,6 +32855,7 @@ async def build_inspect_user_components(admin_id: str, uid: str) -> list:
             _insp_btn("Export", f"form:export:{uid}", admin_id, 2, "📄"),
             _insp_btn("◀ Inspect", "home", admin_id),
         ]},
+        *_adm_player_rows(admin_id, uid),
     ]}]
 
 async def build_inspect_log_components(admin_id: str) -> list:
@@ -33390,6 +33392,8 @@ async def _insp_component(interaction: discord.Interaction, parts: list[str], va
     admin_id = parts[-1]
     if str(interaction.user.id) != admin_id or admin_id not in BOT_ADMIN_ID:
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Admins only.", 0xE74C3C)
+        return
+    if await _adm_insp(interaction, parts, values):
         return
     sub, picked = parts[1], (values[0] if values else "")
     if sub == "form":
@@ -35243,12 +35247,204 @@ async def build_admin_usage(admin_id: str) -> list:
         _admin_row(_admin_btn("Refresh", f"admin:usage:0:{a}", emoji_key="refresh"), _admin_btn("◀ How it goes", f"admin:nav:today:{a}"))])
 
 
+# ── WHAT HAPPENED TO A PLAYER (/inspect) ──────
+ADM_WHAT_PAGE = 14
+ADM_WHAT_ROWS = 500                 # the newest changes that are looked at
+_ADM_BAGS = {kind: key for key, kind in _INV_TRACKED}
+# (menu name, what the form is for) - opens the usual /bot form with the player already filled in; it asks before it does anything big
+_ADM_PLAYER_OPS = ["give_money", "give_gems", "give_crate", "give_ammo", "grant_tool", "grant_title", "grant_special", "take_money", "take_gems",
+                   "warn", "clearwarns", "ban", "unban", "clear_cooldowns", "clearverify", "toggle_tester", "reset_account"]
+
+
+def _adm_player_rows(admin_id: str, uid: str) -> list:
+    """What /inspect shows under a player, next to its own buttons."""
+    a = admin_id
+    names = {op: label for acts in _ADMIN_SECTION_ACTIONS.values() for op, _icon, label in acts}
+    ops = [(op, names[op]) for op in _ADM_PLAYER_OPS if op in names]
+    return [_admin_row(_admin_btn("What happened", f"insp:what:{uid}:0:{a}", 1, "search_alt"),
+                       _admin_btn("Write to them", f"insp:aform:msg-{uid}:{a}", 1, "mailbox")),
+            {"type": 1, "components": [{"type": 3, "custom_id": f"insp:aform:op-{uid}:{a}", "placeholder": "Do something for or against this player",
+                "min_values": 1, "max_values": 1, "options": [{"label": label[:100], "value": op} for op, label in ops]}]}]
+
+
+def _adm_log_about(uid: str) -> list[dict]:
+    """What admins did to this player (reads the file: run it in a thread)."""
+    try:
+        with open(ADMIN_LOG_FILE, encoding="utf-8") as f:
+            raw = deque(f, maxlen=5000)
+    except OSError:
+        return []
+    out = []
+    for line in raw:
+        if uid in line:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if re.search(rf"(?<!\d){re.escape(uid)}(?!\d)", str(e.get("detail", ""))) and e.get("action") != "inspect_export":
+                out.append(e)
+    return out
+
+
+def _adm_names(text: str) -> str:
+    """'to 1234' -> 'to Robin (1234)'"""
+    return re.sub(r"\b(to|from|by) (\d+)\b", lambda m: f"{m[1]} {get_username(m[2])} ({m[2]})" if m[2] in data else m[0], text)
+
+
+def _adm_change(r: dict, n: int = 1) -> str:
+    icon = _KIND_ICON.get(r["kind"], "•")
+    return f"{icon} **{r['delta']:+,}**" + (f" {r['name']}" if r["name"] else "") + (f" ({n}x)" if n > 1 else "")
+
+
+async def _adm_timeline(uid: str) -> list[dict]:
+    """Everything the logs know about this player, newest first: {"ts", "text", "rows"}. The same change again within
+    15 minutes is one entry; "rows" are the changes in it."""
+    rows = await backend.admin_read(lambda c: backend.admin_events(c, uid, ADM_WHAT_ROWS)) or []
+    out, open_ = [], {}
+    for r in rows:
+        r["ts"] = _insp_ts(r["created_at"])
+        key = (r["kind"], r["name"], r["source"], r["detail"], r["delta"] > 0)
+        e = open_.get(key)
+        if e is None or e["last"] - r["ts"] > 900:
+            e = open_[key] = {"ts": r["ts"], "rows": []}
+            out.append(e)
+        e["last"] = r["ts"]
+        e["rows"].append(r)
+    for e in out:
+        first = e["rows"][0]
+        ctx = first["ctx"] if first["ctx"] not in ("", "system", first["source"]) else ""
+        e["text"] = (_adm_change({**first, "delta": sum(r["delta"] for r in e["rows"])}, len(e["rows"])) + f": {first['source']}"
+                     + (f", {_adm_names(first['detail'])}" if first["detail"] else "") + (f" `{ctx}`" if ctx else ""))
+    since = rows[-1]["ts"] if len(rows) >= ADM_WHAT_ROWS else time.time() - backend.ECONOMY_LOG_DAYS * 86400
+    for e in await asyncio.to_thread(_adm_log_about, uid):
+        out.append({"ts": int(e.get("ts", 0)), "rows": [], "text": f"{emoji('wrench')} **Admin:** {e.get('action')}, {str(e.get('detail', '')).replace(uid, 'them')}"})
+    for e in _adm_errors:
+        if e["user"] == uid:
+            out.append({"ts": e["ts"], "rows": [], "text": f"{emoji('red_ball')} **Error:** {e['where']}, {e['text']}"})
+    for start, end in _outages:
+        out.append({"ts": int(end), "rows": [], "text": f"{emoji('warning')} **The bot was offline** for {_fmt_dur(end - start)}"})
+    return sorted((e for e in out if e["ts"] >= since), key=lambda e: -e["ts"])
+
+
+def _adm_can_give_back(d: dict, r: dict) -> bool:
+    return r["delta"] < 0 and not r["source"].startswith("admin") and r["ref"] not in (d.get("given_back") or [])
+
+
+async def build_admin_what(admin_id: str, uid: str, page: int = 0, note: str = "") -> list:
+    a, events, d = admin_id, await _adm_timeline(uid), data[uid]
+    pages = max(1, -(-len(events) // ADM_WHAT_PAGE))
+    page = max(0, min(page, pages - 1))
+    shown = events[page * ADM_WHAT_PAGE:(page + 1) * ADM_WHAT_PAGE]
+    lines = [f"<t:{e['ts']}:R> {_clip(e['text'], 190)}" for e in shown]
+    lost = [r for e in shown for r in e["rows"] if _adm_can_give_back(d, r)][:25]
+    menu = [{"type": 1, "components": [{"type": 3, "custom_id": f"insp:gback:{uid}:{a}", "placeholder": "Give something back", "min_values": 1, "max_values": 1,
+             "options": [{"label": _clip(f"{-r['delta']:,} {r['name'] or r['kind']}", 100), "value": r["ref"],
+                          "description": _clip(f"{_fmt_dur(max(0, time.time() - r['ts']))} ago, {r['source']}" + (f", {_adm_names(r['detail'])}" if r["detail"] else ""), 100)}
+                         for r in lost]}]}] if lost else []
+    return _adm_panel(f"## {emoji('search_alt')} What happened to {get_username(uid)}\n" + (f"{note}\n\n" if note else "")
+                      + ("\n".join(lines) or "Nothing is written down about this player.")
+                      + f"\n\n-# Page {page + 1} of {pages}. Money, gems, items, errors, restarts and what admins did. Ammo used up by hunting is not written down.", [
+        *menu,
+        _admin_row({**_admin_btn("◀ Newer", f"insp:what:{uid}:{page - 1}:{a}"), "disabled": page == 0},
+                   {**_admin_btn("Older ▶", f"insp:what:{uid}:{page + 1}:{a}"), "disabled": page >= pages - 1},
+                   _admin_btn("Write to them", f"insp:aform:msg-{uid}:{a}", 1, "mailbox"), _admin_btn("◀ Player", f"insp:user:{uid}:{a}"))])
+
+
+async def build_admin_giveback(admin_id: str, uid: str, ref: str) -> list:
+    """What it was, what they got for it, and the button that asks for a reason."""
+    a = admin_id
+    r, near = await backend.admin_read(lambda c: backend.admin_event(c, uid, ref)) or (None, [])
+    if r is None or not _adm_can_give_back(data[uid], r):
+        return await build_admin_what(a, uid, 0, f"{emoji('warning')} That can't be given back (or it was already).")
+    got = [n for n in near if n["delta"] > 0]
+    who = re.search(r"\bto (\d+)\b", r["detail"])
+    warn = ([f"In the same moment they got {', '.join(_adm_change(n) for n in got[:6])}. They keep that."] if got else [])
+    warn += [f"It went to **{get_username(who[1])}** (`{who[1]}`), who keeps it."] if who else []
+    warn += ["It counts as earned at the level they have now."] if r["kind"] in _LEVEL_BAGS else []
+    back = _adm_change({**r, "delta": -r["delta"]})
+    return _adm_panel(f"## {emoji('gift')} Give this back to {get_username(uid)}?\n{back}\nLost <t:{_insp_ts(r['created_at'])}:R>: {r['source']}"
+                      + (f", {_adm_names(r['detail'])}" if r["detail"] else "") + "".join(f"\n{emoji('warning')} {w}" for w in warn)
+                      + "\n\nYou write down why. Each loss can be given back once. They see it at their next command.", [
+        _admin_row(_admin_btn("Give it back", f"insp:aform:back-{uid}-{ref}:{a}", 3, "gift"), _admin_btn("◀ Back", f"insp:what:{uid}:0:{a}"))], 0xF1C40F)
+
+
+async def adm_give_back(uid: str, ref: str, admin_id: str, why: str, words: str = "") -> str:
+    """Undo one loss, once. Returns the line for the screen."""
+    if not why:
+        return f"{emoji('cross_mark')} Write down why."
+    r, _near = await backend.admin_read(lambda c: backend.admin_event(c, uid, ref)) or (None, [])
+    if r is None or uid not in data:
+        return f"{emoji('cross_mark')} That entry is gone."
+    kind, name, n = r["kind"], r["name"], -r["delta"]
+    async with user_transaction(uid):
+        d = data[uid]
+        if not _adm_can_give_back(d, r):
+            return f"{emoji('warning')} That was already given back."
+        with inv_source("admin give back"):
+            if kind == "money":
+                add_money(uid, n, "admin give back", why[:100])
+            elif kind == "gems":
+                add_gems(uid, n, "admin give back", why[:100])
+            elif kind == "tool":
+                if name in d.setdefault("owned_tools", []):
+                    return f"{emoji('warning')} They have the {name} already."
+                d["owned_tools"].append(name)
+            elif kind == "item":
+                add_item(uid, name, n)
+            elif kind in _ADM_BAGS:
+                bag = d.setdefault(_ADM_BAGS[kind], {})
+                bag[name] = bag.get(name, 0) + n
+            else:
+                return f"{emoji('cross_mark')} I can't give back a {kind}."
+            mark_user_dirty(uid)
+        d["given_back"] = [*(d.get("given_back") or []), ref][-1000:]
+        what = _adm_change({**r, "delta": n})
+        notify_player(uid, f"{emoji('gift')} You got back {what}." + (f" {_clip(words, 200)}" if words else ""))
+    admin_audit(admin_id, "give_back", f"{uid} {n} {name or kind} (lost: {r['source']} {r['created_at']}): {why[:200]}")
+    return f"{emoji('check_mark')} {get_username(uid)} got back {what}."
+
+
+async def adm_write_to(uid: str, admin_id: str, words: str) -> str:
+    if not words:
+        return f"{emoji('cross_mark')} Write something first."
+    async with user_transaction(uid):
+        notify_player(uid, f"{emoji('mailbox')} **A message from the bot team:** {_clip(words, 240)}")
+    admin_audit(admin_id, "write_to", f"{uid}: {words[:240]!r}")
+    return f"{emoji('check_mark')} {get_username(uid)} sees it at their next command."
+
+
+async def _adm_insp(interaction: discord.Interaction, parts: list[str], values: list) -> bool:
+    """The insp:... buttons of this block (the admin right is already checked). False = not one of them."""
+    kind, a, picked = parts[1], parts[-1], (values[0] if values else "")
+    if kind not in ("what", "gback", "aform"):
+        return False
+    what, _, arg = parts[2].partition("-")
+    uid = arg.partition("-")[0] if kind == "aform" else parts[2]
+    if uid not in data:
+        await send_ephemeral_v2(interaction, "That player no longer exists.", 0xE74C3C)
+    elif kind == "what":
+        await smart_update_v2(interaction, await build_admin_what(a, uid, int(parts[3]) if parts[3].isdigit() else 0))
+    elif kind == "gback":
+        await smart_update_v2(interaction, await build_admin_giveback(a, uid, picked))
+    elif what == "op":
+        form = _admin_modal_for(picked, a) if picked in _ADM_PLAYER_OPS else None
+        if form is not None:
+            form.uid_in.default = uid                  # discord.py gives every form its own copy of its fields
+            await interaction.response.send_modal(form)
+    elif what in _ADM_FORMS:
+        await interaction.response.send_modal(AdminToolModal(a, what, arg))
+    return True
+
+
 # ── the form behind every tool here, and the buttons ──
 
 # what -> (title, [(label, placeholder, required, max length, long text)])
 _ADM_FORMS = {
     "on":  ("Switch it on",  [("Why? (for the admin log)", "e.g. fixed in the last update", True, 200, False)]),
     "off": ("Switch it off", [("Why? (for the admin log)", "e.g. the map does not open", True, 200, False)]),
+    "msg": ("Write to this player", [("They see it at their next command", "Short and friendly", True, 240, True)]),
+    "back": ("Give it back", [("Why? (for the admin log)", "e.g. the bot crashed during the fight", True, 200, False),
+                              ("A line for the player (or empty)", "e.g. Sorry for the trouble!", False, 200, False)]),
 }
 
 
@@ -35274,6 +35470,13 @@ class AdminToolModal(_V2Modal, title="Admin"):
 
 async def _adm_submit(a: str, what: str, arg: str, v: list[str]) -> list:
     """One filled-in form (the admin right is already checked) -> the screen to show."""
+    if what in ("msg", "back"):
+        uid, _, ref = arg.partition("-")
+        if uid not in data:
+            return build_inspect_home(a, "That player no longer exists.")
+        if what == "msg":
+            return await build_admin_what(a, uid, 0, await adm_write_to(uid, a, v[0]))
+        return await build_admin_what(a, uid, 0, await adm_give_back(uid, ref, a, v[0], v[1]))
     note = await adm_switch(arg, what == "on", a, v[0])
     return build_admin_switches(a, _sw_info(arg)[0], note)
 
