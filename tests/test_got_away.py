@@ -193,7 +193,7 @@ def test_the_first_player_can_get_the_boot_back_alone_but_their_own_hits_have_he
         assert jay["_boss"]["mhp"] < jay["_boss"]["mhp_max"]
         paid = jay["money"]
         out = _win(c, JAY)
-        assert "You got your 🥾 boot back" in out[0][1] and not jay.get("inbox")
+        assert "You got your boot back" in out[0][1] and not jay.get("inbox")
         lo, hi = app.myth_repeat_bounty_range("Bigfoot")
         assert lo <= jay["money"] - paid - 675 <= hi
 
@@ -215,7 +215,7 @@ def test_ask_for_help_tell_everyone_and_thanks():
         assert out[0][0] == "public" and mika["_boss"]["loose"] == _only()["id"]
         out = _win(c, MIKA)
         out = c.click(MIKA, _button(out[0][1], "Tell everyone"))
-        assert "that had jay's 🥾 boot" in out[0][1]
+        assert "that had jay's boot" in out[0][1]
         assert "Too late" in c.click(DUY, go)[0][1]                               # the old post says who was faster
         # jay reads it at the next press, and one press says thanks
         it = c.interaction(JAY, "x")
@@ -225,7 +225,7 @@ def test_ask_for_help_tell_everyone_and_thanks():
         assert c.out[0][0] == "private" and "You get your boot back" in c.out[0][1]
         thanks = _button(c.out[0][1], "Say thanks")
         c.click(JAY, thanks)
-        assert [n["t"] for n in mika["inbox"]] == ["🙏 **jay** says thanks for the 🥾 boot!"]
+        assert [n["t"] for n in mika["inbox"]] == ["🙏 **jay** says thanks for the boot!"]
         assert "already said thanks" in c.click(JAY, thanks)[0][1] and len(mika["inbox"]) == 1
         c.click(DUY, f"loose:thanks:{MIKA}:{JAY}")                                # not theirs to press
         assert len(mika["inbox"]) == 1
@@ -582,7 +582,7 @@ def test_the_line_comes_once_then_every_tenth_hunt():
         assert not shown(JAY)                                                     # still waiting
         jay["_ga_wait"] = {}
         out = c.press(JAY, f"hunt:again:{JAY}", guild=HERE)
-        assert "still has your 🥾 boot" in out[0][1]
+        assert "still has your boot" in out[0][1]
         new = _player("9104", "newbie", level=1)
         new["tool"], new["stats"]["lifetime_hunts"] = "Bare Hands", 3                                        # the very first hunts are left alone
         assert not shown("9104")

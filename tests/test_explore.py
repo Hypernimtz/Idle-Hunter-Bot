@@ -547,7 +547,7 @@ def test_the_arrows_and_fire_sit_right_under_the_map_and_the_text_stays_short():
         assert comps[2]["components"][0]["custom_id"] == f"explore:w:{U}" and comps[3]["components"][0]["label"] == "Fire"
         text = "\n".join(c["content"] for c in comps if c["type"] == 10)
         assert text.count(" tiles ·") + text.count(" tile ·") == app.EXPLORE_NEARBY_SHOWN and "more around you" in text
-        assert text.count("🎯 **target**") == 1                                      # the target is always one of the two
+        assert text.count("**target**") == 1                                      # the target is always one of the two
         for gone in ("reach **", "animals caught in Explore", "×"):
             assert gone not in text, gone
         info = json.dumps(app.build_explore_info_components(U), ensure_ascii=False)
@@ -556,7 +556,7 @@ def test_the_arrows_and_fire_sit_right_under_the_map_and_the_text_stays_short():
         d["equipped_ammo"], d["ammo_inv"] = None, {"Wooden Arrow": 3}
         comps = app.build_explore_components(U)[0]["components"]
         assert [b["label"] for b in comps[4]["components"]] == ["Equip Ammo", app.buy_ammo_label(U)]
-        assert [b["label"] for b in comps[-1]["components"]] == ["New Expedition", "⚡ Quick Hunt", "◀ Menu", "Hunt together"]
+        assert [b["label"] for b in comps[-1]["components"]] == ["New Expedition", "Quick Hunt", "◀ Menu", "Hunt together"]
         # a finished trip: New Expedition comes before the summary, the arrows stay where they were
         d["equipped_ammo"], st["steps"] = "Wooden Arrow", app.EXPLORE_MAX_STEPS
         comps = app.build_explore_components(U)[0]["components"]
@@ -2867,7 +2867,7 @@ def test_the_season_view_has_paging_claim_tasks_and_a_way_back():
         assert f"season:view:1:{U}" in blob and f"season:tasks:{U}" in blob and f"season:claim:{U}" in blob and f"nav:menu:{U}" in blob
         assert "Claim all (3)" in blob
         txt = json.dumps(app.build_season_view(U, 0, image=False), ensure_ascii=False)
-        assert "attachment://" not in txt and "**1**" in txt and "🟢" in txt
+        assert "attachment://" not in txt and "**1**" in txt and app.emoji("gift") in txt
         assert app.build_season_view(U, 99) and app._season_page[U] == 9
         def pager(page):
             return next(c for c in app.build_season_view(U, page)[0]["components"] if c.get("type") == 1 and c["components"][0]["label"] == "◀")["components"]

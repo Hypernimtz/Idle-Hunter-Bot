@@ -40,6 +40,15 @@ EMOJI = {
     "abyssal_depths":     "<:abyssal_depths:1545568984131178506>",
     "celestial_peaks":    "<:celestial_peaks:1545568982629883986>",
 
+    # ── One sign per meaning (docs/EMOJI_GUIDE.md has the whole table) ──
+    "crown":              "👑",   # holds a region today
+    "new":                "🆕",   # the player never had this before
+    "gold_star":          "⭐",   # a star the player earned (a region done in Explore, a season lap)
+    "explore":            "🧭",   # Explore Mode and its steps
+    "souvenir":           "🎒",   # souvenirs and items to use
+    "medal":              "🏅",   # discovery stamps
+    "traveller":          "🧳",   # a visitor at the camp
+
     # ── Rarity ────────────────────────────────────────────────
     "rarity_common":      "<:Common_Rarity:1499983185105387590>",
     "rarity_uncommon":    "<:Uncommon_Rarity:1499983588236460032>",
