@@ -732,6 +732,16 @@ def test_nobody_else_gets_anywhere():
         assert not d.log and app.FEATURE_CROWN is True
 
 
+def test_no_function_of_the_bot_is_defined_twice():
+    """In one big file a new helper can silently replace an old one with the same name (_pct did, and broke Slots)."""
+    import ast
+    import collections
+    for file in ("app.py", "backend.py"):
+        with open(os.path.join(os.path.dirname(HERE), file), encoding="utf-8") as f:
+            names = collections.Counter(n.name for n in ast.parse(f.read()).body if hasattr(n, "name"))
+        assert not [k for k, v in names.items() if v > 1], [k for k, v in names.items() if v > 1]
+
+
 def _all_tests():
     return [n for n in globals() if n.startswith("test_")]
 

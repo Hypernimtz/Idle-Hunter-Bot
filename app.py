@@ -35161,7 +35161,7 @@ async def _adm_day() -> dict:
         return _adm_day_cache
 
 
-def _pct(part: int, of: int) -> str:
+def _adm_pct(part: int, of: int) -> str:
     return f"{part * 100 // of}%" if of else "nobody yet"
 
 
@@ -35185,9 +35185,9 @@ async def build_admin_today(admin_id: str) -> list:
                 f"{emoji('gem')} New: {row('gems_in')}\n"
                 f"{emoji('gem')} Spent: {row('gems_out')}\n\n"
                 f"**Do they come back?**\n"
-                f"Yesterday's players who are here again today: **{again:,}** of {yes:,} ({_pct(again, yes)})\n"
-                f"New players who came back the next day, last 7 days: **{back7:,}** of {new7:,} ({_pct(back7, new7)}), "
-                f"the week before: {_pct(back14, new14)}\n"
+                f"Yesterday's players who are here again today: **{again:,}** of {yes:,} ({_adm_pct(again, yes)})\n"
+                f"New players who came back the next day, last 7 days: **{back7:,}** of {new7:,} ({_adm_pct(back7, new7)}), "
+                f"the week before: {_adm_pct(back14, new14)}\n"
                 f"Servers: **{len(bot.guilds):,}**, in 7 days +{guilds.get('guild_added', 0)} and -{guilds.get('guild_removed', 0)}\n\n")
     else:
         body = "The database is not open, so there are no numbers.\n\n"
