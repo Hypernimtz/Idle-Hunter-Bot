@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Uploads copies of the live data from the Pi to a PRIVATE GitHub repository, once a day.
+"""Uploads copies of the live data from the Pi to a PRIVATE GitHub repository, twice a day.
 
 The repository holds a single commit that is replaced each time, so it doesn't grow; inside it are the
-last 14 daily database snapshots, each with the .json files from the same moment (files-<day>), plus the
+last 14 daily database snapshots (the second upload of a day replaces that day's first), each with the .json files from the same moment (files-<day>), plus the
 newest data files. token.env is never uploaded: keep your own copy of it.
 
 Needs BACKUP_REPO=owner/name in the environment (see pi_backup_setup.sh). Standard library only.
@@ -52,7 +52,7 @@ def trim(folder: Path) -> None:
 
 
 def snapshot() -> None:
-    """One consistent copy of the database per day, safe while the bot is writing to it."""
+    """One consistent copy of the database per day (the newest of that day), safe while the bot is writing to it."""
     folder = DATA / "daily"
     folder.mkdir(parents=True, exist_ok=True)
     day = f"{datetime.now(timezone.utc):%Y%m%d}"

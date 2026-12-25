@@ -118,7 +118,7 @@ bash Idle-Hunter-Bot/tools/pi_host_setup.sh
 
 The script installs the bot as a service, offers to move the data off the panel, and pulls tested updates from GitHub every 5 minutes. First set the repository variable `PI_DEPLOY` = `true` so GitHub stops deploying to the panel. Logs: `journalctl -u idle-hunter -f`.
 
-For a daily copy of the data in a **private** GitHub repository, run `bash Idle-Hunter-Bot/tools/pi_backup_setup.sh` afterwards. To restore, stop the bot (`sudo systemctl stop idle-hunter`), copy a file from `backups/` over `idle_hunter.db`, copy the files from the `backups/files-<day>` folder with the same date next to it, delete `idle_hunter.db-wal` and `-shm`, and start it again. `token.env` is not in the backup, so keep your own copy. On a new Pi, put the restored files in place before running `pi_host_setup.sh`, and reset the bot's token so an old copy can't run at the same time.
+For a copy of the data, twice a day, in a **private** GitHub repository, run `bash Idle-Hunter-Bot/tools/pi_backup_setup.sh` afterwards. To restore, stop the bot (`sudo systemctl stop idle-hunter`), copy a file from `backups/` over `idle_hunter.db`, copy the files from the `backups/files-<day>` folder with the same date next to it, delete `idle_hunter.db-wal` and `-shm`, and start it again. `token.env` is not in the backup, so keep your own copy. On a new Pi, put the restored files in place before running `pi_host_setup.sh`, and reset the bot's token so an old copy can't run at the same time.
 
 To keep the host and only deploy from the Pi, run `tools/pi_setup.sh` instead.
 
