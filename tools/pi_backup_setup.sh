@@ -1,5 +1,5 @@
 #!/bin/bash
-# Set up a daily upload of the bot's data to a private GitHub repository. Safe to run again.
+# Set up an upload, twice a day, of the bot's data to a private GitHub repository. Safe to run again.
 set -e
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,11 +43,11 @@ EOF
 
 sudo tee /etc/systemd/system/idle-backup.timer >/dev/null <<EOF
 [Unit]
-Description=Daily Idle Hunter backup upload
+Description=Upload an Idle Hunter backup twice a day
 
 [Timer]
 # Not midnight: that is when the lottery is drawn.
-OnCalendar=*-*-* 04:30:00 UTC
+OnCalendar=*-*-* 04,16:30:00 UTC
 Persistent=true
 
 [Install]
@@ -57,5 +57,5 @@ EOF
 sudo systemctl daemon-reload
 sudo systemctl enable idle-backup.timer
 sudo systemctl restart idle-backup.timer
-echo "Done. A new backup goes up every day."
+echo "Done. A new backup goes up twice a day."
 echo "token.env is NOT in it. Keep a copy of that file somewhere safe, such as a password manager."
