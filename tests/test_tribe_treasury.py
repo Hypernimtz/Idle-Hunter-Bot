@@ -178,7 +178,7 @@ def test_emblem_and_banner_purchase():
     assert not _in_tx("T", lambda: app._cosmetic_buy("T", "L", "emblem", "dragon"))[0]    # locked (lvl 15)
     assert _in_tx("T", lambda: app._cosmetic_buy("T", "O", "emblem", "wolf"))[0]
     assert td["emblem"] == "wolf" and td["treasury"]["money"] == 300_000
-    assert app._tribe_emblem(td) == "🐺"
+    assert app._tribe_emblem(td) == app.TRIBE_EMBLEMS["wolf"]["emoji"]
     assert not _in_tx("T", lambda: app._cosmetic_buy("T", "L", "emblem", "wolf"))[0]      # already set
     assert _in_tx("T", lambda: app._cosmetic_buy("T", "L", "banner", "azure"))[0]
     assert app._tribe_accent("L", td) == game_data.TRIBE_BANNER_COLORS["azure"][1]
@@ -368,7 +368,7 @@ def test_every_tribe_page_renders_for_every_role():
     low = _mk_tribe("Low", "A", level=1)
     for page in ("treasury", "boss", "emblem"):
         assert "Level" in json.dumps(app.build_tribe_components("A", "Low", page))
-    assert "🐺" in json.dumps(app.build_tribe_components("L", "T", "main"), ensure_ascii=False)
+    assert app.TRIBE_EMBLEMS["wolf"]["emoji"] in json.dumps(app.build_tribe_components("L", "T", "main"), ensure_ascii=False)
 
 
 # ── real button/select handlers ───────────────────────────────

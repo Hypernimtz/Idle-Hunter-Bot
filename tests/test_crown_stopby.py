@@ -26,6 +26,8 @@ import test_got_away as ga         # noqa: E402
 import app                         # noqa: E402
 import backend                     # noqa: E402
 
+CROWN = app.emoji("crown")
+
 run, tr = ga.run, ga.tr
 JAY, MIKA, DUY = ga.JAY, ga.MIKA, ga.DUY
 COYOTE, RABBIT = "Western Coyote", "House Sparrow"      # the Village: Rare and Common
@@ -97,21 +99,21 @@ def _holder(biome="village", gid="777"):
 def test_the_story_of_a_crown():
     jay, mika, _ = _fresh()
     with _Play() as c:
-        assert "👑" not in c.hunt(JAY, RABBIT) and not app._crowns                # a Common animal wins nothing
+        assert CROWN not in c.hunt(JAY, RABBIT) and not app._crowns                # a Common animal wins nothing
         card = c.hunt(JAY, COYOTE)
-        assert "👑 **You hold the Village** with" in card and "New crowns every day" in card and "👑 jay" in card
+        assert CROWN + " **You hold the Village** with" in card and "New crowns every day" in card and CROWN + " jay" in card
         assert _holder() == JAY and jay["crowns"]["n"] == 1 and _crown_rows() == app._crowns     # saved with the player
         card = c.hunt(JAY, COYOTE)
-        assert "You hold" not in card and "👑 jay" in card and jay["crowns"]["n"] == 1           # told once, the small crown stays
+        assert "You hold" not in card and CROWN + " jay" in card and jay["crowns"]["n"] == 1           # told once, the small crown stays
         card = c.hunt(MIKA, RABBIT)
-        assert "👑 **jay holds the Village** with" in card and "Catch a Rare animal here and it is yours" in card
+        assert CROWN + " **jay holds the Village** with" in card and "Catch a Rare animal here and it is yours" in card
         assert "holds the Village" not in c.hunt(MIKA, RABBIT)                    # once a day, not on every card
         before = (jay["money"], jay["gems"], json.dumps(jay.get("items")))
         card = c.hunt(MIKA, COYOTE)
         assert "It was jay's" in card and _holder() == MIKA and mika["crowns"]["n"] == 1
         assert not jay.get("inbox") and not [m for m in c.out if "jay" in m[1] and m[0] == "public"]    # nobody is messaged
         card = c.hunt(JAY, RABBIT)
-        assert "👑 **mika took the Village from you**" in card and "👑 jay" not in card
+        assert CROWN + " **mika took the Village from you**" in card and CROWN + " jay" not in card
         assert "took the Village" not in c.hunt(JAY, RABBIT)
         assert jay["gems"] == before[1] and jay["crowns"]["n"] == 1               # no gems, and losing costs nothing
 
@@ -205,7 +207,7 @@ def test_a_new_day_starts_empty_and_the_old_row_goes():
         real = app.today_utc
         app.today_utc = lambda: "2099-01-01"
         try:
-            assert _holder() is None and "👑" not in c.hunt(JAY, RABBIT)           # yesterday's loss is not worth a line today
+            assert _holder() is None and CROWN not in c.hunt(JAY, RABBIT)           # yesterday's loss is not worth a line today
             run(app.crown_prune())
             assert not app._crowns and not _crown_rows()
             c.hunt(JAY, COYOTE)
@@ -302,18 +304,18 @@ def test_crown_dms_and_switch():
     for guild in (None, 555):
         jay, mika, _ = _fresh()
         with _Play() as c:
-            assert "👑" not in c.hunt(JAY, COYOTE, guild=guild) and not app._crowns
+            assert CROWN not in c.hunt(JAY, COYOTE, guild=guild) and not app._crowns
             c.hunt(MIKA, COYOTE)
-            assert "👑" not in c.hunt(JAY, RABBIT, guild=guild)
+            assert CROWN not in c.hunt(JAY, RABBIT, guild=guild)
             app._ix_guild.set(str(guild) if guild else None)
             for panel in (app.build_world_components(JAY), app.build_world_regions_components(JAY), app._travel_confirm_components(JAY, "village")):
-                assert "👑" not in json.dumps(panel, ensure_ascii=False)
+                assert CROWN not in json.dumps(panel, ensure_ascii=False)
     jay, mika, _ = _fresh()
     app.FEATURE_CROWN = False
     try:
         with _Play() as c:
             c.hunt(MIKA, COYOTE)
-            assert not app._crowns and "👑" not in c.hunt(JAY, RABBIT)
+            assert not app._crowns and CROWN not in c.hunt(JAY, RABBIT)
     finally:
         app.FEATURE_CROWN = True
 
@@ -324,16 +326,16 @@ def test_where_the_crown_shows():
         c.hunt(JAY, COYOTE)
         app._ix_guild.set("777")
         blob = lambda p: json.dumps(p, ensure_ascii=False)
-        assert "👑 **jay** holds it today" in blob(app.build_world_components(MIKA))
+        assert CROWN + " **jay** holds it today" in blob(app.build_world_components(MIKA))
         assert "· crown: jay" in blob(app._biome_select_row(MIKA))
         card = blob(app._travel_confirm_components(MIKA, "village"))
-        assert "👑 **jay** holds it today with" in card
+        assert CROWN + " **jay** holds it today with" in card
         assert "Nobody has the crown of this region today" in blob(app._travel_confirm_components(MIKA, "forest"))
         news = blob(app.build_world_regions_components(MIKA))
         assert "**Village:** jay" in news and "New crowns every day" in news
         assert "Holds the Village here today · 1 crown won" in blob(app.build_profile_components(JAY, "jay"))
         assert "Crowns you won: 1" in blob(app.build_trophy_cabinet_components(JAY))
-        assert "👑" not in blob(app.build_profile_components(MIKA, "mika"))
+        assert CROWN not in blob(app.build_profile_components(MIKA, "mika"))
 
 
 def test_one_line_about_somebody_per_card():
