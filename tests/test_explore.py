@@ -1353,7 +1353,7 @@ def test_each_discovery_does_its_small_thing():
     assert "keepsake" in msg and "New discovery stamp" in msg and d["explore_souvenirs"] == ["Pressed Meadow Flower"]
     assert "already" in app._ex_pickup(U, st, 9, 8, "clearing") and d["explore_stamps"] == ["wildflower_clearing"]
     line = app.explore_keepsake_line(U)
-    assert "🌼" in line and f"**Souvenirs:**" in line and f"1/{len(gd.EXPLORE_STAMPS)}" in line and "Discovery stamps" in line
+    assert app._EX_SOUVENIRS["village"][0] in line and f"**Souvenirs:**" in line and f"1/{len(gd.EXPLORE_STAMPS)}" in line and "Discovery stamps" in line
     # a gathering moves a few animals in close, within the animal limit
     st["animals"] = []
     msg = app._ex_pickup(U, st, 9, 9, "gathering")
