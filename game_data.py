@@ -1,6 +1,6 @@
 """
 game_data.py — All static game content: biomes, animals, tools, ammo,
-vehicles, boosts, colours, achievements, badges, tips, and command IDs.
+vehicles, boosts, colors, achievements, badges, tips, and command IDs.
 
 Does NOT import from bot.py or backend.py.
 Discord is imported only for Color constants.
@@ -1150,7 +1150,7 @@ BIOME_LEVELS = [
     ("cursed_ruins",      450),
     ("rainbow",           600),
     ("abyssal_depths",    800),
-    ("celestial_peaks",   900),   # unlocks before Prestige (Level 1,000) so the last biome gets played
+    ("celestial_peaks",   1000),  # the same level as Prestige (Level 1,000)
 ]
 
 # Built from the EMOJI registry at the top of this file — edit ids there.
@@ -1586,9 +1586,9 @@ UPGRADE_EMOJI = EMOJI["upgrade"]
 
 RARITY_KEYS = ("common", "uncommon", "rare", "epic", "legendary", "mythic")
 RARITY_ICONS = {r: EMOJI[f"rarity_{r}"] for r in RARITY_KEYS}
-# The one colour table for rarity: cards, crates and the pictures all read it. Every colour has a contrast of 3:1 or
-# more on Discord's dark (#2B2D31) and light (#FFFFFF) cards, and the six stay apart for colour-blind eyes. The sign
-# and the word (rarity_text) always stand next to the colour, so the colour is never the only hint.
+# The one color table for rarity: cards, crates and the pictures all read it. Every color has a contrast of 3:1 or
+# more on Discord's dark (#2B2D31) and light (#FFFFFF) cards, and the six stay apart for color-blind eyes. The sign
+# and the word (rarity_text) always stand next to the color, so the color is never the only hint.
 RARITY_RGB = {"common": 0x8D95AA, "uncommon": 0x039F62, "rare": 0x3D98EE,
               "epic": 0x9C64AC, "legendary": 0xCF7103, "mythic": 0xFD5A7A}
 RARITY_WORDS = {r: r.capitalize() for r in RARITY_KEYS}
@@ -2094,7 +2094,7 @@ TRACKING_ACTIONS = {
 TRACK_MIN_PROGRESS_FRAC = 0.6
 TRACK_EXTRA_STEPS = 3
 
-# Reading the scene. The favoured move for the scene on screen is safer and gains a point more;
+# Reading the scene. The favored move for the scene on screen is safer and gains a point more;
 # a move the scene punishes is riskier and gains a point less. Clues are right TRACK_CLUE_RELIABILITY
 # of the time — otherwise the ground is deceiving you: the obvious move earns nothing extra and
 # a different one was actually best. A scene that misleads often (not always) shows a "doubt" line.
@@ -2113,8 +2113,8 @@ TRACK_DOUBT_LINES = [
 ]
 TRACK_SQUALL_RISK = 10            # rainbow region: a squall makes every move but waiting this much riskier
 
-# Each scene: what you SEE (`text`), what a good tracker would INFER (`hint`), the move it favours (`fav`)
-# and the move(s) it punishes (`bad`). Every action is favoured by three scenes.
+# Each scene: what you SEE (`text`), what a good tracker would INFER (`hint`), the move it favors (`fav`)
+# and the move(s) it punishes (`bad`). Every action is favored by three scenes.
 TRACKING_SCENES = [
     {"key": "mud",       "title": "🟤 Muddy Footprints",
      "text": "The ground is soft and wet. Every print is sharp-edged — heel depth, toe splay, even a drag mark where something heavy shifted its weight.",
@@ -2129,7 +2129,7 @@ TRACKING_SCENES = [
      "hint": "A fed predator moves slowly. The sign is fresh and easy to read — there is no hurry.",
      "fav": "observe", "bad": ["push"]},
     {"key": "clearing",  "title": "🌾 An Exposed Clearing",
-     "text": "The trees open onto flat, bare ground with no cover for fifty metres. The trail crosses it in a straight line, and the far edge is in shadow.",
+     "text": "The trees open onto flat, bare ground with no cover for fifty meters. The trail crosses it in a straight line, and the far edge is in shadow.",
      "hint": "Anything watching from that shadow would see you the whole way across.",
      "fav": "flank", "bad": ["follow", "push"]},
     {"key": "river",     "title": "🏞️ A River Crossing",
@@ -2137,7 +2137,7 @@ TRACKING_SCENES = [
      "hint": "The current is loud and cold; keep low and wide and the water covers you.",
      "fav": "flank", "bad": ["push"]},
     {"key": "sound",     "title": "🔊 Movement Ahead",
-     "text": "Brush shifts a hundred metres out. No wind. It knows the woods better than you do.",
+     "text": "Brush shifts a hundred meters out. No wind. It knows the woods better than you do.",
      "hint": "It is close enough to hear you coming straight at it.",
      "fav": "flank", "bad": ["follow"]},
     {"key": "fading",    "title": "🍂 A Fading Trail",
@@ -2807,7 +2807,7 @@ MYTHIC_CREATURES = {
         "height": "8–20 ft of lumpy granite",
         "description": "Big, ugly, mossy, with a nose you could hang a coat on",
         "call": "A slow booming grumble",
-        "diet": "Goats, travellers, the odd lost knight",
+        "diet": "Goats, travelers, the odd lost knight",
         "behavior": "Guards bridges and caves; loses track of time and turns to stone at sunrise",
         "blurb": "Scandinavia's original bridge toll. Slow, strong, and allergic to dawn.",
         "value": 3008, "xp": 2256, "drop": "Petrified Troll Nose", "drop_value": 4512,
@@ -2979,7 +2979,7 @@ MYTHIC_CREATURES = {
         "height": "Nine heads on nine necks, low and wide",
         "description": "A swamp serpent whose stumps sprout two heads for every one you take",
         "call": "Nine hisses, slightly out of sync",
-        "diet": "Cattle, travellers, whole search parties",
+        "diet": "Cattle, travelers, whole search parties",
         "behavior": "Guards the spring at Lerna; cut a head, get two back; only fire seals the stump",
         "blurb": "The reason 'just deal with it directly' is bad advice. Bring a torch.",
         "value": 56640, "xp": 42480, "drop": "Immortal Head Tooth", "drop_value": 84960,
@@ -3036,7 +3036,7 @@ MYTHIC_CREATURES = {
         "description": "Feathered from the waist down, perched on a reef of old shipwrecks and older bones",
         "call": "A song you will steer straight into the rocks to hear more of",
         "diet": "Sailors — once the ships have done the hard part",
-        "behavior": "Sing from island rocks; the only defence is wax in the ears or ropes on the mast",
+        "behavior": "Sing from island rocks; the only defense is wax in the ears or ropes on the mast",
         "blurb": "The Mediterranean's original earworm. Ten out of ten, would not survive again.",
         "value": 150080, "xp": 112560, "drop": "Bone-Reef Lyre String", "drop_value": 225120,
         "fallback_emoji": "🧜‍♀️",
@@ -3056,7 +3056,7 @@ MYTHIC_CREATURES = {
     "Dragon": {
         "aka": "The Great Wyrm", "biome": "celestial_peaks", "rarity": "mythic",
         "height": "Wings that shade a village",
-        "description": "Armoured scales, a furnace throat, and eyes that have watched dynasties rise and fall",
+        "description": "Armored scales, a furnace throat, and eyes that have watched dynasties rise and fall",
         "call": "A roar, then a rising heat you feel before you hear",
         "diet": "Cattle by the herd, knights by the lance-load, gold by the hoard (it doesn't eat the gold, it just likes it)",
         "behavior": "Sleeps for centuries on its treasure; wakes furious; negotiates poorly",
@@ -3101,7 +3101,7 @@ MYTHIC_CREATURES = {
     "Zombie": {
         "aka": "The Undying", "biome": "rainbow", "rarity": "mythic",
         "height": "Human, give or take a slouch",
-        "description": "Grey-skinned, hollow-eyed, moving like it forgot how joints work",
+        "description": "Gray-skinned, hollow-eyed, moving like it forgot how joints work",
         "call": "A low, wet groan",
         "diet": "Whatever's still moving",
         "behavior": "Shambles toward warmth and noise; does not tire, does not stop",
@@ -3344,7 +3344,7 @@ AMMO = {
     },
     "Hollow Point": {
         "ammo_type": "bullet",
-        "description": "Expands on impact — maximises sell yield.",
+        "description": "Expands on impact — maximizes sell yield.",
         "emoji": "🔘",
         "price": 150, "currency": "money",
         "boost_luck": 0, "boost_sell": 22, "boost_xp": 12,
@@ -3467,7 +3467,7 @@ AMMO = {
     },
     "Celestial Core": {
         "ammo_type": "cosmic_round",
-        "description": "Pure divine energy — bends fate in the hunter's favour.",
+        "description": "Pure divine energy — bends fate in the hunter's favor.",
         "emoji": "✨",
         "price": 1_875, "currency": "money",
         "boost_luck": 38, "boost_sell": 38, "boost_xp": 38,
@@ -4165,7 +4165,7 @@ TRIBE_EMBLEMS = {
     "dragon":   {"emoji": "🐉", "label": "Dragon",   "price": 1_500_000, "unlock": 15},
     "phoenix":  {"emoji": "🔥", "label": "Phoenix",  "price": 3_000_000, "unlock": 20},
 }
-# Banner colours — same price tier, tint the tribe panel.
+# Banner colors — same price tier, tint the tribe panel.
 TRIBE_BANNER_COLORS = {
     "crimson": ("Crimson", 0xC0392B), "azure":  ("Azure",  0x2980B9),
     "forest":  ("Forest",  0x27AE60), "amber":  ("Amber",  0xF39C12),
@@ -4235,7 +4235,7 @@ TRIBE_BOSS_MIN_SHARE = 0.03            # damage share needed to earn the crate
 TRIBE_BOSS_TREASURY_PER_SCALE = 5_000  # ◈ gifted to the treasury on a kill
 TRIBE_BOSSES = [
     {"key": "behemoth", "name": "Ironhide Behemoth",  "emoji": "🦣", "hp_mult": 1.00,
-     "blurb": "A mammoth in rusted armour of its own hide. It has trampled three camps this month.",
+     "blurb": "A mammoth in rusted armor of its own hide. It has trampled three camps this month.",
      "title": "Behemoth-Breaker"},
     {"key": "roc",      "name": "Stormwing Roc",      "emoji": "🦅", "hp_mult": 1.10,
      "blurb": "It rides the lightning and drops lightning-struck stags on anything that moves.",
@@ -5532,7 +5532,7 @@ RULES = [
     ("4", "Respect Other Players", "Harassment, threats, hate speech, or targeted abuse toward other players will not be tolerated. This includes slurs, discrimination, and any form of bullying — in DMs, tribes, or public spaces."),
     ("5", "No Spam", "Spamming commands, buttons, or messages excessively disrupts the experience for everyone. Repeated spam after a warning may result in a temporary or permanent ban."),
     ("6", "No Scamming", "Scamming other players out of money, gems, or items through deception is prohibited. All trades and gifts are final — we do not reverse transactions, so be careful who you trust."),
-    ("7", "Tribe Conduct", "Tribe leaders and officers are responsible for their tribe's behaviour. Do not send invites again and again, kick many members for no reason, or use a tribe name or text to insult people."),
+    ("7", "Tribe Conduct", "Tribe leaders and officers are responsible for their tribe's behavior. Do not send invites again and again, kick many members for no reason, or use a tribe name or text to insult people."),
     ("8", "No Real Money Trading", "Selling, buying, or trading in-game currency, items, or accounts for real money is strictly forbidden. Any accounts involved will be permanently banned with no appeal accepted."),
     ("9", "Use Commands Responsibly", "Commands like /suggest and /report exist to improve the game. Abusing them to spam developers or file false reports is not allowed and will result in a cooldown or ban."),
     ("10", "No Impersonation", "Do not impersonate developers, admins, or other players. Claiming to have special permissions or lying about your identity to manipulate others will result in a ban."),

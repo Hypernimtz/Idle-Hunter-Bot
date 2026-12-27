@@ -2,7 +2,7 @@
 World & exploration: the Hippogriff's instant-trip chance is rolled once per journey, travel is blocked
 mid-fight / mid-track, tracking needs real progress (watching and waiting alone cannot find a long trail),
 global sightings give a small participation reward, cap one player's clue share, make repeat encounters
-rarer, favour regions active hunters can reach, and let ordinary Mythicals appear while one is hidden.
+rarer, favor regions active hunters can reach, and let ordinary Mythicals appear while one is hidden.
 
 Runs without pytest:  python tests/test_world_exploration.py
 """

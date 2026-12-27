@@ -360,6 +360,16 @@ async def init_schema():
         )
     """)
 
+    # The backgrounds players sent for their profile card, one small JPEG each. `version` is the time it was sent: the team
+    # approves one version, never whatever is there by then.
+    await _pool.execute("""
+        CREATE TABLE IF NOT EXISTS card_backgrounds (
+            user_id     TEXT PRIMARY KEY,
+            version     INTEGER NOT NULL,
+            jpeg        BLOB NOT NULL
+        )
+    """)
+
     # Create indexes
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_users_level ON users(level DESC)")
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_users_money ON users(money DESC)")
@@ -389,7 +399,7 @@ _SAVE_CHUNK = 40
 # What each player's row on disk holds: uid -> fingerprint of its JSON text. This is what lets the autosave skip
 # rows that didn't change, so it may only ever err towards writing:
 #   - the fingerprint is dropped BEFORE a write is queued and put back only once that write is committed, and only
-#     if no later write of the same player was queued meanwhile. Failed, cancelled or overlapping = unknown = written.
+#     if no later write of the same player was queued meanwhile. Failed, canceled or overlapping = unknown = written.
 #   - it is compared with the player's whole JSON, never with a "changed" flag, so a change made anywhere counts.
 #   - it starts empty, so the first autosave after a restart writes everybody, as does one every few hours.
 _saved_sig: dict[str, bytes] = {}
@@ -608,6 +618,22 @@ async def crowns_delete(guild_ids) -> None:
         return
     await _pool.executemany("DELETE FROM server_crowns WHERE guild_id = ?", [(g,) for g in guild_ids])
     await _pool.commit()
+
+# ── Backgrounds of the profile card ────────────────────────────
+async def background_get(user_id: str, version: int) -> bytes | None:
+    if _pool is None:
+        return None
+    async with _pool.execute("SELECT jpeg FROM card_backgrounds WHERE user_id = ? AND version = ?", (str(user_id), int(version))) as cur:
+        row = await cur.fetchone()
+    return bytes(row[0]) if row else None
+
+def background_upsert_sql(user_id: str, version: int, jpeg: bytes) -> tuple:
+    """(sql, params) for a transaction's `extra` list (see multi_user_transaction)."""
+    return ("""INSERT INTO card_backgrounds (user_id, version, jpeg) VALUES (?, ?, ?)
+               ON CONFLICT(user_id) DO UPDATE SET version=excluded.version, jpeg=excluded.jpeg""", (str(user_id), int(version), jpeg))
+
+def background_delete_sql(user_id: str) -> tuple:
+    return ("DELETE FROM card_backgrounds WHERE user_id = ?", (str(user_id),))
 
 # ── Item ledger (/inspect) ─────────────────────────────────────
 _item_buffer: list[tuple] = []
@@ -1737,7 +1763,7 @@ async def _flush_atomic(uids=(), tribe_names=(), extra=()) -> None:
 # half-applied state — the DB ends up matching the pre-transaction memory.
 #
 # app.py registers the live dicts via register_state_refs(); until it does (e.g.
-# in tests / analysis scripts) snapshotting is a no-op and behaviour is exactly
+# in tests / analysis scripts) snapshotting is a no-op and behavior is exactly
 # as before.
 
 _users_ref:  Optional[dict] = None
@@ -3184,6 +3210,7 @@ async def forget_user(user_id: str, gone: str = "") -> None:
         try:
             for sql, args in (
                     ("DELETE FROM users WHERE user_id = ?", (uid,)),
+                    ("DELETE FROM card_backgrounds WHERE user_id = ?", (uid,)),
                     ("DELETE FROM item_log WHERE user_id = ?", (uid,)),
                     ("DELETE FROM analytics_events WHERE user_id = ?", (uid,)),
                     ("DELETE FROM guild_contributions WHERE user_id = ?", (uid,)),

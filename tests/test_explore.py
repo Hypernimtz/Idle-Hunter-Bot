@@ -196,7 +196,7 @@ def test_the_picture_always_shows_a_full_window_of_land_and_the_hunter_walks_to_
         st["steps"] = 20                                                                         # a 19x19 field
         st["x"], st["y"] = 5, 5
         snap = app._ex_snapshot(U)
-        assert (snap["hx"], snap["hy"]) == (3, 3) and not any(snap["edges"].values())            # mid-field: centred, no border
+        assert (snap["hx"], snap["hy"]) == (3, 3) and not any(snap["edges"].values())            # mid-field: centered, no border
         st["x"], st["y"] = -6, -6                                                                # the north-west corner
         snap = app._ex_snapshot(U)
         assert (snap["hx"], snap["hy"]) == (0, 0) and snap["edges"]["l"] and snap["edges"]["t"] and not snap["edges"]["r"]
@@ -639,7 +639,7 @@ def test_faster_map_drawing_changes_no_pixel_and_stays_within_its_limits():
             app._ex_resize = cached
         for blob in (first, second):
             im = _png_ok(blob)
-            assert im.mode == "RGB", "full colour, no palette"
+            assert im.mode == "RGB", "full color, no palette"
             assert ImageChops.difference(im, plain).getbbox() is None
         app._ex_resized.clear(); app._ex_resized_px = 0
         app._EX_RESIZED_MAX = 20_000                          # a tiny limit still draws the same picture
@@ -700,7 +700,7 @@ def test_the_map_is_drawn_for_every_biome_even_with_no_downloaded_art():
 
 
 def test_layers_come_out_in_the_right_order_with_uploaded_art():
-    """grass at the bottom, an obstacle above it, the hunter above that — with solid-colour stand-in art."""
+    """grass at the bottom, an obstacle above it, the hunter above that — with solid-color stand-in art."""
     from PIL import Image
     saved_art = dict(app._ex_art)
     solid = lambda c: Image.new("RGBA", (128, 128), c)
@@ -1684,7 +1684,7 @@ def test_finishing_a_region_gives_a_profile_decoration_once():
     got = app._grant_region_decor(U, "village")
     assert "Village Banner" in got and d["region_decor"] == ["village"]
     assert app._grant_region_decor(U, "village") == "" and "🏡" in app.explore_keepsake_line(U)
-    assert "Region decorations:" in app.explore_keepsake_line(U)                  # labelled, never a bare row of emoji
+    assert "Region decorations:" in app.explore_keepsake_line(U)                  # labeled, never a bare row of emoji
     assert "🏡" in json.dumps(app.build_profile_components(U, "Tester"), ensure_ascii=False)
 
 
@@ -1860,7 +1860,7 @@ def test_ice_slides_you_one_more_tile_only_over_safe_ground():
         st = app._ex_state(U)
         st["animals"] = []
         app.explore_move(U, "s")
-        assert (st["x"], st["y"]) == (3, 1)                                           # a tree ahead: the slide is cancelled
+        assert (st["x"], st["y"]) == (3, 1)                                           # a tree ahead: the slide is canceled
     _fresh()["biome"] = "tundra"
     with terrain({(3, 1): "landmark", (3, 2): "hazard"}), still_world(), prop_at("landmark__tundra__frozen_pond", 3, 1):
         with prop_at("hazard__tundra__deep_snowdrift", 3, 2):
@@ -2850,7 +2850,7 @@ def test_the_pass_is_drawn_page_by_page_with_or_without_a_background():
             im = _png_ok(png, (700, 600))
             seen.append(im.getpixel((350, 5)))
     app._season_banner_img = None
-    # claimed levels are gold, ready ones green: the node colours on page 1
+    # claimed levels are gold, ready ones green: the node colors on page 1
     snap = app._season_snapshot(U, 0)
     im = _png_ok(app._season_render(snap), (700, 600))
     assert im.getpixel((125, 282 - 22))[0] > 200 and im.getpixel((125, 282 - 22))[2] < 120          # level 1: claimed (gold)

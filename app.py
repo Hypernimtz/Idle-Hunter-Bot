@@ -179,6 +179,7 @@ from dotenv import load_dotenv
 import os, sys, re, io
 from types import SimpleNamespace
 import functools
+import urllib.parse
 import heapq
 import itertools
 import threading
@@ -921,7 +922,7 @@ def _sighting_reward(user_id: str, sg: dict) -> None:
 
 
 def _sighting_pick_biome(pool: list[str]) -> str:
-    """Pick the sighting's region, favouring ones recently-active hunters can actually reach (level + tool tier),
+    """Pick the sighting's region, favoring ones recently-active hunters can actually reach (level + tool tier),
     while keeping a small chance of an endgame-only one."""
     now = time.time()
     weights = []
@@ -1498,7 +1499,7 @@ def apply_ko_recovery(user_id: str) -> dict:
 # ═══════════════════════════════════════════════════════════════
 # FIELD GUIDE  ·  collection / world-completion (V2, Phase 43-44)
 # ═══════════════════════════════════════════════════════════════
-# Turns the flat "total caught" number into something worth travelling for:
+# Turns the flat "total caught" number into something worth traveling for:
 # per-region species completion, mythic creatures discovered, world %.
 
 _GUIDE_HUNT_BIOMES = [b for b in BIOME_NAMES if b != "village"] + ["village"]
@@ -1507,7 +1508,7 @@ _GUIDE_HUNT_BIOMES = [b for b in BIOME_NAMES if b != "village"] + ["village"]
 GUIDE_TITLE_MILESTONES = [
     (10,  "Field Naturalist"),
     (25,  "Regional Naturalist"),
-    (50,  "World Traveller"),
+    (50,  "World Traveler"),
     (75,  "Master Tracker"),
     (100, "Keeper of the Field Guide"),
 ]
@@ -2140,7 +2141,7 @@ def _region_go_btns(user_id: str, biome: str) -> list:
 
 
 def explore_keepsake_line(user_id: str) -> str:
-    """The profile's decoration lines — each one LABELLED, so the emoji are never a mystery: region decorations (you finished
+    """The profile's decoration lines — each one labeled, so the emoji are never a mystery: region decorations (you finished
     a region's field guide), souvenirs and discovery stamps from the Explore map, and Halloween candy."""
     d = data.get(user_id, {})
     lines = []
@@ -2779,7 +2780,7 @@ def _ev3_trn_shoot(uid: str, ev: dict, spec: dict, tech: str) -> dict:
     ent["pts"] += pts
     ent["ts"] = time.time()
     ent["name"] = get_username(uid)
-    word = {3: "**Dead centre!**", 1: "Close — inside the rings.", 0: "A miss."}[pts]
+    word = {3: "**Dead center!**", 1: "Close — inside the rings.", 0: "A miss."}[pts]
     return {"msg": f"{emoji('bow')} {ED.TOURNEY_TECHNIQUES[tech]} against {ED.TOURNEY_WIND[wind].lower()} at {ED.TOURNEY_RANGE[rng_]}: {word} **+{pts}**", "lines": lines}
 
 
@@ -4084,7 +4085,7 @@ def _ev3_conquest_body(uid: str, ev: dict, spec: dict, st: dict) -> tuple[str, l
     pend = cs["pending"].get(uid, 0)
     txt = (f"**{tn}** — **{len(cs['lit'])}** beacon{'s' if len(cs['lit']) != 1 else ''} lit · target scales to your tribe's active hunters (min {spec['min_hunters']})\n"
            + "\n".join(lines)
-           + f"\n\n**Leaderboard**\n{b_txt}\n-# Top three tribes win banner colours and titles when Conquest ends."
+           + f"\n\n**Leaderboard**\n{b_txt}\n-# Top three tribes win banner colors and titles when Conquest ends."
            + (f"\n-# {pend} point{'s' if pend != 1 else ''} from beacons your tribe lit will land on your next hunt." if pend else ""))
     return txt, []
 
@@ -5519,8 +5520,8 @@ def _prop_cancel(tname: str, uid: str) -> tuple[bool, str]:
     if str(uid) != pr["by"] and tribe_role_of(uid, tname) != "leader":
         return False, "Only the proposer or the leader can cancel it."
     td["treasury"]["proposal"] = None
-    _tribe_log(td, f"{emoji('ballot_box')} <@{uid}> cancelled the proposal for **{TRIBE_TREASURY_UPGRADES.get(pr['key'], {}).get('label', pr['key'])}**.")
-    return True, "Proposal cancelled."
+    _tribe_log(td, f"{emoji('ballot_box')} <@{uid}> canceled the proposal for **{TRIBE_TREASURY_UPGRADES.get(pr['key'], {}).get('label', pr['key'])}**.")
+    return True, "Proposal canceled."
 
 async def _treasury_deposit(uid: str, money: int, gems: int) -> tuple[bool, str]:
     """Move ◈/💎 from a member into their tribe's treasury (one-way)."""
@@ -5590,7 +5591,7 @@ def _tribe_accent(user_id: str, td: dict) -> int:
     return col[1] if col else _accent(user_id)
 
 def _cosmetic_buy(tname: str, uid: str, kind: str, key: str) -> tuple[bool, str]:
-    """Buy an emblem / banner colour from the treasury (leader or officer, no vote).
+    """Buy an emblem / banner color from the treasury (leader or officer, no vote).
     key '' clears the current one for free."""
     td = tribe_data.get(tname)
     if not td:
@@ -5827,7 +5828,7 @@ def _exp_lock_route(td: dict) -> None:
 
 def _exp_cooldown_left(td: dict) -> int:
     """Seconds until this tribe may start another expedition (0 = ready).
-    Counts from the completion of the last FINISHED one; a cancelled vote has
+    Counts from the completion of the last FINISHED one; a canceled vote has
     no cooldown."""
     exp = td.get("expedition")
     if not exp or not exp.get("done") or not exp.get("completed_ts"):
@@ -6928,7 +6929,7 @@ async def run_lottery_draw():
         _write_text("lottery.json", json.dumps(ld, indent=4, default=str))
         await _lottery_pay_refunds()
         await _lottery_announce(
-            f"### {emoji('lottery_ticket')} Lottery cancelled\n"
+            f"### {emoji('lottery_ticket')} Lottery canceled\n"
             f"Only **{len(tickets)}** player{'s' if len(tickets) != 1 else ''} joined — a draw needs at least "
             f"**{LOTTERY_MIN_PLAYERS}**, so **every ticket was refunded in full**.\n\n-# Next lottery <t:{next_ts}:R>")
         save_lottery(ld)
@@ -9225,9 +9226,9 @@ def _tracking_scene(key: str) -> dict:
 
 def _track_roll_scene(tr: dict, prev: str | None = None) -> None:
     """Pick the next scene and decide — privately — whether its clue can be trusted.
-    A trustworthy scene favours its `fav` move and punishes its `bad` ones. A misleading one
+    A trustworthy scene favors its `fav` move and punishes its `bad` ones. A misleading one
     (TRACK_CLUE_RELIABILITY, or the region's own odds) gives the obvious move nothing extra and
-    quietly favours a different one. A "doubt" line hints at it, but not reliably."""
+    quietly favors a different one. A "doubt" line hints at it, but not reliably."""
     rule = _track_rule(tr.get("biome", ""))
     tr["scene"] = random.choice([s["key"] for s in TRACKING_SCENES if s["key"] != prev])
     sc = _tracking_scene(tr["scene"])
@@ -9244,7 +9245,7 @@ def _track_roll_scene(tr: dict, prev: str | None = None) -> None:
 
 
 def _track_effective(tr: dict) -> tuple:
-    """(favoured action, punished actions) for the scene on screen — what is TRUE, not what it looks like."""
+    """(favored action, punished actions) for the scene on screen — what is TRUE, not what it looks like."""
     sc = _tracking_scene(tr.get("scene", "prints"))
     fav = tr["eff_fav"] if "eff_fav" in tr else sc["fav"]
     bad = tr["eff_bad"] if "eff_bad" in tr else sc["bad"]
@@ -9903,7 +9904,7 @@ def _ex_sector(dx: int, dy: int) -> int:
 
 
 def _ex_cam(st: dict) -> tuple:
-    """Top-left tile of the picture. The window is centred on the hunter until it would show past the border;
+    """Top-left tile of the picture. The window is centered on the hunter until it would show past the border;
     there it stops, so the whole field stays on screen and the hunter walks toward the edge of the picture."""
     x0, y0, x1, y1 = _ex_bounds(st)
     n = EXPLORE_VIEW * 2 + 1
@@ -11440,7 +11441,7 @@ def _ex_sprite_fallback(name: str, S: int):
 
 def _ex_grass_tile(art, T: int, tint, wx: int, wy: int):
     """One seamless ground tile. A texture with a transparent margin and a darker rim (the old grass emoji) is cropped to
-    its inner part and laid on its own average colour; an opaque square (the asset pack's ground) is used whole. Either
+    its inner part and laid on its own average color; an opaque square (the asset pack's ground) is used whole. Either
     way it is mirrored on odd columns / rows — a mirrored neighbour always matches along the shared edge, so even a
     texture that does not tile on its own shows no seams."""
     key = (id(art), art.size, art.getpixel((0, 0)), art.getpixel((art.width // 2, art.height // 2)), T, tint)
@@ -11505,7 +11506,7 @@ def _ex_put(canvas, im, x: int, y: int) -> None:
 
 
 def _ex_pasted(canvas, im, tx: int, ty: int, T: int, size: float, feet: float = .93) -> None:
-    """Paste a sprite `size` tiles wide, centred on the tile with its feet on one shared baseline."""
+    """Paste a sprite `size` tiles wide, centered on the tile with its feet on one shared baseline."""
     sz = max(8, int(T * size))
     _ex_put(canvas, _ex_resize(im, sz, sz), tx * T + (T - sz) // 2, ty * T + int(T * feet) - sz)
 
@@ -11653,7 +11654,7 @@ def _ex_weather_fx(canvas, snap: dict, T: int, N: int):
 
 @functools.lru_cache(maxsize=64)
 def _rar_ring(rarity: str, T: int, wide: float = .84):
-    """(ring, dots): the circle on the ground under an animal, in its rarity's colour, as wide as `wide` tiles. The number of
+    """(ring, dots): the circle on the ground under an animal, in its rarity's color, as wide as `wide` tiles. The number of
     white dots on its front edge says the same without colour: none = common, 1 = uncommon ... 5 = mythic. The ring goes under
     the animal, the dots over its feet. Both are T x T, drawn big and shrunk. Shared: never draw on them."""
     k, S = 4, T * 4
@@ -11928,7 +11929,7 @@ async def _send_png_panel(interaction, comps: list, png: bytes, fname: str, *, n
             "attachments": [{"id": 0, "filename": fname}]}
     f = discord.File(_io.BytesIO(png), filename=fname)
     form = lambda payload: [{"name": "payload_json", "value": json.dumps(payload)},
-                            {"name": "files[0]", "value": f.fp, "filename": fname, "content_type": "image/png"}]
+                            {"name": "files[0]", "value": f.fp, "filename": fname, "content_type": "image/jpeg" if fname.endswith(".jpg") else "image/png"}]
     if new and not interaction.response.is_done():
         route = Route("POST", "/interactions/{interaction_id}/{interaction_token}/callback",
                       interaction_id=interaction.id, interaction_token=interaction.token)
@@ -12244,7 +12245,7 @@ def _ex_blocked_dirs(st: dict) -> set:
 
 
 def _ex_blocked_line(st: dict, dirs) -> str:
-    """Why an arrow is grey, with the arrow's own sign: "Blocked: ▲ maple tree · ▶ end of the map". "" when all are free."""
+    """Why an arrow is gray, with the arrow's own sign: "Blocked: ▲ maple tree · ▶ end of the map". "" when all are free."""
     out = []
     for key, sign in (("w", "◀"), ("n", "▲"), ("s", "▼"), ("e", "▶")):
         if key in dirs:
@@ -16120,11 +16121,6 @@ PROFILE_SECTIONS = [
 ]
 PROFILE_SECTION_KEYS = [k for k, _l, _h in PROFILE_SECTIONS]
 
-def profile_editor_on(user_id: str) -> bool:
-    """Off by default for everybody, admins included — the edit controls only appear once a
-    player turns on Profile Editor in /settings."""
-    return bool(data.get(user_id, {}).get("profile_editor", False))
-
 def profile_shown(user_id: str) -> set:
     """Sections this player's profile shows (everything until they choose otherwise)."""
     chosen = data.get(user_id, {}).get("profile_show")
@@ -16161,8 +16157,12 @@ def _profile_editor_rows(user_id: str) -> list:
         {"type": 1, "components": [{"type": 3, "custom_id": f"profile:sections:{user_id}",
             "placeholder": "Choose what your profile shows…",
             "min_values": 0, "max_values": len(options), "options": options}]},
-        {"type": 1, "components": [{"type": 2, "style": 1, "label": "Edit Bio",
-            "emoji": emoji_partial("label"), "custom_id": f"profile:bio:{user_id}"}]},
+        *([{"type": 10, "content": f"-# {emoji('palette')} **Background:** {why}"}] if (why := background_words(user_id)) else []),
+        {"type": 1, "components": [
+            {"type": 2, "style": 1, "label": "Edit Bio", "emoji": emoji_partial("label"), "custom_id": f"profile:bio:{user_id}"},
+            _mbtn("Background", f"profile:bgup:{user_id}", "palette", 1),
+            *([_mbtn("Remove background", f"profile:bgoff:{user_id}", "trash", 2)] if (data[user_id].get("bg") or {}).get("v") else []),
+        ]},
     ]
 
 _PROFILE_BADGES_SHOWN = 12        # a full collector has 50; the rest are counted
@@ -16180,33 +16180,32 @@ def _profile_badge_line(user_id: str) -> str:
     return " ".join(parts[:_PROFILE_BADGES_SHOWN]) + (f" and {more} more badge{'s' if more != 1 else ''}" if more > 0 else "")
 
 def build_profile_components(user_id: str, display_name: str,
-                              active_panel: str = "main", viewer_id: str = None, picture: bool = False) -> list:
+                               active_panel: str = "main", viewer_id: str = None, picture: bool = False, editor: bool = False) -> list:
     """The Overview tab. Only what the player chose to show (Profile Editor), and only lines that say something.
-    picture=True: the title and the badges are on the picture above it (profile_show)."""
+    picture=True: the title and the badges are on the picture above it (profile_show). editor=True: with the Profile Editor
+    under it (`/profile editor:True`, own profile only)."""
     d      = data[user_id]
     shown  = profile_shown(user_id)
     own    = not _viewing_other(user_id, viewer_id)
     biome  = d.get("biome", "village")
-    lines  = [_profile_title(USER_EMOJIS['profile'], display_name, 'Profile', user_id, viewer_id)]
+    top    = [_profile_title(USER_EMOJIS['profile'], display_name, 'Profile', user_id, viewer_id)]
     if d.get("is_tester"):
-        lines.append(f"-# {emoji('test_tube')} **TESTER ACCOUNT**: not on any leaderboard.")
+        top.append(f"-# {emoji('test_tube')} **TESTER ACCOUNT**: not on any leaderboard.")
     if d.get("equipped_title") and "title" in shown and not picture:
-        lines.append(f'{emoji("label")} *"{d["equipped_title"]}"*')
+        top.append(f'{emoji("label")} *"{d["equipped_title"]}"*')
     if d.get("bio") and "bio" in shown:
-        lines += [f"> {ln}" for ln in d["bio"].split("\n") if ln.strip()]
+        top += [f"> {ln}" for ln in d["bio"].split("\n") if ln.strip()]
     need = xp_for_level(d["level"])
-    lines.append(f"{USER_EMOJIS['levels']} Level **{d['level']:,}** ({_short_num(d['xp'])} / {_short_num(need)} XP)"
-                 + (f" · Prestige **{d['prestige']:,}**" if d.get("prestige") else ""))
-    vitals = []
+    who = [f"{USER_EMOJIS['levels']} Level **{d['level']:,}** ({_short_num(d['xp'])} / {_short_num(need)} XP)"
+           + (f" · {emoji('prestige')} Prestige **{d['prestige']:,}**" if d.get("prestige") else "")]
     if "health" in shown:
-        vitals.append(hp_status_line(user_id))
+        who.append(hp_status_line(user_id))
     if "wealth" in shown:
-        vitals += [f"**◈ {d['money']:,}**", f"{emoji('gem')} **{d['gems']:,}**"]
-    if vitals:
-        lines.append(" · ".join(vitals))
+        who.append(f"**◈ {d['money']:,}** · {emoji('gem')} **{d['gems']:,}**")
+    now = []
     if "location" in shown:
-        lines.append(travel_status_line(user_id) if is_traveling(user_id) else
-                     f"{BIOME_EMOJIS[biome]} **{BIOME_NAMES[biome]}** · {biome_region(biome)['region']}")
+        now.append(travel_status_line(user_id) if is_traveling(user_id) else
+                   f"{BIOME_EMOJIS[biome]} **{BIOME_NAMES[biome]}** · {biome_region(biome)['region']}")
     if "gear" in shown:
         tool, ammo, veh = d.get("tool", "Bare Hands"), d.get("equipped_ammo"), d.get("vehicle", "None")
         gear = [f"{tool_emoji(tool)} **{tuned_name(user_id, tool)}**"]
@@ -16216,35 +16215,38 @@ def build_profile_components(user_id: str, display_name: str,
             gear.append("no ammo loaded")
         if veh and veh != "None":
             gear.append(f"{ph(VEHICLES.get(veh, {}).get('emoji', emoji('jeep')))} {veh}")
-        lines.append(" · ".join(gear))
-    if "tribe" in shown and (d.get("tribe") or (own and d.get("tribe_inv"))):
-        lines.append(f"{TRIBE_EMOJIS['tribe']} " + (f"**{d['tribe']}**" if d.get("tribe") else
-                                                    f"Invited to **{d['tribe_inv']}** (see `/mail`)"))
-    n, small = len(d.get("inv", [])), []
-    if "inventory" in shown and n:
-        small.append(f"Bag: **{n:,}** animal{'s' if n != 1 else ''} worth ◈ {inv_sell_value(user_id):,}")
-    hunters = d.get("idle", {}).get("stacks", 0)
-    if "camp" in shown and hunters:
-        small.append(f"Camp: **{hunters}** hunter{'s' if hunters != 1 else ''}, "
-                     f"{idle_pending_preview(user_id):,}/{idle_capacity(user_id):,} animals")
+        now.append(" · ".join(gear))
     b = get_total_boosts(user_id)
     if "boosts" in shown and (b["luck"] or b["sell"] or b["xp"]):
-        small.append(f"Luck +{b['luck']:,g}% · Sell +{b['sell']:,g}% · XP +{b['xp']:,g}%")
-    lines += [f"-# {ln}" for ln in small]
-    if "badges" in shown:
-        lines += [ln for ln in (gemstone_line(user_id), keepsake_line(user_id), lodge_line(user_id),
-                                explore_keepsake_line(user_id), crown_profile_line(user_id), myth_marks_line(user_id), "" if picture else _profile_badge_line(user_id)) if ln]
-    editor_on = own and profile_editor_on(user_id)
+        now.append(f"{emoji('chart_with_upwards_trend')} Luck +{b['luck']:,g}% · Sell +{b['sell']:,g}% · XP +{b['xp']:,g}%")
+    base, n = [], len(d.get("inv", []))
+    if "tribe" in shown and (d.get("tribe") or (own and d.get("tribe_inv"))):
+        base.append(f"{TRIBE_EMOJIS['tribe']} " + (f"**{d['tribe']}**" if d.get("tribe") else
+                                                   f"Invited to **{d['tribe_inv']}** (see `/mail`)"))
+    hunters = d.get("idle", {}).get("stacks", 0)
+    if "camp" in shown and hunters:
+        base.append(f"{emoji('idle_camp')} Camp: **{hunters}** hunter{'s' if hunters != 1 else ''}, "
+                    f"{idle_pending_preview(user_id):,}/{idle_capacity(user_id):,} animals")
+    if "inventory" in shown and n:
+        base.append(f"{emoji('inventory')} Bag: **{n:,}** animal{'s' if n != 1 else ''} worth ◈ {inv_sell_value(user_id):,}")
+    found = [ln for ln in (gemstone_line(user_id), keepsake_line(user_id), lodge_line(user_id), explore_keepsake_line(user_id),
+                           crown_profile_line(user_id), myth_marks_line(user_id), "" if picture else _profile_badge_line(user_id)) if ln] \
+        if "badges" in shown else []
+    editor = editor and own
     new = own and not d.get("total_caught", 0) and not d.get("prestige", 0)
     if new:
-        lines.append("You have not hunted yet. Press **Hunt** to start.")
-    if own and not editor_on and not new:
-        lines.append("-# Want a bio, or to hide something here? Turn it on under **Profile Editor** in `/settings`.")
+        found.append("You have not hunted yet. Press **Hunt** to start.")
+    elif own and not editor and not (d.get("bio") or d.get("profile_show") is not None or d.get("bg")):
+        found.append("-# Want a bio, your own background, or to hide something? Use `/profile editor:True`.")
+    blocks = []                                                    # one block of text per topic, with a thin line between them
+    for lines in (top, who, now, base, found):
+        if lines:
+            blocks += [*([{"type": 14, "divider": True, "spacing": 1}] if len(blocks) > 1 else []), {"type": 10, "content": "\n".join(lines)}]
     return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
-        {"type": 10, "content": "\n".join(lines)},
+        *blocks,
         *([{"type": 1, "components": [_mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3)]}] if new else []),
         *_profile_tab_rows(active_panel, user_id, viewer_id),
-        *(_profile_editor_rows(user_id) if editor_on else []),
+        *(_profile_editor_rows(user_id) if editor else []),
     ]}]
 
 # ─────────────────────────────────────────────
@@ -16426,7 +16428,7 @@ def build_inventory_components(user_id: str, display_name: str, viewer_id: str =
 # ─────────────────────────────────────────────
 
 def catch_accent(user_id: str, animals: list) -> int:
-    """The colour of a card with catches on it: the rarity of the best one, or the player's own colour without a catch."""
+    """The color of a card with catches on it: the rarity of the best one, or the player's own color without a catch."""
     best = max((RARITY_KEYS.index(ANIMAL_DATA.get(a, {}).get("rarity", "common")) for a in animals), default=None)
     return _accent(user_id) if best is None else RARITY_RGB[RARITY_KEYS[best]]
 
@@ -16448,7 +16450,7 @@ def _catch_blocks(catches: list) -> list:
 
 def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) -> list:
     """What you caught first, big; then what you found; then level, bag, money and the next goal as small text.
-    The card has the colour of the best rarity on it."""
+    The card has the color of the best rarity on it."""
     d         = data[user_id]
     inv_count = len(d.get("inv", []))
     sell_val  = inv_sell_value(user_id)
@@ -18284,7 +18286,6 @@ SETTINGS = [
       if FEATURE_REMIND_ME else []),
     ("Messages to you", "leaderboard_dm", "leaderboard", "Rank alerts", "A DM when you drop out of the global top 3."),
     ("Your profile", "pictures", "palette", "Pictures", "A picture with your special catches and on `/profile`."),
-    ("Your profile", "profile_editor", "profile", "Profile Editor", "Write a bio and choose what `/profile` shows."),
 ]
 
 
@@ -19370,7 +19371,7 @@ def _shop_bought_map(d: dict) -> dict:
     """The player's per-item shop purchase counts, tracked separately from the
     boost total so boosts won from crates never count as purchases. Accounts that
     pre-date the tracker are migrated once, seeded from their current boosts (the
-    old behaviour) so nobody's shop progress jumps."""
+    old behavior) so nobody's shop progress jumps."""
     m = d.get("shop_bought")
     if m and any(old in m for old in SHOP_ITEM_RENAMES):      # renamed items keep their purchase count
         for old, new in SHOP_ITEM_RENAMES.items():
@@ -19495,7 +19496,7 @@ def _prestige_warnings(user_id: str) -> list:
     parked = " and ".join(([f"**{tickets:,}** lottery ticket{'s' if tickets != 1 else ''}"] if tickets else [])
                           + ([f"**{listed}** market listing{'s' if listed != 1 else ''}"] if listed else []))
     if parked:
-        out.append(f"{emoji('warning')} You have {parked}. They are cancelled without a refund (listed trophies come back to you).")
+        out.append(f"{emoji('warning')} You have {parked}. They are canceled without a refund (listed trophies come back to you).")
     return out
 
 
@@ -21344,7 +21345,7 @@ def _build_tribe_page(user_id: str, tribe_name: str, page: str = "main", sort_mo
         ("territory", "Territory",     "location_pin",  "Outposts your tribe fights over"),
         ("chest",     "Weekly Chest",  "gift",          "Contribution rewards & milestones"),
         ("boss",      "Tribe Boss",    "dragon",            "This week's shared boss fight"),
-        ("emblem",    "Emblems",       "palette",            "Tribe emblem & banner colour"),
+        ("emblem",    "Emblems",       "palette",            "Tribe emblem & banner color"),
         ("shop",      "Perk Shop",     "shop",          "Spend gems on tribe boosts"),
         ("actions",   "Manage" if is_leader or is_officer else "Leave", "tribe_set_desc",
                       "Invite, promote, kick, leave…" if is_leader or is_officer else "Leave this tribe"),
@@ -21688,7 +21689,7 @@ def _build_tribe_page(user_id: str, tribe_name: str, page: str = "main", sort_mo
                 e_opts.append({"label": f"{sp['label']} — ◈ {sp['price']:,}", "value": k,
                                "emoji": emoji_partial(sp["emoji"]), "default": td.get("emblem") == k,
                                "description": f"Unlocks at Tribe Level {sp['unlock']}" if locked else "Available"})
-            b_opts = [{"label": "Clear banner colour (free)", "value": "none", "emoji": emoji_partial("cross_mark")}]
+            b_opts = [{"label": "Clear banner color (free)", "value": "none", "emoji": emoji_partial("cross_mark")}]
             for k, (nm, _c) in TRIBE_BANNER_COLORS.items():
                 b_opts.append({"label": f"{nm} — ◈ {TRIBE_BANNER_PRICE:,}", "value": k,
                                "default": td.get("banner") == k})
@@ -21696,7 +21697,7 @@ def _build_tribe_page(user_id: str, tribe_name: str, page: str = "main", sort_mo
                         "placeholder": "Choose an emblem…", "min_values": 1, "max_values": 1,
                         "flows": {}, "options": e_opts}]},
                      {"type": 1, "components": [{"type": 3, "custom_id": f"tribe:bannersel:{user_id}",
-                        "placeholder": "Choose a banner colour…", "min_values": 1, "max_values": 1,
+                        "placeholder": "Choose a banner color…", "min_values": 1, "max_values": 1,
                         "flows": {}, "options": b_opts}]}]
         else:
             rows.append({"type": 10, "content": "-# Only the leader or an officer can change this."})
@@ -22119,7 +22120,7 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
             + f"\n\n{footer} · Page **{page+1:,}/{max(1,(total+PS-1)//PS):,}**"
         )
 
-    # Page arrows sit right under the list (not buried at the bottom) and are grey.
+    # Page arrows sit right under the list (not buried at the bottom) and are gray.
     total_pages = max(1, (total + PS - 1) // PS)   # `total` = size of the ranking just shown
     # The last two buttons name what they switch TO: the other scope, and hunters or tribes.
     components = [{"type": 1, "components": [
@@ -23609,7 +23610,7 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
         return True
     if a == "tribe" and b == "deposit":
         return True
-    if a == "profile" and b == "bio":
+    if a == "profile" and b in ("bio", "bgup"):
         return True
     if a == "gw":
         return True       # the click's own ephemeral answer, or a modal
@@ -23806,6 +23807,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
     # Application commands self-bootstrap in their own callbacks; modal submits
     # are routed by discord.py's modal store. Only component interactions are
     # handled here.
+    if interaction.type == discord.InteractionType.modal_submit and str((interaction.data or {}).get("custom_id", "")).startswith("bgfile:"):
+        await background_sent(interaction)          # discord.py has no file picker for forms: this one is sent and read by hand
+        return
     if interaction.type != discord.InteractionType.component:
         return
 
@@ -24020,7 +24024,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
         if kind == "cancel":
             _admin_pending.pop(arg, None)
-            await smart_update_v2(interaction, build_admin_panel(admin_id, "home", "`✖` Action cancelled."))
+            await smart_update_v2(interaction, build_admin_panel(admin_id, "home", "`✖` Action canceled."))
             return
         if kind == "confirm":
             pend = _admin_pending.pop(arg, None)
@@ -26012,6 +26016,9 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         await _vote_claim(interaction, owner_id, {"claim": ["dbl"], "claimtg": ["topgg"]}.get(parts[1]) or list(VOTE_SITES))
         return
 
+    if parts[0] == "tlead":                        # tlead:<keep|give>:<leader>
+        await tribe_lead_answer(interaction, parts[1], parts[-1])
+        return
     if parts[0] == "remind":                       # remind:<on|off|dm-on|dm-off>:<what>:<owner>
         owner_id = parts[-1]
         if str(interaction.user.id) != owner_id or parts[2] not in _REMIND:
@@ -27255,19 +27262,24 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                else (data.get(target_id, {}).get("_display_name") or get_username(target_id)))
         vid = None if is_self else self_id
 
-        if panel in ("bio", "sections"):
-            # The editor controls: own profile only, and only once Profile Editor is on.
-            if not is_self or not profile_editor_on(self_id):
-                await send_ephemeral_v2(interaction,
-                    f"{emoji('cross_mark')} Turn on **Profile Editor** in `/settings` first.", 0xE74C3C)
+        if panel in ("bio", "sections", "bgup", "bgoff"):
+            if not is_self:                       # the editor controls: own profile only
+                await send_ephemeral_v2(interaction, show_incorrect_user_message(target_id), 0xE74C3C)
                 return
             if panel == "bio":
                 await interaction.response.send_modal(ProfileBioModal(self_id))
                 return
+            if panel == "bgup":
+                await background_ask(interaction, self_id)
+                return
+            if panel == "bgoff":
+                await background_drop(self_id)
+                await profile_show(interaction, target_id, nm, editor=True)
+                return
             async with user_transaction(self_id):
                 data[self_id]["profile_show"] = [k for k in PROFILE_SECTION_KEYS if k in set(values)]
                 mark_user_dirty(self_id)
-            await profile_show(interaction, target_id, nm)
+            await profile_show(interaction, target_id, nm, editor=True)
             return
 
         if panel == "main":
@@ -27780,7 +27792,7 @@ class ProfileBioModal(_V2Modal, title="Edit Your Bio"):
         async with user_transaction(self.user_id):
             data[self.user_id]["bio"] = bio
             mark_user_dirty(self.user_id)
-        await profile_show(interaction, self.user_id, interaction.user.display_name)
+        await profile_show(interaction, self.user_id, interaction.user.display_name, editor=True)
 
 class CustomColorModal(_V2Modal, title="Custom Embed Color"):
     hex_input = discord.ui.TextInput(
@@ -28478,8 +28490,9 @@ async def menu_cmd(interaction: discord.Interaction):
 @bot.tree.command(name="profile", description="See your stats, records and hunt log, or another player's")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.describe(user="Player to look at (leave empty for yourself)")
-async def profile_cmd(interaction: discord.Interaction, user: discord.User = None):
+@app_commands.describe(user="Player to look at (leave empty for yourself)",
+                       editor="True: change your bio, your background and what your profile shows")
+async def profile_cmd(interaction: discord.Interaction, user: discord.User = None, editor: bool = False):
     viewer_id = await _common_init(interaction)
     if not viewer_id: return
     target    = user or interaction.user
@@ -28493,7 +28506,7 @@ async def profile_cmd(interaction: discord.Interaction, user: discord.User = Non
     init_user(target_id)
     data[target_id]["_display_name"] = target.display_name
     vid = None if target_id == viewer_id else viewer_id
-    await profile_show(interaction, target_id, target.display_name, vid, new=True)
+    await profile_show(interaction, target_id, target.display_name, vid, new=True, editor=editor and vid is None)
     await check_everything(interaction, viewer_id)
 
 def build_balance_components(user_id: str, display_name: str, viewer_id: str | None = None) -> list:
@@ -29247,7 +29260,7 @@ def _season_wrap(text: str, width: int = 14) -> list:
 def _season_render(snap: dict) -> bytes:
     """One page of the pass: five levels on a zigzag (three left to right, two back), a reward card on every level. Drawn
     small on purpose: a phone shows it about 350 px wide, so the 25 px card text stays readable there.
-    Gold = claimed, green = ready to claim, grey = still to earn. `snap` is plain data; the background comes from the
+    Gold = claimed, green = ready to claim, gray = still to earn. `snap` is plain data; the background comes from the
     owner's banner image when there is one."""
     W, H = 700, 600
     bg = snap.get("banner")
@@ -30240,7 +30253,7 @@ async def _tribe_name_autocomplete(interaction: discord.Interaction, current: st
 # /market  — player market: crates + trophies, paid in ◈ (2026-09-27)
 # ─────────────────────────────────────────────
 # Listed items leave the seller's inventory and sit in the listing (escrow)
-# until bought, cancelled, or expired (MARKET_LISTING_HOURS → returned). A
+# until bought, canceled, or expired (MARKET_LISTING_HOURS → returned). A
 # sale charges the buyer the full price and pays the seller minus
 # MARKET_TAX, which is burned. Every change to a listing happens under the
 # SELLER's user lock (buy = multi_user_transaction(buyer, seller)), so the
@@ -30409,7 +30422,7 @@ async def market_create_listing(user_id: str, item: str, qty: int, price: int,
         raise
     if _market.get(listing["id"]) is not listing:      # an account reset took it down while it was being saved
         await backend.market_delete(listing["id"])
-        return False, "Your account was reset, so the listing was cancelled."
+        return False, "Your account was reset, so the listing was canceled."
     listing.pop("pending", None)
     analytics(user_id, "market_list", item=name, qty=qty, price=price)
     return True, listing["id"]
@@ -32708,7 +32721,7 @@ def _gw_card(g: dict) -> list:
     noun = "joined" if kind == "race" else "guessed" if kind == "guess" else "entered"
 
     if g["status"] == "cancelled":
-        lines.append("🚫 **Cancelled** by the host.")
+        lines.append("🚫 **Canceled** by the host.")
     elif kind == "drop":
         if active:
             lines.append(("The first to press the button gets it." if n == 1 else f"The first **{n}** to press the button get it.")
@@ -32985,7 +32998,7 @@ async def gw_cancel(gid: str) -> tuple[bool, str]:
         g["ended_ts"] = int(time.time())
         await backend.giveaway_save(g)
     await _gw_edit_card(g)
-    return True, "Cancelled. Nobody was paid."
+    return True, "Canceled. Nobody was paid."
 
 async def gw_reroll(gid: str, count: int = 1) -> tuple[bool, str]:
     async with _gw_lock(gid):
@@ -36213,6 +36226,7 @@ def _adm_player_rows(admin_id: str, uid: str) -> list:
     ops = [(op, names[op]) for op in _ADM_PLAYER_OPS if op in names]
     return [_admin_row(_admin_btn("What happened", f"insp:what:{uid}:0:{a}", 1, "search_alt"),
                        _admin_btn("Write to them", f"insp:aform:msg-{uid}:{a}", 1, "mailbox"),
+                       _admin_btn("Background", f"admin:bg:see-{uid}-0:{a}", emoji_key="palette"),
                        *([_admin_btn("Their tribe", f"insp:tribe:{uid}:{a}", emoji_key="tribe")] if data[uid].get("tribe") in tribe_data else [])),
             {"type": 1, "components": [{"type": 3, "custom_id": f"insp:aform:op-{uid}:{a}", "placeholder": "Do something for or against this player",
                 "min_values": 1, "max_values": 1, "options": [{"label": label[:100], "value": op} for op, label in ops]}]}]
@@ -36711,6 +36725,7 @@ async def adm_bring_back(stem: str, admin_id: str, why: str) -> str:
     if not os.path.exists(path):                                # pressed twice: the other one did it
         return f"{emoji('warning')} That copy is gone."
     data[uid] = {**backend.migrate_user_dict(b["user"]), "tribe": None}
+    data[uid].pop("bg", None)                                   # the picture itself is not in the copy
     init_user(uid)
     async with user_transaction(uid):
         mark_user_dirty(uid)
@@ -36821,9 +36836,9 @@ async def _adm_component(interaction: discord.Interaction, parts: list[str], val
             return True
     if kind == "navsel" or kind == "nav":
         arg = (values[0] if values else "") if kind == "navsel" else arg
-        kind = {"switches": "swpage", "today": "today", "deleted": "deleted"}.get(arg, "")
+        kind = {"switches": "swpage", "today": "today", "deleted": "deleted", "pictures": "bg"}.get(arg, "")
         arg = "hunt"
-    if kind not in ("swpage", "swpick", "aform", "today", "errors", "usage", "deleted", "dpick"):
+    if kind not in ("swpage", "swpick", "aform", "today", "errors", "usage", "deleted", "dpick", "bg"):
         return False
     if not _adm_ok(interaction, a):
         await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} Admins only.", 0xE74C3C)
@@ -36832,6 +36847,8 @@ async def _adm_component(interaction: discord.Interaction, parts: list[str], val
         await interaction.response.send_modal(AdminToolModal(a, what, rest))
     elif kind == "swpick" and values and values[0] in _flag_normal:
         await smart_update_v2(interaction, build_admin_switch_card(a, values[0]))
+    elif kind == "bg":
+        await background_admin(interaction, arg, a)
     elif kind == "deleted":
         await smart_update_v2(interaction, await build_admin_deleted(a))
     elif kind == "dpick":
@@ -36848,9 +36865,10 @@ async def _adm_component(interaction: discord.Interaction, parts: list[str], val
 
 _ADMIN_SECTIONS[1:1] = [("today", "chart_with_upwards_trend", "How it goes", "Players, money, errors and speed today"),
                         ("switches", "wrench", "Switches", "Switch a broken system off, and on again")]
+_ADMIN_SECTIONS.append(("pictures", "palette", "Pictures to check", "Backgrounds players sent for their profile"))
 _ADMIN_SECTIONS.append(("deleted", "trash", "Deleted players", "Bring one back"))
 _ADMIN_SECTION_LABEL.update(today=f"{emoji('chart_with_upwards_trend')} How it goes", switches=f"{emoji('wrench')} Switches",
-                            deleted=f"{emoji('trash')} Deleted players")
+                            deleted=f"{emoji('trash')} Deleted players", pictures=f"{emoji('palette')} Pictures to check")
 
 # ─────────────────────────────────────────────
 # AUTOSAVE & TASKS
@@ -37130,6 +37148,125 @@ async def world_map_url_refresh_task():
 @world_map_url_refresh_task.error
 async def _wmurte(error): print("World-map URL refresh task error:", error)
 
+# ── A tribe leader who is gone ──
+# After two months without playing the bot asks the leader in a DM if they still want to lead. Playing again or "Yes" keeps the
+# place. No answer for a week, or no way to write to them: the officer who is there longest leads, without an officer the member
+# who is there longest. Only somebody who still plays can take over; when there is nobody, nothing changes and nobody is asked.
+LEADER_AWAY_S   = 60 * 86400
+LEADER_ANSWER_S = 7 * 86400
+LEADER_ASKS_PER_RUN = 5
+LAST_PLAY_KNOWN = 1764892800 + 365 * 86400      # Dec 5, 2026: the bot remembers the last play since then. Without one, count from here.
+
+
+def last_played(user_id: str) -> float:
+    return max(LAST_PLAY_KNOWN, float((data.get(user_id, {}).get("stats") or {}).get("last_active_ts", 0) or 0))
+
+
+def tribe_next_leader(tname: str, now: float) -> str | None:
+    since = tribe_data[tname].get("member_since", {})
+    here = [(role != "officer", since.get(u, now), i, u) for i, (u, role) in enumerate(tribe_roster(tname))
+            if role != "leader" and u in data and now - last_played(u) < LEADER_AWAY_S and not is_banned(u)]
+    return min(here)[-1] if here else None
+
+
+async def _ask_leader(uid: str, tname: str) -> str:
+    """"ok", "closed" (this person can't be written to) or "later" (Discord has trouble: try again)."""
+    body = (f"### {emoji('tribe')} Do you still want to lead {tname}?\nYou have not played for two months. Your tribe needs a leader who is there.\n\n"
+            f"Answer before <t:{int(time.time()) + LEADER_ANSWER_S}:D>, or play again. After that somebody else leads the tribe and you stay a member.")
+    comps = [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [{"type": 10, "content": body}, {"type": 1, "components": [
+        _mbtn("Yes, I stay the leader", f"tlead:keep:{uid}", "check_mark", 3), _mbtn("Give it to somebody else", f"tlead:give:{uid}")]}]}]
+    try:
+        ch = await bot.http.request(Route("POST", "/users/@me/channels"), json={"recipient_id": uid})
+        await bot.http.request(Route("POST", "/channels/{channel_id}/messages", channel_id=ch["id"]),
+                               json={"flags": V2_FLAGS, "components": comps, "allowed_mentions": {"parse": []}})
+        return "ok"
+    except discord.HTTPException as e:
+        return "closed" if e.status in (400, 403, 404) and e.code in (0, 10003, 10013, 40003, 50007, 50278, 50033) and e.status != 429 else "later"
+    except Exception:
+        return "later"
+
+
+async def tribe_hand_over(tname: str, old: str, *, forced: bool = False) -> str | None:
+    """Make the next one the leader. Everything is checked again under the lock; the new leader's ID, or None."""
+    now = time.time()
+    async with tribe_only_transaction(tname):
+        td = tribe_data.get(tname)
+        if not td or str(td["roles"].get("leader")) != old or (not forced and now - last_played(old) < LEADER_AWAY_S):
+            return None
+        new = tribe_next_leader(tname, now)
+        td.pop("lead_ask", None)
+        if new is None:
+            return None
+        roles = td["roles"]
+        for k in ("officer", "members", "recruits"):
+            roles[k] = [u for u in roles.get(k, []) if str(u) != new]
+        roles["leader"] = new
+        if old in data:
+            roles["members"].append(old)
+        _tribe_log(td, f"{emoji('crown')} <@{new}> leads the tribe now. <@{old}> " + ("gave it away." if forced else "was away for two months."))
+    for uid, text in ((new, f"{emoji('crown')} You are the leader of **{tname}** now. " + ("The old leader gave it to you." if forced else
+                            "The old leader has not played for two months.") + " See `/tribe`."),
+                      (old, f"{emoji('tribe')} **{get_username(new)}** leads **{tname}** now. You are still a member.")):
+        if uid in data:
+            async with user_transaction(uid):
+                notify_player(uid, text)
+    return new
+
+
+async def tribe_leader_check() -> None:
+    if not _data_loaded_ok or _lock_lost:
+        return
+    now, asked = time.time(), 0
+    for tname in list(tribe_data):
+        td = tribe_data.get(tname)
+        old, ask = str((td or {}).get("roles", {}).get("leader") or ""), (td or {}).get("lead_ask")
+        if not td or old in ("", "0"):
+            continue
+        if now - last_played(old) < LEADER_AWAY_S:
+            if ask:                                                # they play again
+                async with tribe_only_transaction(tname):
+                    td.pop("lead_ask", None)
+            continue
+        if tribe_next_leader(tname, now) is None:
+            continue
+        if ask and ask.get("who") == old:
+            # a day after a start at the earliest: while the bot is off nobody can press the button
+            if now - ask["ts"] >= LEADER_ANSWER_S and now - _boot_ts >= 86400:
+                await tribe_hand_over(tname, old)
+            continue
+        if asked >= LEADER_ASKS_PER_RUN:
+            continue
+        asked += 1
+        async with tribe_only_transaction(tname):                  # written down first: never two messages
+            td["lead_ask"] = {"who": old, "ts": int(now)}
+        got = await _ask_leader(old, tname) if old in data else "closed"
+        if got == "closed":
+            await tribe_hand_over(tname, old)
+        elif got == "later":
+            async with tribe_only_transaction(tname):
+                td.pop("lead_ask", None)
+
+
+async def tribe_lead_answer(interaction, what: str, uid: str) -> None:
+    if str(interaction.user.id) != uid:
+        await send_ephemeral_v2(interaction, show_incorrect_user_message(uid), 0xE74C3C)
+        return
+    tname = data[uid].get("tribe") or ""
+    if tribe_role_of(uid, tname) != "leader":
+        said = "You don't lead a tribe any more."
+    elif what == "give":
+        new = await tribe_hand_over(tname, uid, forced=True)
+        said = f"**{get_username(new)}** leads **{tname}** now. You are still a member. Thank you for leading!" if new else \
+            f"Nobody in **{tname}** has played lately, so you stay the leader."
+    else:
+        async with tribe_only_transaction(tname):
+            tribe_data[tname].pop("lead_ask", None)
+        said = f"You stay the leader of **{tname}**."
+    await smart_update_v2(interaction, [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [
+        {"type": 10, "content": f"### {emoji('tribe')} {said}"},
+        {"type": 1, "components": [_mbtn("Menu", f"nav:menu:{uid}", "home")]}]}])
+
+
 @tasks.loop(minutes=30)
 async def tribe_maintenance_task():
     """Promote recruits past probation, roll each tribe's weekly contracts at
@@ -37172,7 +37309,7 @@ async def tribe_maintenance_task():
                             _exp_lock_route(td)
                         else:
                             exp["done"] = True
-                            _tribe_log(td, f"{emoji('idle_camp')} Expedition cancelled — nobody voted a route.")
+                            _tribe_log(td, f"{emoji('idle_camp')} Expedition canceled — nobody voted a route.")
                     elif exp.get("stage") == "active" and (
                             exp.get("progress", 0) >= exp.get("goal", 1)
                             or now >= exp.get("ends_ts", 0)):
@@ -37208,6 +37345,11 @@ async def tribe_maintenance_task():
             await _broadcast_expedition_result(tname, success)
         except Exception as e:
             print(f"expedition result announcement failed for {tname}:", e)
+
+    try:
+        await tribe_leader_check()
+    except Exception as e:
+        logger.exception("tribe leader check failed: %s", e)
 
 @tribe_maintenance_task.error
 async def _tmte(error): print("Tribe maintenance task error:", error)
@@ -37649,7 +37791,7 @@ def build_duel_card(d: dict) -> list:
             {"type": 2, "style": 3, "label": "Accept", "custom_id": f"fight:acc:{d['id']}"},
             {"type": 2, "style": 4, "label": "Decline", "custom_id": f"fight:dec:{d['id']}"},
             {"type": 2, "style": 2, "label": "Cancel", "custom_id": f"fight:can:{d['id']}"}]})
-        colour = 0xF1C40F
+        color = 0xF1C40F
     elif d["status"] == "active":
         hunter, prey = _fd_roles(d)
         extra = d["round"] - FD_ROUNDS
@@ -37671,7 +37813,7 @@ def build_duel_card(d: dict) -> list:
         rows.append({"type": 1, "components": [
             {"type": 2, "style": 2, "label": f"{n} · {pts} pt{'s' if pts != 1 else ''}", "custom_id": f"fight:meth:{d['id']}:{k}"}
             for k, (n, pts) in FD_METHODS.items()]})
-        colour = 0xE67E22
+        color = 0xE67E22
     else:
         res = {"a": f"{emoji('trophy')} <@{a}> wins", "b": f"{emoji('trophy')} <@{b}> wins", "draw": f"{emoji('handshake')} A draw", "void": "Called off",
                "cancel": "No duel"}.get(d.get("verdict", ""), "Over")
@@ -37687,8 +37829,8 @@ def build_duel_card(d: dict) -> list:
                 + (d["reason"] + "\n" if d.get("reason") else "") + (hist if hist else ""))
         rows.append({"type": 1, "components": [
             {"type": 2, "style": 2, "label": "New duel", "custom_id": f"fight:hub:new:{a}"}]})
-        colour = 0x2ECC71 if d.get("verdict") in ("a", "b") else 0x95A5A6
-    return [{"type": 17, "accent_color": colour, "spoiler": False,
+        color = 0x2ECC71 if d.get("verdict") in ("a", "b") else 0x95A5A6
+    return [{"type": 17, "accent_color": color, "spoiler": False,
              "components": [{"type": 10, "content": body[:3900]}] + rows}]
 
 
@@ -38717,7 +38859,7 @@ def _tm_new(region: str, chan=0, guild=0) -> dict:
 
 # ── the picture ──
 # The ground with its trees is drawn once per field and kept; a round only draws animals, rings and hunters on a copy.
-# Every hunter is a colour AND a number: a full ring is a coloured disc with that hunter's number, an empty one is a hole.
+# Every hunter is a color AND a number: a full ring is a colored disc with that hunter's number, an empty one is a hole.
 
 TEAM_COLOURS = {1: ((230, 126, 34), "🟠"), 2: ((41, 121, 230), "🔵"), 3: ((26, 158, 90), "🟢"), 4: ((150, 80, 200), "🟣")}
 _TM_DOG_COLOUR = (128, 84, 46)
@@ -38826,7 +38968,7 @@ def _tm_hero(size: int, down: bool):
 
 
 def _tm_put_hunter(canvas, d, T: int, tx: float, ty: float, n: int, down=False) -> None:
-    """One hunter with a coloured ring on the ground and the number beside the boots."""
+    """One hunter with a colored ring on the ground and the number beside the boots."""
     x, y, col = int(tx * T), int(ty * T), TEAM_COLOURS[n][0]
     d.ellipse([x + T * .10, y + T * .72, x + T * .90, y + T * 1.0], fill=col + (110,), outline=(255, 255, 255, 255), width=5)
     d.ellipse([x + T * .12, y + T * .74, x + T * .88, y + T * .98], outline=col + (255,), width=3)
@@ -38855,7 +38997,7 @@ def _tm_put_rings(canvas, d, T: int, tx: int, ty: int, need: int, rings: list) -
 
 @functools.lru_cache(maxsize=2)
 def _tm_hatch(T: int):
-    """The pattern of the squares that are too close to an animal: slanted lines, so it does not depend on a colour."""
+    """The pattern of the squares that are too close to an animal: slanted lines, so it does not depend on a color."""
     im = _PILImage.new("RGBA", (T, T), (120, 20, 20, 24))
     d = _PILDraw.Draw(im)
     for i in range(-T, T, T // 3):
@@ -40617,7 +40759,7 @@ def _tm_boss_snap(p: dict) -> dict | None:
 
 
 def _tm_put_strike(canvas, d, T: int, boss: dict | None) -> None:
-    """The squares it hits next: red with a thick frame and a "!", so it does not depend on the colour."""
+    """The squares it hits next: red with a thick frame and a "!", so it does not depend on the color."""
     for x, y in (boss or {}).get("strike", ()):
         d.rectangle([x * T + 2, y * T + 2, x * T + T - 3, y * T + T - 3], fill=(225, 25, 25, 150), outline=(255, 255, 255, 255), width=2)
         d.text((x * T + 13, y * T + T - 16), "!", font=_ex_font(int(T * .42)), fill=(255, 235, 60, 255), anchor="mm", stroke_width=4, stroke_fill=(30, 10, 10, 255))
@@ -41131,7 +41273,7 @@ bot.close = _graceful_close
 # ═══════════════════════════════════════════════════════════════
 # PICTURES  ·  the hunt picture, the profile card and the look shop
 # ═══════════════════════════════════════════════════════════════
-# looks.py draws (pure Pillow, no game in it) and holds the table of banners, card colours and frames; this block collects
+# looks.py draws (pure Pillow, no game in it) and holds the table of banners, card colors and frames; this block collects
 # the facts, sends the result and sells the looks. A picture is never in the way: the text card is sent first and edited
 # when the picture is ready. No Pillow, no art or a failed upload: the text card simply stays.
 
@@ -41331,7 +41473,7 @@ async def _pic_send(interaction, comps: list, png: bytes, fname: str, where: str
     f = discord.File(_io.BytesIO(png), filename=fname)
     body = {"flags": V2_FLAGS, "components": comps, "allowed_mentions": {"parse": []}, "attachments": [{"id": 0, "filename": fname}]}
     form = [{"name": "payload_json", "value": json.dumps(body)},
-            {"name": "files[0]", "value": f.fp, "filename": fname, "content_type": "image/png"}]
+            {"name": "files[0]", "value": f.fp, "filename": fname, "content_type": "image/jpeg" if fname.endswith(".jpg") else "image/png"}]
     path = "/webhooks/{application_id}/{token}/messages/"
     route = (Route("PATCH", path + "@original", application_id=interaction.application_id, token=interaction.token) if where == "@original" else
              Route("PATCH", path + "{message_id}", application_id=interaction.application_id, token=interaction.token, message_id=where))
@@ -41406,7 +41548,8 @@ def look_on(user_id: str, kind: str) -> str:
 
 
 def _card_facts(user_id: str, name: str, **wear) -> tuple:
-    """(spec, badge icons) for looks.card_png: only what this player's profile shows. `wear`: try on something, for the shop."""
+    """(spec, badge icons) for looks.card_png: only what this player's profile shows. `wear`: try on something, for the shop
+    (a banner is tried on without the player's own background, which would cover it)."""
     d, shown = data[user_id], profile_shown(user_id)
     g = guide_completion(user_id)
     rec = [(e.get("count", 0), a) for a, e in (d.get("record") or {}).items() if a in ANIMAL_DATA]
@@ -41415,21 +41558,220 @@ def _card_facts(user_id: str, name: str, **wear) -> tuple:
     crowns, streak = (d.get("crowns") or {}).get("n", 0), int(d.get("best_daily_streak", 0) or 0)
     stats = [(_short_num(lifetime_caught(user_id)) if lifetime_caught(user_id) >= 10 ** 6 else f"{lifetime_caught(user_id):,}", "animals"),
              (f"{g['species_have']}/{g['species_total']}", "kinds found")]
-    stats += [(f"{n:,}", word) for n, word in ((d.get("prestige", 0), "prestige"), (myths, "Mythicals won"), (crowns, "crowns won"), (streak, "best streak")) if n]
+    stats += [(f"{n:,}", word) for n, word in ((myths, "Mythicals won"), (crowns, "crowns won"), (streak, "best streak")) if n]
     feat = _profile_badge_line(user_id) if "badges" in shown else ""
     spec = {"card": 1, **{k: wear.get(k) or look_on(user_id, k) for k in looks.KINDS}, "name": name, "spare": get_username(user_id),
-            "title": d.get("equipped_title") or "" if "title" in shown else "", "level": d.get("level", 1),
+            "title": d.get("equipped_title") or "" if "title" in shown else "", "level": d.get("level", 1), "prestige": d.get("prestige", 0),
             "animal": fav if fav in ANIMAL_DATA else "", "stats": stats[:4]}
+    if not wear.get("banner") and (bg := d.get("bg") or {}).get("v") and bg.get("ok"):
+        spec["bg"] = [user_id, bg["v"]]
     return spec, re.findall(r"<a?:\w+:\d+>", feat)[:8]
 
 
 async def _card_png(user_id: str, name: str, **wear) -> bytes | None:
     spec, icons = _card_facts(user_id, name, **wear)
     spec["icons"] = icons
-    return await _pic_make(spec, lambda s, art, b=(): looks.card_png(s, art, b), animal=spec["animal"], badges=icons)
+    bg = None
+    if spec.get("bg") and _pic_id(spec) not in _pics:
+        try:
+            bg = await backend.background_get(*spec["bg"])
+        except Exception:
+            logger.exception("a background could not be read")
+        if bg is None:                                             # then the banner, and not kept as the card with a background
+            del spec["bg"]
+    star = re.findall(r"<a?:\w+:\d+>", emoji("prestige")) if spec["prestige"] else []       # fetched with the badges, drawn in the corner
+    return await _pic_make(spec, lambda s, art, b=(): _card_draw(s, art, b, star, bg), animal=spec["animal"], badges=icons + star)
 
 
-async def profile_show(interaction, user_id: str, name: str, viewer_id: str | None = None, *, new: bool = False) -> None:
+def _card_draw(spec: dict, art, icons, star: list, bg: bytes | None) -> bytes:
+    mark = _pic_art.get(star[0]) if star else None
+    return looks.card_png(spec, art, [i for i in icons if i is not mark], bg, mark)
+
+
+# ── A background of your own ──
+# The button in the Profile Editor opens a form with a file picker. The picture is cut to the size of the card and saved as a
+# small new JPEG (nothing else of the file is kept). data[uid]["bg"]: v = the version (time), ok = the team said yes, n and day =
+# how many were sent today, no = may not send any more. Nobody but the player and the team sees a picture before the yes.
+
+BG_MAX_BYTES = 8 * 1024 * 1024
+BG_PER_DAY = 3
+_bg_lock = asyncio.Lock()        # one big picture at a time
+
+
+def background_words(user_id: str) -> str:
+    bg = data[user_id].get("bg") or {}
+    if bg.get("no"):
+        return "the team has turned this off for you."
+    if not bg.get("v"):
+        return ""
+    return "your own picture is on your card." if bg.get("ok") else "the team looks at your picture first. Then it shows on your card."
+
+
+async def background_ask(interaction, user_id: str) -> None:
+    if (data[user_id].get("bg") or {}).get("no"):
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} The team has turned backgrounds off for you.", 0xE74C3C)
+        return
+    await _raw(interaction, {"type": 9, "data": {"custom_id": f"bgfile:{user_id}", "title": "Your background", "components": [
+        {"type": 18, "label": "Picture", "description": "PNG, JPG or WEBP, up to 8 MB. Wide pictures fit best. The team checks it first.",
+         "component": {"type": 19, "custom_id": "file", "min_values": 1, "max_values": 1, "required": True}}]}})
+
+
+async def _bg_download(url: str) -> bytes | None:
+    """The file, only from Discord's own servers and never more than allowed."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.hostname not in ("cdn.discordapp.com", "media.discordapp.net"):
+        return None
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
+        async with s.get(url, allow_redirects=False) as r:
+            if r.status != 200:
+                return None
+            raw = bytearray()
+            async for piece in r.content.iter_chunked(65536):
+                raw += piece
+                if len(raw) > BG_MAX_BYTES:
+                    return None
+            return bytes(raw)
+
+
+async def background_sent(interaction) -> None:
+    """The form with the picture came back."""
+    uid, form = str(interaction.user.id), interaction.data or {}
+    if form.get("custom_id") != f"bgfile:{uid}" or _already_handled(interaction.id):
+        return
+    await interaction.response.defer()
+    if not await _modal_gate(interaction, uid):
+        return
+    no = functools.partial(send_ephemeral_v2, interaction)
+    bg, today = data[uid].get("bg") or {}, datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if bg.get("no"):
+        await no(f"{emoji('cross_mark')} You can't change your background now.")
+        return
+    if bg.get("day") == today and bg.get("n", 0) >= BG_PER_DAY and uid not in BOT_ADMIN_ID:
+        await no(f"{emoji('hourglass')} You can send {BG_PER_DAY} pictures a day. Try again tomorrow.")
+        return
+    if not looks.OK:
+        await no(f"{emoji('warning')} Pictures don't work right now. Try again later.")
+        return
+    files = (form.get("resolved") or {}).get("attachments") or {}
+    file = next((files[i] for c in form.get("components", ()) for i in (c.get("component") or {}).get("values") or () if i in files), None)
+    jpeg = None
+    if file and int(file.get("size", 0)) <= BG_MAX_BYTES:
+        try:
+            async with _bg_lock:
+                raw = await _bg_download(str(file.get("url", "")))
+                jpeg = await asyncio.to_thread(looks.fit_background, raw) if raw else None
+        except Exception:
+            logger.warning("a background could not be loaded", exc_info=True)
+    if jpeg is None:
+        await no(f"{emoji('cross_mark')} That file can't be used. Send a PNG, JPG or WEBP picture of up to 8 MB, at least 100 pixels wide and high.")
+        return
+    extra = []
+    async with multi_user_transaction(uid, extra=extra):
+        bg = data[uid].get("bg") or {}
+        if bg.get("no"):
+            return
+        v = max(int(time.time()), bg.get("v", 0) + 1)
+        extra.append(backend.background_upsert_sql(uid, v, jpeg))
+        data[uid]["bg"] = {"v": v, "ok": False, "day": today, "n": (bg.get("n", 0) if bg.get("day") == today else 0) + 1}
+        mark_user_dirty(uid)
+    _tm_spawn(status_post("A picture to check", "A player sent a background for their profile. Look at it in `/admin`, **Pictures to check**.",
+                         0x3498DB, key="background", min_gap=1800))
+    await profile_show(interaction, uid, interaction.user.display_name, editor=True)
+    spec, icons = _card_facts(uid, interaction.user.display_name)
+    try:                                                           # how it will look, for the player only
+        art = _ex_sprites.get(spec["animal"])
+        star = re.findall(r"<a?:\w+:\d+>", emoji("prestige"))
+        png = await asyncio.to_thread(_card_draw, spec, art, [_pic_art[b] for b in icons if b in _pic_art], star, jpeg)
+        await _send_png_panel(interaction, [{"type": 17, "accent_color": _accent(uid), "spoiler": False, "components": [
+            {"type": 10, "content": f"### {emoji('palette')} Your background\nThis is how your card will look. Only you see this. The team looks at the picture "
+                                    "first, then everybody can see it. You get a message."},
+            _pic_gallery("background.png", "Your card with your own background")]}], png, "background.png", new=True, ephemeral=True)
+    except Exception:
+        logger.exception("the preview of a background failed")
+        await send_ephemeral_v2(interaction, f"{emoji('check_mark')} Your picture is saved. The team looks at it first. You get a message.", 0x2ECC71)
+
+
+async def background_drop(user_id: str, version: int = 0, block: bool | None = None, say: str = "") -> bool:
+    """Take the background away (only this version, when one is given). `block`: may not (True) or may again (False) send one."""
+    extra = []
+    async with multi_user_transaction(user_id, extra=extra):
+        bg = data[user_id].get("bg") or {}
+        if version and bg.get("v") != version:
+            return False
+        extra.append(backend.background_delete_sql(user_id))
+        keep = {k: bg[k] for k in ("day", "n", "no") if k in bg}
+        if block is not None:
+            keep["no"] = block
+        data[user_id]["bg"] = keep
+        if say:
+            notify_player(user_id, say)
+        mark_user_dirty(user_id)
+    return True
+
+
+async def background_yes(user_id: str, version: int) -> bool:
+    async with user_transaction(user_id):
+        bg = data[user_id].get("bg") or {}
+        if bg.get("v") != version or bg.get("ok"):
+            return False
+        bg["ok"] = True
+        notify_player(user_id, f"{emoji('palette')} Your background is now on your `/profile` card.")
+        mark_user_dirty(user_id)
+    return True
+
+
+def backgrounds_waiting() -> list:
+    return sorted((u for u, d in data.items() if (bg := d.get("bg") or {}).get("v") and not bg.get("ok")), key=lambda u: data[u]["bg"]["v"])
+
+
+async def show_background(interaction, admin_id: str, uid: str = "", note: str = "") -> None:
+    """The team's screen: the picture of `uid`, or else the one that waits longest."""
+    a, wait = admin_id, backgrounds_waiting()
+    uid = uid if uid in data else wait[0] if wait else ""
+    home = _admin_btn("◀ Overview", f"admin:home:{a}")
+    head = f"## {emoji('palette')} Pictures to check\n" + (f"{note}\n\n" if note else "")
+    if not uid:
+        await smart_update_v2(interaction, _adm_panel(head + "No picture is waiting.", [_admin_row(home)]))
+        return
+    bg = data[uid].get("bg") or {}
+    v = bg.get("v", 0)
+    jpeg = await backend.background_get(uid, v) if v else None
+    state = "has no background" if not v else "is on their card" if bg.get("ok") else "is waiting for you"
+    body = (head + f"**{get_username(uid)}** (`{uid}`)\nThe picture {state}." if v else head + f"**{get_username(uid)}** (`{uid}`) {state}.")
+    body += (" They may not send any more." if bg.get("no") else "") + f"\n\n-# {len(wait)} waiting. Say no to anything rude, sexual or violent, to photos of people, and to ads."
+    rows = [_admin_row(*([_admin_btn("Yes", f"admin:bg:yes-{uid}-{v}:{a}", 3, "check_mark")] if v and not bg.get("ok") and jpeg else []),
+                       *([_admin_btn("Take it away" if bg.get("ok") else "No", f"admin:bg:no-{uid}-{v}:{a}", 4, "cross_mark")] if v else []),
+                       _admin_btn("Let them send again" if bg.get("no") else "Never again", f"admin:bg:{'allow' if bg.get('no') else 'never'}-{uid}-{v}:{a}", 2)),
+            _admin_row(_admin_btn("Next one", f"admin:bg:next--0:{a}", 1), _admin_btn("Player", f"insp:user:{uid}:{a}"), home)]
+    comps = _adm_panel(body, rows)
+    if jpeg:
+        comps[0]["components"].insert(1, _pic_gallery("background.jpg", "The background"))
+        await _send_png_panel(interaction, comps, jpeg, "background.jpg", new=False)
+    else:
+        await smart_update_v2(interaction, comps)
+
+
+async def background_admin(interaction, arg: str, a: str) -> None:
+    """admin:bg:<what>-<player>-<version>"""
+    what, uid, v = (arg.split("-") + ["", "0"])[:3]
+    v, note = int(v) if v.isdigit() else 0, ""
+    if what in ("yes", "no", "never", "allow") and uid in data:
+        gone = f"{emoji('palette')} The team took your background away. Pictures must be friendly, without photos of people or ads."
+        if what == "yes":
+            ok = await background_yes(uid, v)
+        elif what == "allow":
+            ok = await background_drop(uid, v, False)
+        else:
+            ok = await background_drop(uid, v, True if what == "never" else None, gone if v else "")
+        if ok:
+            admin_audit(a, f"background_{what}", uid)
+        note = (f"{emoji('check_mark')} Done: **{get_username(uid)}**, " + {"yes": "yes", "no": "picture gone", "never": "picture gone, no more pictures",
+                "allow": "may send again"}[what] + ".") if ok else f"{emoji('warning')} That picture changed in the meantime. Look again."
+        uid = "" if ok and what in ("yes", "no") else uid
+    await show_background(interaction, a, uid if what != "next" else "", note)
+
+
+async def profile_show(interaction, user_id: str, name: str, viewer_id: str | None = None, *, new: bool = False, editor: bool = False) -> None:
     """The Overview of /profile: with its picture card when the reader has pictures on, else (or when it takes too long) as text."""
     png = None
     if pictures_on(viewer_id or user_id):
@@ -41439,14 +41781,14 @@ async def profile_show(interaction, user_id: str, name: str, viewer_id: str | No
         done, _ = await asyncio.wait({t}, timeout=PROFILE_PIC_WAIT_S)
         png = t.result() if done else None
     if png is not None:
-        comps = build_profile_components(user_id, name, "main", viewer_id=viewer_id, picture=True)
+        comps = build_profile_components(user_id, name, "main", viewer_id=viewer_id, picture=True, editor=editor)
         comps[0]["components"].insert(0, _pic_gallery("profile.png", f"{name}, level {data[user_id].get('level', 1)}"))
         try:
             await _send_png_panel(interaction, comps, png, "profile.png", new=new)
             return
         except Exception:
             logger.exception("profile picture upload failed; sending the text version")
-    comps = build_profile_components(user_id, name, "main", viewer_id=viewer_id)
+    comps = build_profile_components(user_id, name, "main", viewer_id=viewer_id, editor=editor)
     if new:
         await send_v2_followup(interaction, comps)
     else:
@@ -41507,6 +41849,8 @@ def build_looks_components(user_id: str, kind: str = "banner", key: str = "", no
                                 + (f"\n\n{note}" if note else "")},
         *([_pic_gallery("looks.png", f"Your card with {it['name']}")] if picture else []),
         {"type": 10, "content": f"**{it['name']}** ({_LOOK_KINDS[kind][1]})\n{state}"
+                                + ("\n-# Your own background covers the banner. Take it off in `/profile editor:True` to see a banner."
+                                   if kind == "banner" and (d.get("bg") or {}).get("ok") else "")
                                 + ("" if setting_on(user_id, "pictures") else "\n-# Your pictures are off. Turn on **Pictures** in `/settings`.")},
         {"type": 1, "components": [{"type": 3, "custom_id": f"looks:pick:{kind}:{user_id}", "placeholder": "Pick one to try it on",
                                     "min_values": 1, "max_values": 1, "options": options}]},

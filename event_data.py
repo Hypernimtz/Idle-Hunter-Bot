@@ -37,7 +37,7 @@ SEASON = {
 CAST = {
     "Ione Marsh": "Warden of the camp. Dry, tired, usually right.",
     "Odalys Venn": "A cartographer who walked into the fog and hasn't been seen since.",
-    "The Quartermaster": "Never seen. Supplies simply turn up, labelled in handwriting nobody recognises.",
+    "The Quartermaster": "Never seen. Supplies simply turn up, labeled in handwriting nobody recognizes.",
     "Pip": "The camp's youngest hand. Talks to the animals. They sometimes answer.",
     "The Hollow Stag": "Whatever lives in the Star has borrowed this shape.",
 }
@@ -59,7 +59,7 @@ KEEPSAKES = {
     "magnifier":         ("🔍", "Detective's Loupe",   "Everyone looked guilty through it."),
     "ember_bundle":      ("🔥", "Festival Ember",      "Never quite goes out."),
     "arrow_trophy":      ("🏹", "Tournament Arrow",    "Gold-tipped. Entirely ceremonial."),
-    "sealed_tag":        ("🏷️", "Quartermaster's Tag", "Handwriting nobody recognises."),
+    "sealed_tag":        ("🏷️", "Quartermaster's Tag", "Handwriting nobody recognizes."),
     "baton":             ("🚩", "Relay Baton",         "Passed hand to hand, still warm."),
     "banner_scrap":      ("🏴", "Conquest Banner",     "A scrap from an outpost you held."),
     "husk_horn":         ("📯", "Colossus Horn",       "Hollow. Do not blow."),
@@ -231,7 +231,7 @@ EVENT_SPECS = {
                                    "as the star. I think it is tracing itself.'*"),
         _s(6, "Where the Ink Runs Out", "Four regions in, the survey stops describing land and starts describing a "
                                          "*route* — one that leads in, in a spiral, and doesn't have an exit marked."),
-        _s(10, "The Last Piece", "The final fragment is a self-portrait: Odalys, waving, at the centre of the map. "
+        _s(10, "The Last Piece", "The final fragment is a self-portrait: Odalys, waving, at the center of the map. "
                                   "The ink is still wet. She's alive down there. She's still drawing."),
     ],
     "rewards": [(4, {"title": "Pathfinder"}), (7, {"keepsake": "torn_map"}),
@@ -370,7 +370,7 @@ EVENT_SPECS = {
         _s(6, "Not Alone", "A second set of prints runs beside the Stag's. Smaller. Neat. Someone in boots. Ione files the "
                             "page in a drawer marked 'later' and then, quietly, locks the drawer."),
         _s(9, "Cornered", "You find the Stag — and it lets you. It looks at you for a long time, then bows its head. Not "
-                           "afraid. *Apologising.* Then the fog closes round it again."),
+                           "afraid. *Apologizing.* Then the fog closes round it again."),
     ],
     "rewards": [(3, {"title": "Deputy"}), (6, {"keepsake": "bounty_poster"}),
                 (9, {"title": "Bounty Hunter", "badge": "event_wanted"})],
@@ -421,7 +421,7 @@ EVENT_SPECS = {
     "story": [
         _s(25, "A Spark", "One ember catches. Cheering — real, ragged cheering, from forty tired hunters who didn't know "
                            "they'd been waiting for it."),
-        _s(50, "The Fire Remembers", "The flames burn strange colours for a moment, and each colour is a name. The names of "
+        _s(50, "The Fire Remembers", "The flames burn strange colors for a moment, and each color is a name. The names of "
                                       "everyone who ever sat here. It's a long list. It's getting longer."),
         _s(75, "The Great Fire", "The fire stands as tall as the gate, and in its light the fog on the horizon *recoils*. "
                                   "Pip, very seriously: \"It doesn't like us being happy.\" Ione, very seriously: \"Good.\""),
@@ -461,7 +461,7 @@ EVENT_SPECS = {
                              "bullseyes in the rain and then, shaking, asks if it counts if she closed her eyes."),
         _s(15, "Semifinals", "The wind turns on the second day and a quarter of the field goes home. Ione watches the crater "
                               "instead of the targets. \"Interesting,\" she says. \"It's cheering for someone.\""),
-        _s(27, "The Trial of Arrows", "The final round is shot at dusk. The last arrow lands dead centre, and the crater "
+        _s(27, "The Trial of Arrows", "The final round is shot at dusk. The last arrow lands dead center, and the crater "
                                        "*hums* in approval. Whoever wins will be going in. Nobody wants to ask who wants to."),
     ],
     "rewards": [(9, {"title": "Quarterfinalist"}), (18, {"keepsake": "arrow_trophy"}),
@@ -474,14 +474,14 @@ EVENT_SPECS = {
 "supply": {
     "key": "supply", "name": "Mysterious Supply Crate", "emoji": "🎲", "icon": "dice", "kind": "quest", "mech": "pick",
     "hours": 96, "chapter": 13,
-    "blurb": "Sealed boxes keep arriving at the gate, labelled in a hand nobody recognises. Each day three are left out. "
+    "blurb": "Sealed boxes keep arriving at the gate, labeled in a hand nobody recognizes. Each day three are left out. "
              "You may take one. Choose by the hints on the tags.",
     "actions": ["Each day, pick **one of three** sealed boxes using the tag hints.",
                 "Boxes hold Supply Tokens, cosmetics, and the occasional small item — with strict per-event limits.",
                 "Open every box across the event for a unique badge."],
     "token": ("Supply Tokens", "supply token"), "token_cap": 40, "crates": 1, "item_cap": 3,
     "intro": ("There's a box at the camp gate. Then another, and another, stacked in threes, each one tied with the same "
-              "waxed twine and labelled in the same careful handwriting.\n\n\"Don't open them yet,\" Ione says. "
+              "waxed twine and labeled in the same careful handwriting.\n\n\"Don't open them yet,\" Ione says. "
               "\"I want to talk to whoever's sending them.\" Pip: \"What if it's a nice person?\" Ione: \"Then I'll be *extremely* "
               "suspicious.\""),
     "story": [
@@ -533,7 +533,7 @@ EVENT_SPECS = {
              "challenge, and every beacon you light is a Conquest Point.",
     "actions": ["Each region has a tribe **challenge** (catches in that region). Finish it to light the beacon: +1 point.",
                 "Targets scale to your tribe's active hunters, so a small tribe can win.",
-                "Top three tribes earn banner colours and member titles. Trophies, not income."],
+                "Top three tribes earn banner colors and member titles. Trophies, not income."],
     "token": ("Conquest Points", "conquest point"), "token_cap": 13, "crates": 0,
     "per_hunter_catches": 6, "min_hunters": 3,
     "intro": ("Ione lays thirteen unlit beacons on the map, one per region, and a thin line of chalk between them. \"If we light "
@@ -559,7 +559,7 @@ EVENT_SPECS = {
 STORY_ORDER = ["meteor", "fog", "admin_404", "cartographer", "storm", "migration", "nightwatch",
                "tracks", "wanted", "impostor", "campfire", "tournament", "supply", "relay", "conquest"]
 
-# Conquest banner colours (merged into the tribe banner table at import)
+# Conquest banner colors (merged into the tribe banner table at import)
 CONQUEST_BANNERS = {"conquest_gold": ("Conquest Gold", 0xFFD166), "conquest_silver": ("Conquest Silver", 0xC0C8D4),
                     "conquest_bronze": ("Conquest Bronze", 0xCD7F32)}
 
@@ -643,7 +643,7 @@ BIOME_CLUES = {
               "Midnight sun in summer, none in winter."],
     "small_desert": ["Sand, heat and sudden cold at dusk.", "Scorpions, vipers and jackals along an old river.",
                      "Pyramids on one horizon, nothing on the other."],
-    "sunken_coast": ["Grey water, gulls and a lighthouse.", "Cod, seals and whales off Cape Ann.",
+    "sunken_coast": ["Gray water, gulls and a lighthouse.", "Cod, seals and whales off Cape Ann.",
                      "The sea here has been taking things for centuries."],
     "tundra": ["Treeless ridges and thin air.", "The high alpine summits of the Transylvanian Alps.",
                "Under the stars here the vampires are not a joke."],
@@ -655,7 +655,7 @@ BIOME_CLUES = {
                            "Eagles ride the thermals off the vents."],
     "cursed_ruins": ["Marble, shadows and old stories.", "Ruined temples and mountains of Ancient Greece.",
                      "Don't look at statues for too long."],
-    "rainbow": ["Reefs, parrots and colours that don't seem real.", "Caribbean rainforest and coral.",
+    "rainbow": ["Reefs, parrots and colors that don't seem real.", "Caribbean rainforest and coral.",
                 "Even the weather here looks painted."],
     "abyssal_depths": ["Black water, pressure and glowing things.", "The lightless deep of the Mediterranean.",
                        "Nothing here has ever seen the sun."],
@@ -665,10 +665,10 @@ BIOME_CLUES = {
 
 FUGITIVES = [
     ("the Hollow Stag", "antlers like dead trees, eyes like lanterns"),
-    ("the Ash Wolf", "a grey wolf with fog where its shadow should be"),
+    ("the Ash Wolf", "a gray wolf with fog where its shadow should be"),
     ("the Borrowed Fox", "a fox wearing a fox"),
     ("the Mirror Bear", "a bear that moves one beat behind its reflection"),
-    ("the Lantern Heron", "a heron whose reflection is glowing the wrong colour"),
+    ("the Lantern Heron", "a heron whose reflection is glowing the wrong color"),
     ("the Quiet Boar", "a boar that doesn't make a sound, ever"),
 ]
 

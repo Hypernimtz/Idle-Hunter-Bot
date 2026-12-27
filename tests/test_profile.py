@@ -1,5 +1,5 @@
 """
-Profile bio + Profile Editor (off by default) + choose-what-shows multi-select.
+Profile bio + Profile Editor (/profile editor:True) + choose-what-shows multi-select.
 
 Runs without pytest:  python tests/test_profile.py
 """
@@ -62,56 +62,51 @@ def _select(comps):
 
 # ── defaults ────────────────────────────────────────────────────────────────
 
-def test_editor_is_off_by_default_even_for_admins_and_nothing_changes():
+def test_the_editor_only_opens_when_asked_for():
     d = _fresh("1")
     d["total_caught"] = 5                                   # the hint is for players who hunted already
-    assert app.profile_editor_on("1") is False and "profile_editor" not in d
     comps = app.build_profile_components("1", "Hunter", "main")
     assert _select(comps) is None
     blob = json.dumps(comps, ensure_ascii=False)
-    assert "123,456" in blob and "Bare Hands" in blob and "Profile Editor" in blob       # all sections + the settings hint
-    app.BOT_ADMIN_ID.append("1")
-    try:
-        assert app.profile_editor_on("1") is False                                        # admins get no special case
-        assert _select(app.build_profile_components("1", "Hunter", "main")) is None
-    finally:
-        app.BOT_ADMIN_ID.remove("1")
+    assert "123,456" in blob and "Bare Hands" in blob and "/profile editor:True" in blob
+    d["bio"] = "hi"
+    assert "editor:True" not in json.dumps(app.build_profile_components("1", "Hunter", "main"))       # they know it now
+    assert "profile_editor" not in json.dumps(app.build_settings_components("1"))
+    opt = {p.name: p for p in app.bot.tree.get_command("profile").parameters}
+    assert opt["editor"].required is False and opt["editor"].default is False
 
 
-def test_settings_page_has_the_toggle_and_it_flips():
-    _fresh("2")
-    assert "profile_editor" in json.dumps(app.build_settings_components("2", 1))
-    seen = []
-
-    async def upd(interaction, comps):
-        seen.append(comps)
-    with tr.Harness():
-        app.smart_update_v2 = upd
-        run(app._dispatch_component(tr.FakeInteraction("2", "settings:toggle:profile_editor:2")))
-    assert app.profile_editor_on("2") is True and seen
-    assert _select(app.build_profile_components("2", "Hunter", "main")) is not None
+def test_topics_have_room_and_prestige_has_its_sign():
+    d = _fresh("2", level=39, prestige=5)
+    d["gemstones"] = {"uncommon": 3}
+    comps = app.build_profile_components("2", "Hunter", "main")
+    kinds = [c["type"] for c in comps[0]["components"]]
+    texts = [c["content"] for c in comps[0]["components"] if c["type"] == 10]
+    assert kinds.count(14) >= 2 and len(texts) >= 4 and all(t.count("\n") <= 5 for t in texts)
+    assert f"{app.emoji('prestige')} Prestige **5**" in json.dumps(comps, ensure_ascii=False)
+    d["prestige"] = 0
+    assert "Prestige" not in json.dumps(app.build_profile_components("2", "Hunter", "main"))
 
 
 # ── editor controls ─────────────────────────────────────────────────────────
 
 def test_editor_shows_multiselect_and_edit_bio_only_on_your_own_profile():
-    _fresh("3", profile_editor=True)
-    comps = app.build_profile_components("3", "Hunter", "main")
+    _fresh("3")
+    comps = app.build_profile_components("3", "Hunter", "main", editor=True)
     sel = _select(comps)
     assert sel and sel["min_values"] == 0 and sel["max_values"] == len(app.PROFILE_SECTIONS)
     assert all(o["default"] for o in sel["options"]) and len(sel["options"]) == len(app.PROFILE_SECTIONS) <= 25
     assert all(len(o["description"]) <= 100 and len(o["label"]) <= 100 for o in sel["options"])
     assert any(c.get("custom_id") == "profile:bio:3" for c in _walk(comps))
-    assert "Turn on **Profile Editor**" not in json.dumps(comps)                          # no hint once it's on
     tr._mk_user("4")
-    other = app.build_profile_components("3", "Hunter", "main", viewer_id="4")           # someone else looking
+    other = app.build_profile_components("3", "Hunter", "main", viewer_id="4", editor=True)           # someone else looking
     assert _select(other) is None and not any(c.get("custom_id") == "profile:bio:3" for c in _walk(other))
 
 
 # ── choosing what shows ─────────────────────────────────────────────────────
 
 def test_choosing_sections_hides_the_rest_for_everyone():
-    d = _fresh("5", profile_editor=True)
+    d = _fresh("5")
     d["bio"] = "I hunt dragons"
     seen = []
 
@@ -129,12 +124,12 @@ def test_choosing_sections_hides_the_rest_for_everyone():
     other = _view("5", viewer="6")
     assert "I hunt dragons" in other and "123,456" not in other and "Bare Hands" not in other
     # the picker reflects the choice
-    sel = _select(app.build_profile_components("5", "Hunter", "main"))
+    sel = _select(app.build_profile_components("5", "Hunter", "main", editor=True))
     assert {o["value"] for o in sel["options"] if o["default"]} == {"bio", "tribe"}
 
 
 def test_unselecting_everything_still_renders_and_unselecting_bio_hides_it():
-    d = _fresh("7", profile_editor=True)
+    d = _fresh("7")
     d["bio"] = "secret plan"
     d["profile_show"] = []
     page = _view("7")
@@ -144,14 +139,14 @@ def test_unselecting_everything_still_renders_and_unselecting_bio_hides_it():
     assert "123,456" in page and "Bare Hands" in page and "secret plan" not in page
 
 
-def test_only_the_owner_with_the_editor_on_can_use_the_controls():
-    d = _fresh("8")                                                                      # editor OFF
-    tr._mk_user("9", profile_editor=True)
+def test_only_the_owner_can_use_the_controls():
+    d = _fresh("8")
+    tr._mk_user("9")
     errs = []
 
     async def eph(interaction, text, color=0):
         errs.append(text)
-    for clicker, cid in (("8", "profile:sections:8"), ("8", "profile:bio:8"), ("9", "profile:sections:8:9")):
+    for clicker, cid in (("9", "profile:bio:8:9"), ("9", "profile:bgoff:8:9"), ("9", "profile:sections:8:9")):
         with tr.Harness():
             app.send_ephemeral_v2 = eph
             run(app._dispatch_component(tr.FakeInteraction(clicker, cid, values=["bio"])))
@@ -160,7 +155,7 @@ def test_only_the_owner_with_the_editor_on_can_use_the_controls():
 
 
 def test_bio_button_opens_the_modal_unacknowledged_and_prefills():
-    _fresh("10", profile_editor=True)["bio"] = "hello"
+    _fresh("10")["bio"] = "hello"
     assert app._cid_opens_modal(["profile", "bio", "10"], []) is True
     assert app._cid_opens_modal(["profile", "main", "10"], []) is False
     opened = []
@@ -174,12 +169,12 @@ def test_bio_button_opens_the_modal_unacknowledged_and_prefills():
         run(app._dispatch_component(it))
     assert opened and isinstance(opened[0], app.ProfileBioModal)
     assert opened[0].bio_input.default == "hello"
-    _fresh("11", profile_editor=True)
+    _fresh("11")
     assert _modal("11").bio_input.default is None                           # one player's bio never leaks into another's form
 
 
 def test_modal_submit_saves_a_cleaned_bio_and_blank_clears_it():
-    d = _fresh("12", profile_editor=True)
+    d = _fresh("12")
     shown = []
 
     async def upd(interaction, comps):

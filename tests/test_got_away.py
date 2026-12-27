@@ -444,7 +444,7 @@ def test_a_region_the_finder_has_not_opened():
     with _Play() as c:
         cases = [(dict(level=12, tool="Shortbow", owned_tools=["Bare Hands", "Shortbow"]), "forest"),
                  (dict(level=1, tool="Bare Hands", owned_tools=["Bare Hands"]), "village"),
-                 (dict(level=950, tool="Bare Hands", owned_tools=["Bare Hands", "Dragon Cannon"]), "celestial_peaks"),
+                 (dict(level=1050, tool="Bare Hands", owned_tools=["Bare Hands", "Dragon Cannon"]), "celestial_peaks"),
                  (dict(level=5, tool="Dragon Cannon", owned_tools=["Dragon Cannon"], prestige=2), "village")]
         for over, region in cases:
             _meet(JAY, "Dragon", "celestial_peaks")

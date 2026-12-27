@@ -151,7 +151,7 @@ def test_who_may_not_sell_is_told_why():
                                "created_ts": 1, "expires_ts": time.time() + 999 + i}
     assert "most you can have" in text(app.build_market_sell_components(S))
     seen = set()
-    for pg in range(2):                                            # ten listings: two short pages, every one can be cancelled
+    for pg in range(2):                                            # ten listings: two short pages, every one can be canceled
         p = app.build_market_mine_components(S, page=pg)
         check_caps(p)
         seen |= {i for i in ids(p) if i.startswith("market:cancel")}

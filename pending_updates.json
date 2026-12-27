@@ -453,5 +453,10 @@
     "key": "2026-12-command-check",
     "title": "Every command checked",
     "message": "• `/daily` is a plain daily reward again: money, a crate and a gift you pick. It pays the same as before.\n• **Show Off** pictures are pixel art now, like the animals.\n• **Explore** has a calmer map: no more yellow marks. A white circle shows your target.\n• `/shop` never takes more money than the button showed. `/market` tells you when a crate from a stronger hunter pays you less.\n• The big rewards for opening crates now grow with your level.\n• `/mail` asks before it deletes your gifts, and only you can see it.\n• `/leaderboard`, `/tribe`, `/event` and `/fight` have clearer words and fewer dead ends.\n• If the team answers your suggestion and your DMs are closed, you see the answer in the game."
+  },
+  {
+    "key": "2026-12-profile-background",
+    "title": "A better profile, with your own background",
+    "message": "• `/profile` has more room now, and its picture is pixel art like the animals. Your **prestige** has its own sign on the card.\n• `/profile editor:True` opens the **Profile Editor**: your bio, what your profile shows and, new, **your own background picture**. The team looks at each picture first, then everybody can see it. The switch in `/settings` is gone.\n• **Celestial Peaks** opens at level 1,000 now, the same level as Prestige and as on the world map.\n• **Tribes:** if a leader has not played for two months, the bot asks them if they still want to lead. Without an answer in a week, the officer who has been there longest takes over. If there is no officer, it is the member who has been there longest."
   }
 ]

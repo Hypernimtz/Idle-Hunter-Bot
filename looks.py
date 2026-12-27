@@ -20,7 +20,7 @@ import threading
 import unicodedata
 
 try:
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
     OK = True
 except Exception:                      # no Pillow: the bot shows text instead of pictures
     OK = False
@@ -30,7 +30,7 @@ BANNER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", 
 # ─────────────────────────────────────────────
 # THE LOOK SHOP: one table
 # ─────────────────────────────────────────────
-# kind: "banner", "style" (the colours of the card) or "frame".
+# kind: "banner", "style" (the colors of the card) or "frame".
 # price = coins, gems = gems (real money, 100 gems are about 1 US dollar: keep these small), earn = not for sale:
 #   "region" finish a region, "myth" beat a Mythical, "myth5" beat 5 different ones, "crown" win a crown,
 #   "off" not sold any more (only its buyers see it; do that instead of deleting a line).
@@ -182,7 +182,7 @@ def _crown(d, x: float, y: float, r: float, fill) -> None:
 
 
 def _png(im, limit: int = 150_000) -> bytes:
-    """As a PNG of at most about `limit` bytes: a big one goes down to 256 colours."""
+    """As a PNG of at most about `limit` bytes: a big one goes down to 256 colors."""
     buf = io.BytesIO()
     im.save(buf, "PNG", compress_level=4)
     if buf.tell() > limit:
@@ -430,7 +430,7 @@ def _p_royal(d, W, H, rnd) -> None:
         d.ellipse([W * .5 + dx * H * .21 - 8, H * .56 - 8, W * .5 + dx * H * .21 + 8, H * .56 + 8], fill=(196, 40, 60, 255))
 
 
-# art name: (colour at the top, at the bottom, what is drawn on it)
+# art name: (color at the top, at the bottom, what is drawn on it)
 _PATTERNS = {"hills": ("FCE1A8", "F2A65E", _p_hills), "paws": ("7A4A2E", "C07B45", _p_paws), "stars": ("0B1038", "46307E", _p_stars),
              "map": ("EAD5A6", "DCC08A", _p_map), "eyes": ("0A0C1C", "2C2348", _p_eyes), "royal": ("8E1530", "5E0C22", _p_royal)}
 
@@ -553,7 +553,7 @@ _LETTERS = {k: tuple(int(c, 32) for c in v) for k, v in {
     "6": "68guhhe", "7": "v124888", "8": "ehhehhe", "9": "ehhf12c", "-": "000v000", "'": "4480000", ".": "00000cc", ",": "0000c48",
     "&": "cikaild", "!": "4444404", "?": "eh12404", ":": "0cc0cc0", "_": "000000v", "+": "044v440", "/": "01248g0", "(": "2488842",
     ")": "8422248", "#": "aavavaa", "*": "0l4e4l0", " ": "0000000"}.items()}
-_SIGNS = {      # X = the colour, o = the light part, # = dark
+_SIGNS = {      # X = the color, o = the light part, # = dark
     "coin": ("....#....", "...#X#...", "..#XoX#..", ".#Xo#oX#.", "#Xo###oX#", ".#Xo#oX#.", "..#XoX#..", "...#X#...", "....#...."),
     "crown": ("X...X...X", "XX.XXX.XX", "XXXXXXXXX", "XXXXXXXXX", ".XXXXXXX."),
     "star": ("....X....", "...XXX...", "XXXXXXXXX", ".XXXXXXX.", "..XXXXX..", ".XXX.XXX.", ".X.....X."),
@@ -724,68 +724,144 @@ def hunt_png(p: dict, art=None) -> bytes:
 CARD_W, CARD_H, BANNER_H = 800, 460, 190
 
 
-def card_png(p: dict, art=None, badges=()) -> bytes:
-    """The picture on /profile. p: banner, style, frame (keys of LOOKS), name, spare, title, level, animal (the favourite, or
-    ""), stats [(number, word), ...] at most 4, tag (a small word over the banner, for the shop). badges: RGBA pictures."""
+def fit_background(raw: bytes) -> bytes | None:
+    """A picture a player sent -> a JPEG of the size of the card without anything else in it (place, camera, comments), or None
+    when it is not a picture we take. Slow for big ones: run it in a worker thread."""
+    try:
+        with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "WEBP")) as im:
+            if im.width * im.height > 40_000_000 or min(im.size) < 100:
+                return None
+            im.draft("RGB", (CARD_W * 2, CARD_H * 2))                # a big photo is read smaller
+            im = ImageOps.exif_transpose(im)                          # phones save photos lying on their side
+            if im.mode != "RGB":
+                im = im.convert("RGBA")
+                im = Image.alpha_composite(Image.new("RGBA", im.size, (24, 28, 38, 255)), im).convert("RGB")
+            im = ImageOps.fit(im, (CARD_W, CARD_H), Image.Resampling.LANCZOS)
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=86)
+        return out.getvalue()
+    except Exception:
+        return None
+
+
+def _in_squares(im, colors: int = 32):
+    """The picture as pixel art: the same size, made of squares of PIX pixels."""
+    small = im.convert("RGB").resize((im.width // PIX, im.height // PIX), Image.Resampling.BOX)
+    return small.quantize(colors, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE).convert("RGB").resize(im.size, Image.Resampling.NEAREST)
+
+
+@functools.lru_cache(maxsize=6)
+def _pix_banner(key: str):
+    im = banner(key, CARD_W, CARD_H // 2 // PIX * PIX)
+    return im if (LOOKS.get(key) or {}).get("file") else _in_squares(im)            # the owner's own pictures stay as they are
+
+
+@functools.lru_cache(maxsize=4)
+def _pix_frame(key: str):
+    fr = _frame(key, CARD_W, CARD_H)
+    if fr is None:
+        return None
+    fr = fr.resize((CARD_W // PIX, CARD_H // PIX), Image.Resampling.BOX)
+    fr.putalpha(fr.getchannel("A").point(lambda v: 255 if v > 110 else 0))
+    return fr.resize((CARD_W, CARD_H), Image.Resampling.NEAREST)
+
+
+def _line(d, x: float, y: float, text: str, width: float, sizes, fill, shadow=None, side: str = "l", spare: str = "") -> int:
+    """One line of pixel text in the biggest of `sizes` that fits; (x, y) is its left (or right, or middle) and its middle height.
+    A name in letters the pixel font lacks is written in the normal font. Returns the width."""
+    raw = unicodedata.normalize("NFKD", str(text or "")).upper()
+    some = " ".join("".join(c for c in raw if c in _LETTERS).split())
+    if not some or sum(c.isalnum() for c in some) < .7 * sum(c.isalnum() for c in raw):
+        plain, wide = clean(text, spare)
+        if plain and not _plain(plain):
+            f, plain = _fit(d, plain, width, sizes[0] * 9, 14, wide, 1)
+            w = int(d.textlength(plain, font=f))
+            _write(d, (x - (w if side == "r" else w // 2 if side == "m" else 0), y), plain, f, fill, 1, "lm")
+            return w
+        some = _plain(plain)
+    k = next((k for k in sizes if _pix_w(some, k) <= width), sizes[-1])
+    if _pix_w(some, k) > width:
+        some = some[:max(1, int(width) // (6 * k) - 3)].rstrip() + "..."
+    w = _pix_w(some, k)
+    _pix(d, x - (w if side == "r" else w // 2 if side == "m" else 0), y - 7 * k // 2, some, k, fill, shadow)
+    return w
+
+
+def card_png(p: dict, art=None, badges=(), bg: bytes | None = None, star=None) -> bytes:
+    """The picture on /profile, in pixel art. p: banner, style, frame (keys of LOOKS), name, spare, title, level, animal (the
+    favorite, or ""), stats [(number, word), ...] at most 4. badges: RGBA pictures. bg: the player's own background (what
+    fit_background made), which then fills the whole card. p["prestige"] and star (its picture): the sign under the animal."""
     w, h = CARD_W, CARD_H
     st = LOOKS.get(p.get("style")) or {}
     back, box, ink, soft, hot = (_rgb(c) for c in (st.get("colors") or LOOKS["night"]["colors"]))
-    im = Image.new("RGB", (w, h), back)
-    im.paste(banner(p.get("banner", "meadow"), w, BANNER_H), (0, 0))
+    night = (12, 14, 20)
+    top = _pix_banner(p.get("banner", "meadow") if p.get("banner") in LOOKS else "meadow")
+    im = None
+    if bg:
+        try:
+            im = Image.open(io.BytesIO(bg)).convert("RGB")
+            im = im if im.size == (w, h) else im.resize((w, h))
+        except Exception:
+            im = None
+    own = im is not None
+    if not own:
+        im = Image.new("RGB", (w, h), back)
+        im.paste(top.crop((0, top.height - BANNER_H, w, top.height)), (0, 0))
     d = ImageDraw.Draw(im, "RGBA")
-    d.rectangle([0, BANNER_H, w, BANNER_H + 5], fill=hot)
-    # the favourite animal in a round window
-    cx, cy, r = 128, BANNER_H + 4, 88
-    big = Image.new("L", (r * 4, r * 4), 0)
-    ImageDraw.Draw(big).ellipse([0, 0, r * 4 - 1, r * 4 - 1], fill=255)
-    disc = Image.new("RGB", (r * 2, r * 2), box)
+    if own:                                                        # the words stay easy to read on any picture
+        d.rectangle([0, BANNER_H, w, h], fill=back + (196,))
+    d.rectangle([0, BANNER_H - 4, w, BANNER_H + 7], fill=night)
+    d.rectangle([0, BANNER_H, w, BANNER_H + 3], fill=hot)
+    # the favorite animal in its window
+    x0, y0, side = 32, BANNER_H - 84, 176
+    _block(d, x0, y0, x0 + side, y0 + side, hot, night)
+    _block(d, x0 + 8, y0 + 8, x0 + side - 8, y0 + side - 8, box, night)
     if art is not None:
-        pic = _art(art, 134)
-        disc.paste(pic, (r - pic.width // 2, r - pic.height // 2), pic)
+        pic = _pix_art(art, 144)
+        im.paste(pic, (x0 + (side - pic.width) // 2, y0 + (side - pic.height) // 2), pic)
     else:
-        _paw(ImageDraw.Draw(disc), r, r + 4, 46, soft)
-    ring = Image.new("RGB", (r * 2 + 16, r * 2 + 16), hot)
-    im.paste(ring, (cx - r - 8, cy - r - 8), big.resize(ring.size, Image.Resampling.LANCZOS))
-    im.paste(disc, (cx - r, cy - r), big.resize(disc.size, Image.Resampling.LANCZOS))
+        _sign(d, x0 + side // 2 - 45, y0 + side // 2 - 35, "paw", 10, soft)
+    if p.get("prestige"):
+        many = f"X{int(p['prestige']):,}"
+        tw = 62 + _pix_w(many, 3) + 14
+        x1, y1 = x0 + (side - tw) // 2, y0 + side - 34
+        _block(d, x1, y1, x1 + tw, y1 + 44, hot, night)
+        _block(d, x1 + 8, y1 + 8, x1 + tw - 8, y1 + 36, night)
+        if star is not None:
+            s = star.crop(star.getbbox() or (0, 0, *star.size))
+            s = s if max(s.size) <= 48 else _art(s, 48)              # the emoji is 47 pixels: as it is, it stays sharp
+            im.paste(s, (x1 + 32 - s.width // 2, y1 + 21 - s.height // 2), s)
+        else:
+            _sign(d, x1 + 18, y1 + 11, "star", 3, hot, hot, hot)
+        _pix(d, x1 + 62, y1 + 12, many, 3, (255, 255, 255), None)
     # level, name, title
-    f, lv = _font(27), f"Level {int(p.get('level', 1)):,}"
-    lw = d.textlength(lv, font=f) + 36
-    d.rounded_rectangle([w - 32 - lw, BANNER_H + 22, w - 32, BANNER_H + 64], radius=21, fill=hot)
-    _write(d, (w - 32 - lw / 2, BANNER_H + 43), lv, f, (16, 18, 24) if sum(hot) > 330 else (255, 255, 255), 1, "mm")
-    left = cx + r + 30
-    name, w2 = clean(p.get("name", ""), p.get("spare", ""))
-    f, name = _fit(d, name or "A hunter", w - 32 - lw - 18 - left, 42, 24, w2, 1)
-    _write(d, (left, BANNER_H + 58), name, f, ink, 1)
-    title, w2 = clean(p.get("title", ""))
-    if title:
-        f, title = _fit(d, title, w - 34 - left, 25, 17, w2)
-        d.text((left, BANNER_H + 92), title, font=f, fill=soft, anchor="ls")
+    lv = f"LEVEL {int(p.get('level', 1)):,}"
+    lw = _pix_w(lv, 3) + 24
+    _tag(d, w - 32 - lw, BANNER_H + 20, lv, hot, night if sum(hot) > 330 else (255, 255, 255))
+    left = x0 + side + 24
+    _line(d, left, BANNER_H + 38, p.get("name") or "A hunter", w - 32 - lw - 20 - left, (5, 4, 3), ink, night if sum(back) < 380 else None, spare=p.get("spare", ""))
+    if p.get("title"):
+        _line(d, left, BANNER_H + 78, p["title"], w - 34 - left, (3, 2), soft)
     # the proud numbers
-    y0, y1, n = BANNER_H + 114, BANNER_H + 196, max(1, len(p.get("stats", ())[:4]))
-    gap, x = 12, 32.0
-    bw = (w - 64 - gap * (n - 1)) / n
-    for num, word in p.get("stats", ())[:4]:
-        d.rounded_rectangle([x, y0, x + bw, y1], radius=14, fill=box)
-        f, t = _fit(d, str(num), bw - 20, 34, 18, bold=1)
-        _write(d, (x + bw / 2, y0 + 41), t, f, ink, 1, "ms")
-        f, t = _fit(d, str(word), bw - 14, 20, 13)
-        d.text((x + bw / 2, y0 + 67), t, font=f, fill=soft, anchor="ms")
+    stats = p.get("stats", ())[:4]
+    y0, y1, n = BANNER_H + 108, BANNER_H + 192, max(1, len(stats))
+    gap, x = 12, 32
+    bw = (w - 64 - gap * (n - 1)) // n
+    for num, word in stats:
+        _block(d, x, y0, x + bw, y1, box, night)
+        _line(d, x + bw // 2, y0 + 32, num, bw - 24, (5, 4, 3, 2), ink, side="m")
+        _line(d, x + bw // 2, y0 + 64, word, bw - 16, (2,), soft, side="m")
         x += bw + gap
-    # favourite and badges on the last line
-    y = (y1 + h - FRAME_W) / 2 + 2
-    x = w - 32.0
+    # favorite and badges on the last line
+    y, x = (y1 + h - FRAME_W) // 2 + 2, w - 32
     for b in list(badges)[:8][::-1]:
-        b = _art(b, 40)
-        x -= 46
+        b = _art(b, 42)
+        x -= 47
         im.paste(b, (int(x + 23 - b.width / 2), int(y - b.height / 2)), b)
     if p.get("animal"):
-        lead = "Favourite: "
-        f = _font(23)
-        d.text((34, y), lead, font=f, fill=soft, anchor="lm")
-        at = 34 + d.textlength(lead, font=f)
-        f, t = _fit(d, p["animal"], x - at - 14, 23, 16, bold=1)
-        _write(d, (at, y), t, f, ink, 1, "lm")
-    fr = _frame(p.get("frame", "none"), w, h)
+        at = 34 + _line(d, 34, y, "Favorite:", 200, (2,), soft) + 12
+        _line(d, at, y, p["animal"], x - at - 14, (3, 2), ink)
+    fr = _pix_frame(p.get("frame", "none"))
     if fr is not None:
         im.paste(fr, (0, 0), fr)
-    return _png(im)
+    return _png(im, 260_000 if own else 150_000)

@@ -33,7 +33,7 @@ SCENES = {
      "choices": [("Wade straight through", "Cold to the knee, and then solid. You didn't see the stones until you stood on them.", 0, 1),
                  ("Skirt round the edge", "It takes longer. The fog presses closer the further you go from the water.", 1, -1),
                  ("Throw a stone first", "The splash comes back *twice*. You decide you didn't need to know.", 2, -2)]},
-    {"id": "f3", "text": "Footprints. Your own, you realise. They're coming toward you.",
+    {"id": "f3", "text": "Footprints. Your own, you realize. They're coming toward you.",
      "choices": [("Walk in them", "They lead somewhere your boots haven't been yet. It's warmer there.", 2, -2),
                  ("Cover them", "You scuff them out with your heel. The fog leans in, hurt.", 0, 1),
                  ("Compare them to yours", "Identical. Down to the loose lace. You re-tie yours, quickly.", 1, 0)]},

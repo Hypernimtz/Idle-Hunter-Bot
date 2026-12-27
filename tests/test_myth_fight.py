@@ -164,7 +164,7 @@ def test_it_never_does_the_same_thing_three_times_running():
             m = app.fight_next_tell(style, prev, [])["m"]
             assert not (len(prev) >= 2 and prev[-1] == prev[-2] == m), style
             prev.append(m)
-    # and it starts avoiding the move your favourite button answers
+    # and it starts avoiding the move your favorite button answers
     n = lambda acts: sum(app.fight_next_tell("swift", [], acts)["m"] == "quick" for _ in range(3000))
     assert n(["defend", "defend"]) < 0.7 * n(["attack", "defend"])
 

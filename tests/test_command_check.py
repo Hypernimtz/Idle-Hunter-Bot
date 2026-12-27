@@ -50,7 +50,7 @@ def test_amounts_are_read_the_way_people_write_them():
 
 def test_the_big_crate_goals_follow_the_level():
     big = 100_000_000
-    paid = [app.achievement_amount("crates_opened", "money", big, lvl) for lvl in (1, 50, 200, 900)]
+    paid = [app.achievement_amount("crates_opened", "money", big, lvl) for lvl in (1, 50, 200, 1000)]
     assert paid == sorted(paid) and paid[0] < 100_000 and paid[-1] == big
     assert app.achievement_amount("crates_opened", "money", 5000, 1) == 5000            # the small steps stay
     assert app.achievement_amount("crates_opened", "gems", big, 1) == big

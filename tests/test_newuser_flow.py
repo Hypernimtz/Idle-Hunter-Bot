@@ -373,7 +373,7 @@ def test_an_animal_in_the_fog_is_no_rustling_bush():
         app._ex_weather, app._ex_kind = saved
 
 
-# ── A8: the first trip, and grey arrows ───────────────────────
+# ── A8: the first trip, and gray arrows ───────────────────────
 def test_the_very_first_expedition_starts_with_an_animal_in_sight():
     random.seed(3)
     near, sky = 0, app.weather_key

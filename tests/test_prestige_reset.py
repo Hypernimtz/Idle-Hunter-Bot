@@ -273,9 +273,9 @@ def test_daily_prestige_bonus_is_capped_but_the_stat_boost_is_not():
     assert app.get_prestige_boost(U) == 40 * app.PRESTIGE_BOOST_PER       # unchanged
 
 
-def test_celestial_peaks_unlocks_before_prestige_level():
+def test_celestial_peaks_unlocks_with_prestige_and_not_after_it():
     lvl = dict(gd.BIOME_LEVELS)["celestial_peaks"]
-    assert lvl < app.PRESTIGE_MIN_LEVEL
+    assert lvl == 1000 <= app.PRESTIGE_MIN_LEVEL            # the world map picture says 1000 too
 
 
 def _all_tests():
