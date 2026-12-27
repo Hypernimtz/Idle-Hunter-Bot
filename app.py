@@ -62,7 +62,7 @@ from game_data import (
     # Shop
     SHOP_BOOST_ITEMS, shop_boost_price,
     # Daily
-    DAILY_HUNTS, DAILY_HUNTS_MISSED, DAILY_HUNTS_MISSED_MAX, DAILY_CARD, DAILY_GIFTS, DAILY_GIFTS_RARE, DAILY_GIFT_RARE_CHANCE, daily_card_gems,
+    daily_hunts, DAILY_MISSED, DAILY_MISSED_MAX, DAILY_CARD, DAILY_GIFTS, DAILY_GIFTS_RARE, DAILY_GIFT_RARE_CHANCE, daily_card_gems,
     # Onboarding (Idle Hunter V2)
     STARTER_PACKS,
     # Colors
@@ -19620,8 +19620,10 @@ def claim_daily(user_id: str) -> bool:
     d["daily_streak"], d["last_daily_date"] = streak, today
     d["best_daily_streak"] = max(d.get("best_daily_streak", 0), streak)
     mult  = daily_multiplier(streak, d.get("prestige", 0)) * ev_daily_mult()
-    hunts = random.randint(*DAILY_HUNTS) + min(DAILY_HUNTS_MISSED_MAX, DAILY_HUNTS_MISSED * missed)
-    money = int(hunts * one_hunt_money(user_id) * mult)
+    one   = one_hunt_money(user_id)
+    worth = random.uniform(*daily_hunts(one)) * (1 + min(DAILY_MISSED_MAX, DAILY_MISSED * missed))
+    money = int(worth * one * mult)
+    hunts = max(1, round(worth))
     add_money(user_id, money, "daily")
     d["total_money_earned"] = d.get("total_money_earned", 0) + money
     stamp  = int(d.get("daily_card", 0)) % len(DAILY_CARD) + 1
@@ -19693,24 +19695,23 @@ def build_daily_components(user_id: str, claimed: bool = False) -> list:
             btns.insert(0, _use_btn(user_id, "Fresh Tracks", "Use Fresh Tracks"))
     else:
         missed = daily_days_missed(d.get("last_daily_date", ""))
-        extra  = min(DAILY_HUNTS_MISSED_MAX, DAILY_HUNTS_MISSED * missed)
-        lo, hi = (n + extra for n in DAILY_HUNTS)
+        more   = min(DAILY_MISSED_MAX, DAILY_MISSED * missed)
         stamp  = card % len(DAILY_CARD) + 1
         pres   = d.get("prestige", 0)
         mult   = daily_multiplier(days + 1, pres) * ev_daily_mult()             # what this claim would pay
-        one    = one_hunt_money(user_id) * mult
+        lo, hi = (n * one_hunt_money(user_id) * mult * (1 + more) for n in daily_hunts(one_hunt_money(user_id)))
         gems   = daily_card_gems(d["level"], mult).get(stamp, 0)
         first  = not d.get("last_daily_date") and not card and not pres          # the first time: say how it works
         lines = [f"### {emoji('daily')} Daily reward · day {days + 1:,}",
                  *(["A free reward, **once a day**. Come back tomorrow for the next one."] if first else []),
-                 f"- **◈ {int(lo * one):,} to {int(hi * one):,}**" + (f" (with your **+{mult - 1:.0%}** bonus)" if mult >= 1.095 else ""),
+                 f"- **◈ {int(lo):,} to {int(hi):,}**" + (f" (with your **+{mult - 1:.0%}** bonus)" if mult >= 1.095 else ""),
                  f"- {_crate_names(DAILY_CARD[stamp - 1])}" + (f" and **{gems:,}** {emoji('gem')}" if gems else "")]
         if FEATURE_DAILY_GIFT:
             lines.append("- A gift. You pick it.")
         lines.append(f"-# {_daily_card_line(card % len(DAILY_CARD))}" + (
             "\n-# You fill one circle each day you come. Every circle gives crates. You lose nothing when you miss a day." if first else ""))
         if missed:
-            lines.append(f"-# You were away for {_days(missed)}. Welcome back: **◈ {int(extra * one):,}** more today, it is in the money above.")
+            lines.append(f"-# You were away for {_days(missed)}. Welcome back: **about ◈ {int((lo + hi) / 2 * more / (1 + more)):,}** more today, it is in the money above.")
         btns = [_mbtn("Claim daily", f"daily:claim:{user_id}", "daily", 3)]
     if vote_ready_sites(user_id) and not any(b["custom_id"] == f"nav:vote:{user_id}" for b in btns):
         lines.append(f"-# {emoji('ballot_box')} Your vote reward is ready too.")

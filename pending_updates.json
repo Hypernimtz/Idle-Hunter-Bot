@@ -467,12 +467,12 @@
   {
     "key": "2026-12-health-upgrades",
     "title": "Health upgrades and your own picture",
-    "message": "• ❤️ **Upgrades** in `/shop`: spend coins to get stronger for good. More HP, faster healing, better bandages, and less damage in fights. You keep them after a Prestige.\n• `/profile`: your card shows **your own Discord picture** now, and the flag of your **tribe**. The tribe line tells your role and the tribe's level.\n• Region decorations have real pictures now.\n• When a command changes, you see once what is new, right when you use it. Only you see it.",
+    "message": "• ❤️ **Upgrades** in `/shop`: spend coins to get stronger for good. More HP, faster healing, better bandages, and less damage in fights. You keep them after a Prestige.\n• `/profile`: your card shows **your own Discord picture** now, and the flag of your **tribe**. The tribe line tells your role and the tribe's level.\n• Region decorations have real pictures now.\n• `/daily` has a new scale: 40 to 50 of your own hunts for new players, less and less as you get stronger, 5 to 10 for the strongest. Before it was 50 to 70 for everybody. Crates, gems and gifts stay the same.\n• When a command changes, you see once what is new, right when you use it. Only you see it.",
     "tips_until": "2027-01-31",
     "tips": {
       "profile": "• Your card shows your own Discord picture and your tribe's flag.\n• `/profile editor:True` lets you pick what others see, write a bio and upload **your own background**.",
       "shop": "• New page **Upgrades**: more HP, faster healing and less damage in fights, for good. Paid with coins.\n• **Banners and cards** changes how your profile picture looks.",
-      "daily": "• The daily is a plain reward again: money, a crate and a gift you pick. It pays the same as before.",
+      "daily": "• The daily pays by a new scale: new players get the money of 40 to 50 of their own hunts, very strong players 5 to 10.\n• It is a plain reward again: money, a crate and a gift you pick.",
       "use": "• Open all crates at once: pick a crate and write `all` as the quantity, or press **Open All**.",
       "tribe": "• The emblems have new pictures.\n• If a leader does not play for two months, the bot asks them if they still want to lead. Without an answer the next officer takes over.",
       "world": "• Catch a Rare animal or better and you hold that region in your server for the day. Look for the crown."

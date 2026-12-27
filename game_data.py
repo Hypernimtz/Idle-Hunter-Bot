@@ -4378,11 +4378,23 @@ DAILY_TIERS: list[dict] = [          # gems: what one /daily is worth on average
     {"min_level": 1200, "gems_min":  40, "gems_max":   80},
 ]
 
-# /daily pays the money of this many of the player's own hunts. 50 at least, because real hunts with the best coin ammo pay up
-# to 1.43x the estimate it is sized with: 50 of these are more than 30 real ones at every level.
-DAILY_HUNTS          = (50, 70)
-DAILY_HUNTS_MISSED   = 10      # more for each day you did not claim ("your traps had more time") ...
-DAILY_HUNTS_MISSED_MAX = 30    # ... but never as much as claiming would have paid
+# /daily pays the money of this many of the player's own hunts: 40 to 50 for a new player, 5 to 10 for a strong one. What one
+# hunt pays decides, not the level: it goes from about 390 on day one to 1.8 million. In between it falls like a flat 1/x: fast
+# at first, then slower and slower. Every day still pays more than before when a player gets stronger (tests/test_daily_scale.py).
+DAILY_HUNTS_NEW      = (40, 50)
+DAILY_HUNTS_STRONG   = (5, 10)
+DAILY_ONE_HUNT       = (1_000, 1_000_000)   # up to the first a player counts as new, from the second on as strong
+DAILY_CURVE          = 0.25                 # bigger = falls faster at the start. Must stay under 1, or getting stronger pays less
+DAILY_MISSED         = 1 / 6                # this share more for each day not claimed ...
+DAILY_MISSED_MAX     = 1 / 2                # ... but never as much as claiming would have paid
+
+
+def daily_hunts(one_hunt: float) -> tuple:
+    """(least, most) hunts of money a /daily is worth for a player whose hunt pays this much."""
+    new, strong = DAILY_ONE_HUNT
+    floor = (new / strong) ** DAILY_CURVE
+    share = max(0.0, (min(1.0, new / max(1.0, one_hunt)) ** DAILY_CURVE - floor) / (1 - floor))
+    return tuple(b + (a - b) * share for a, b in zip(DAILY_HUNTS_NEW, DAILY_HUNTS_STRONG))
 
 # The trail card: one stamp for each claim (never "in a row"), after the last stamp it starts again. Crates per stamp:
 DAILY_CARD = [("Rare Crate",), ("Rare Crate", "Uncommon Crate"), ("Epic Crate",), ("Rare Crate", "Rare Crate"),

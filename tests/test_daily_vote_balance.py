@@ -173,7 +173,8 @@ def test_daily_preview_shows_the_real_multiplier_and_payout():
     d["daily_streak"], d["last_daily_date"] = 49, ""
     txt = json.dumps(app.build_daily_components(U), ensure_ascii=False)
     mult = app.daily_multiplier(50, 2)            # the days claimed never fall
-    assert f"{int(gd.DAILY_HUNTS[0] * app.one_hunt_money(U) * mult):,} to {int(gd.DAILY_HUNTS[1] * app.one_hunt_money(U) * mult):,}" in txt
+    lo, hi = (int(n * app.one_hunt_money(U) * mult) for n in gd.daily_hunts(app.one_hunt_money(U)))
+    assert f"{lo:,} to {hi:,}" in txt
     how = json.dumps(app.build_howto_components(U, "daily"), ensure_ascii=False)
     assert "Yours: **+20%**" in how                # the prestige part, and the multiplier of the streak you hold
     assert f"x{app.daily_multiplier(49, 2):.2f}" in how

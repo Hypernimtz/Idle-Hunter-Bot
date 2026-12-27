@@ -158,13 +158,10 @@ def test_the_daily_is_worth_30_real_hunts_with_the_best_coin_ammo():
         d = _user(level, tool, vehicle, money=0)
         biome = next(b for b, lv in reversed(gd.BIOME_LEVELS) if level >= lv and gd.BIOME_TOOL_TIER[b] <= gd.TOOLS[tool]["tier"])
         real = _net_per_hunt(tool, biome)
-        lowest = random.randint
-        random.randint = lambda a, b: a
-        try:
-            assert app.claim_daily(U)
-        finally:
-            random.randint = lowest
-        assert d["money"] >= 30 * real, (level, d["money"], real)
+        lo, hi = gd.daily_hunts(app.one_hunt_money(U))
+        assert app.claim_daily(U)
+        assert d["money"] >= lo * real * 0.6, (level, d["money"], real)          # real hunts pay up to 1.43x the estimate
+        assert 5 <= lo < hi <= 50, (level, lo, hi)
 
 
 def test_a_card_of_dailies_gives_as_many_gems_as_before_and_at_most_ten_percent_more():
@@ -190,15 +187,15 @@ def test_the_card_has_seven_stamps_and_never_resets():
 
 
 def test_missed_days_add_hunts_but_never_more_than_claiming():
-    lowest = random.randint
-    random.randint = lambda a, b: a
+    lowest = random.uniform
+    random.uniform = lambda a, b: a
     try:
-        for ago, hunts in ((1, 50), (2, 60), (4, 80), (400, 80)):
+        for ago, hunts in ((1, 40), (2, 47), (4, 60), (400, 60)):
             d = _user(1, last_daily_date=_day(ago), daily_streak=40)
             app.claim_daily(U)
             assert d["daily_last"]["hunts"] == hunts and d["daily_streak"] == 41
     finally:
-        random.randint = lowest
+        random.uniform = lowest
 
 
 def test_double_clicks_on_claim_and_gift_pay_once():
