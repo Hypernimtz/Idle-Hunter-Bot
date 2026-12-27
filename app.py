@@ -5925,7 +5925,10 @@ async def _treasury_deposit(uid: str, money: int, gems: int) -> tuple[bool, str]
     return True, f"Deposited {' + '.join(bits)}."
 
 def resync_own_art() -> None:
-    """Tribe emblems and Explore souvenirs show the owner's pictures tribe_<emblem> and souvenir_<region> once they are uploaded."""
+    """Tribe emblems, Explore souvenirs and keepsakes show the owner's pictures tribe_<emblem>, souvenir_<region> and
+    keepsake_<key> once they are uploaded. (Region decorations look for decor_<region> themselves.)"""
+    for k, (icon, *rest) in list(ED.KEEPSAKES.items()):
+        ED.KEEPSAKES[k] = (_uploaded_art.get(f"keepsake_{k}", icon), *rest)
     for k, spec in TRIBE_EMBLEMS.items():
         spec["emoji"] = _uploaded_art.get(f"tribe_{k}", spec["emoji"])
     for b, (icon, name) in list(_EX_SOUVENIRS.items()):
