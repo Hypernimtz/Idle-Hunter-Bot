@@ -6269,6 +6269,8 @@ async def _world_goal_line(interaction: discord.Interaction) -> str:
     except Exception:
         return ""
 
+TRIBE_KICKED_WAIT_H = 6      # after being kicked: long enough to stop hopping for rewards, but no punishment by a leader's one press
+
 def _tribe_rejoin_ok(uid: str) -> tuple[bool, int]:
     """(allowed, seconds_left) — blocks joining a tribe within the rejoin cooldown."""
     left = data.get(str(uid), {}).get("tribe_left_ts", 0) or 0
@@ -16047,6 +16049,20 @@ def _profile_title(icon: str, name: str, noun: str, target_id: str, viewer_id) -
         return f"### {emoji('eyes')} {name}'s {noun}"
     return f"### {icon} {name}'s {noun}"
 
+_PROFILE_TAB_NEEDS = {"log": ("location", "gear", "wealth"), "inventory": ("inventory",)}      # a visitor sees the tab only when all of these are shown
+
+def _profile_hides(target_id: str, viewer_id, *sections: str) -> bool:
+    """True when ``viewer_id`` looks at somebody else's profile and its owner hides one of these sections."""
+    return _viewing_other(target_id, viewer_id) and not set(sections) <= profile_shown(target_id)
+
+def _profile_private_tab(tab: str, noun: str, target_id: str, name: str, viewer_id) -> list | None:
+    """The screen a visitor gets for a tab its owner hides (an old card, or hidden just now), else None."""
+    if not _profile_hides(target_id, viewer_id, *_PROFILE_TAB_NEEDS[tab]):
+        return None
+    return [{"type": 17, "accent_color": _accent(target_id), "spoiler": False, "components": [
+        {"type": 10, "content": f"### {emoji('lock')} {name}'s {noun}\n{name} keeps this private."},
+        *_profile_tab_rows(tab, target_id, viewer_id)]}]
+
 def _profile_tab_rows(active: str, target_id: str, viewer_id=None) -> list:
     """The tabs under every /profile screen (blue = where you are). Session is only on your own profile."""
     seg    = _profile_owner_seg(target_id, viewer_id)
@@ -16054,10 +16070,11 @@ def _profile_tab_rows(active: str, target_id: str, viewer_id=None) -> list:
     def _b(panel: str, label: str) -> dict:
         return {"type": 2, "style": 1 if active == panel else 2,
                 "label": label, "custom_id": f"profile:{panel}:{seg}"}
+    open_ = lambda tab: not _profile_hides(target_id, viewer_id, *_PROFILE_TAB_NEEDS[tab])
     return [
         {"type": 1, "components": [_b("main", "Overview"), _b("statistics", "Stats"),
-                                   _b("records", "Records"), _b("log", "Hunt log")]},
-        {"type": 1, "components": [_b("leaderboard", "Rankings"), _b("inventory", "Bag"),
+                                   _b("records", "Records"), *([_b("log", "Hunt log")] if open_("log") else [])]},
+        {"type": 1, "components": [_b("leaderboard", "Rankings"), *([_b("inventory", "Bag")] if open_("inventory") else []),
                                    *([] if _viewing_other(target_id, viewer_id) else [_b("session", "Session")]),
                                    *([{"type": 2, "style": 2, "label": "Look", "emoji": emoji_partial("look_shop"), "custom_id": f"looks:open:banner:{target_id}"}]
                                      if FEATURE_PICTURES and not _viewing_other(target_id, viewer_id) else []),
@@ -16098,7 +16115,7 @@ def profile_shown(user_id: str) -> set:
 
 _BIO_LINK_RE = re.compile(r"(https?://\S+|www\.\S+|discord(?:app)?\.(?:gg|com/invite)/\S+)", re.IGNORECASE)
 
-def clean_bio(text: str) -> str:
+def clean_bio(text: str, limit: int = 0) -> str:
     """A bio is shown to other players, so it can't ping anyone, carry links/invites, or
     break the panel layout: no mentions, no links, no code blocks, at most 3 lines."""
     text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
@@ -16107,7 +16124,11 @@ def clean_bio(text: str) -> str:
     text = text.replace("```", "").replace("@", "@\u200b").replace("<", "<\u200b").replace("](", "] (")
     lines = [ln.strip() for ln in text.split("\n")]
     lines = [ln for ln in lines if ln][:3]
-    return "\n".join(lines)[:PROFILE_BIO_MAX].strip()
+    return "\n".join(lines)[:limit or PROFILE_BIO_MAX].strip()
+
+def plain_name(text: str) -> str:
+    """A player's or tribe's name inside a bot message: it can't become a link, a ping or bold text."""
+    return re.sub(r"([\[\]()<>*_~|`#\\])", r"\\\1", _BIO_LINK_RE.sub("…", str(text))).replace("@", "@\u200b")
 
 def _profile_editor_rows(user_id: str) -> list:
     """Edit Bio button + the 'what does my profile show' multi-select (own profile, editor on)."""
@@ -16221,7 +16242,7 @@ def build_statistics_components(user_id: str, display_name: str, viewer_id: str 
         f"{emoji('cooldown')} Time played: **{play_time_str(user_id)}** (counted since {PLAY_TIME_SINCE})",
         f"{emoji('fire')} Daily streak: **{d.get('daily_streak', 0):,}** (best {d.get('best_daily_streak', 0):,})",
         *([f"{emoji('money_bag')} Net worth: **◈ {net_worth(user_id):,}**"] if "wealth" in profile_shown(user_id) else []),
-        f"{emoji('money_bag')} Earned in total: **◈ {d.get('total_money_earned', 0):,}**",
+        *([] if _profile_hides(user_id, viewer_id, "wealth") else [f"{emoji('money_bag')} Earned in total: **◈ {d.get('total_money_earned', 0):,}**"]),
         f"{emoji('target')} Animals caught: **{lifetime_caught(user_id):,}** ({d.get('total_caught', 0):,} this run)",
         *([f"{emoji('trophy')} Best ever: {best_ever_line(user_id)}"] if d.get("best_ever") else []),
         f"{emoji('diamond_small')} Ammo used: **{s.get('ammo_used', 0):,}**",
@@ -16285,6 +16306,8 @@ def build_inventory_components(user_id: str, display_name: str, viewer_id: str =
     (the default) is unchanged — this same builder also renders the
     Inventory TAB inside /profile, where the footer must stay the profile
     tab row so Main/Statistics/Rankings/Log switching keeps working."""
+    if not standalone and (closed := _profile_private_tab("inventory", "Bag", user_id, display_name, viewer_id)):
+        return closed
     d           = data[user_id]
     inv         = d.get("inv", [])
     sell_value  = inv_sell_value(user_id)
@@ -16328,7 +16351,8 @@ def build_inventory_components(user_id: str, display_name: str, viewer_id: str =
             inventory_text = "\n".join(lines)
         content = (
             f"{_profile_title(emoji('inventory'), display_name, 'Bag', user_id, viewer_id)}\n"
-            f"**{total_items:,}** animal{'s' if total_items != 1 else ''} worth **◈ {sell_value:,}**\n"
+            f"**{total_items:,}** animal{'s' if total_items != 1 else ''}"
+            f"{'' if _profile_hides(user_id, viewer_id, 'wealth') else f' worth **◈ {sell_value:,}**'}\n"
             f"{inventory_text}"
         )
 
@@ -20577,9 +20601,11 @@ def gamble_max_bet(user_id: str) -> int:
     GAMBLE_BET_FLOOR, and never less than GAMBLE_BET_WEALTH_PCT of their balance so big
     holders can still play meaningfully. (The cap was lifted entirely on 2026-09-29;
     unlimited all-in bets let one lucky Green spin concentrate billions.)"""
-    d = data.get(user_id) or {}
-    base = max(GAMBLE_BET_FLOOR, crate_value_scale(int(d.get("level", 1))) * GAMBLE_BET_PER_SCALE)
-    return max(base, int(d.get("money", 0) * GAMBLE_BET_WEALTH_PCT))
+    return max(gamble_level_bet(user_id), int((data.get(user_id) or {}).get("money", 0) * GAMBLE_BET_WEALTH_PCT))
+
+def gamble_level_bet(user_id: str) -> int:
+    """The part of the bet limit that only follows the level, so it says nothing about the balance."""
+    return max(GAMBLE_BET_FLOOR, crate_value_scale(int((data.get(user_id) or {}).get("level", 1))) * GAMBLE_BET_PER_SCALE)
 
 def gamble_max_win(user_id: str) -> int:
     """Largest NET profit a single wager can pay out."""
@@ -21291,7 +21317,7 @@ def _build_tribe_page(user_id: str, tribe_name: str, page: str = "main", sort_mo
         # Overview as up to 15 text lines. It now lives behind the Members
         # button (the existing "roles" tab); Overview is just the dashboard —
         # level, size, weekly contract progress, and your own contribution.
-        desc_line = f"\n📝 *{_clip(td['description'], 100)}*" if td.get("description") else ""
+        desc_line = f"\n📝 *{_clip(clean_bio(td['description'], 200), 100)}*" if td.get("description") else ""
         xp_bar, xp_pct = ui_progress(td["xp"], to_next) if lvl < TRIBE_LEVEL_CAP else ("", "")
         _emb = _tribe_emblem(td)
         header = ui_header(emoji('tribe'), f"{_emb + ' ' if _emb else ''}{tribe_name.upper()}",
@@ -22079,17 +22105,18 @@ def build_record_components(user_id: str, biome_key: str | None = None, display_
     """The Records tab: every animal of one region with how often it was caught, and a region picker."""
     record = data[user_id].get("record", {})
     level  = data[user_id].get("level", 1)
-    if biome_key not in BIOME_ANIMALS:
+    if biome_key not in BIOME_ANIMALS and not _profile_hides(user_id, viewer_id, "location"):
         biome_key = data[user_id].get("biome", "village")
     if biome_key not in BIOME_ANIMALS:
         biome_key = "village"
+    no_money, no_gear = _profile_hides(user_id, viewer_id, "wealth"), _profile_hides(user_id, viewer_id, "gear")
     name    = display_name or data[user_id].get("_display_name", "Hunter")
     species = _region_species(biome_key)
     seen, total = _guide_species_seen(user_id, biome_key)
     earned  = sum(record.get(a, {}).get("total_earned", 0) for a in species)
     lines = [_profile_title(emoji('book'), name, 'Records', user_id, viewer_id),
              f"{BIOME_EMOJIS[biome_key]} **{BIOME_NAMES[biome_key]}**: {seen}/{total} animals caught"
-             + (f" · ◈ {_short_num(earned)} earned" if earned else "")]
+             + (f" · ◈ {_short_num(earned)} earned" if earned and not no_money else "")]
     if not seen and level < biome_level(biome_key):
         lines.append(f"{emoji('lock')} Opens at level {biome_level(biome_key):,}.")
     else:
@@ -22097,9 +22124,9 @@ def build_record_components(user_id: str, biome_key: str | None = None, display_
             e, rar = record.get(a), rarity_text(ANIMAL_DATA.get(a, {}).get("rarity", "common"))
             if e and e.get("count", 0) > 0:
                 tools = e.get("tools") or {}
-                best  = f" · {max(tools, key=tools.get)}" if tools else ""
+                best  = f" · {max(tools, key=tools.get)}" if tools and not no_gear else ""
                 lines.append(f"{animal_emoji(a)} **{a}** ×{e['count']:,}\n"
-                             f"-# {rar} · ◈ {_short_num(e.get('total_earned', 0))} earned{best}")
+                             f"-# {rar}" + ("" if no_money else f" · ◈ {_short_num(e.get('total_earned', 0))} earned") + best)
             else:
                 lines.append(f"-# {rar} · {a}: not caught yet")
     opts = []
@@ -22142,6 +22169,8 @@ def build_log_v2_components(user_id: str, page: int = 0, display_name: str = "",
     pages = max(1, (len(log) + _LOG_PER_PAGE - 1) // _LOG_PER_PAGE)
     page  = max(0, min(int(page), pages - 1))
     name  = display_name or data[user_id].get("_display_name", "Hunter")
+    if closed := _profile_private_tab("log", "Hunt log", user_id, name, viewer_id):
+        return closed
     lines = [_profile_title(emoji('list'), name, 'Hunt log', user_id, viewer_id)]
     if not log:
         lines.append("No hunts yet." if _viewing_other(user_id, viewer_id) else "No hunts yet. Your last 50 hunts show up here.")
@@ -22173,13 +22202,14 @@ _LOG_CATCHES_SHOWN = 10          # a camp haul can hold dozens of species
 def build_log_entry_components(user_id: str, idx: int, display_name: str = "", viewer_id: str = None) -> list:
     """One hunt from the log in full: every catch with its XP and value."""
     log = data[user_id].get("log", [])
-    if not 0 <= idx < len(log):
+    if not 0 <= idx < len(log) or _profile_hides(user_id, viewer_id, *_PROFILE_TAB_NEEDS["log"]):
         return build_log_v2_components(user_id, 0, display_name, viewer_id)
     e = log[idx]
     tool, ammo = e.get("tool", "Bare Hands"), e.get("ammo")
     used = f"{emoji('idle_camp')} Hunting Camp" if e.get("idle") else f"{tool_emoji(tool)} {tool}" + (f" · {ammo_emoji(ammo)} {ammo}" if ammo else "")
     biome = e.get("biome", "village")
-    lines = [f"### {BIOME_EMOJIS.get(biome, '')} {BIOME_NAMES.get(biome, biome)}, <t:{int(e.get('ts', 0))}:f>", f"-# {used}"]
+    whose = f"{display_name or data[user_id].get('_display_name', 'Hunter')}'s hunt: " if _viewing_other(user_id, viewer_id) else ""
+    lines = [f"### {BIOME_EMOJIS.get(biome, '')} {whose}{BIOME_NAMES.get(biome, biome)}, <t:{int(e.get('ts', 0))}:f>", f"-# {used}"]
     if e.get("myth"):
         lines.append(f"{RARITY_ICONS.get('mythic', '')} You met **{e['myth']}**. A Mythical scares off all other animals."
                      if not _viewing_other(user_id, viewer_id) else f"{RARITY_ICONS.get('mythic', '')} Met **{e['myth']}**.")
@@ -22250,7 +22280,7 @@ def build_personal_leaderboard_components(user_id: str, display_name: str = "",
             f"{heading}\n\n"
             f"### {emoji('test_tube')} Not ranked — TESTER account\n"
             f"-# Tester accounts are excluded from every leaderboard.\n\n"
-            f"-# ◈ {d['money']:,} · Lv. {d['level']:,} · {d.get('total_caught', 0):,} caught"
+            f"-# {'' if _profile_hides(user_id, viewer_id, 'wealth') else '◈ {:,} · '.format(d['money'])}Lv. {d['level']:,} · {d.get('total_caught', 0):,} caught"
         )
         return [{"type": 17, "accent_color": _accent(user_id), "spoiler": False, "components": [
             {"type": 10, "content": content},
@@ -22268,7 +22298,8 @@ def build_personal_leaderboard_components(user_id: str, display_name: str = "",
     total_players = len(all_users)
     tribe_nm      = d.get("tribe")
     tribe_section = ""
-    if tribe_nm and tribe_nm in tribe_data:
+    no_money = _profile_hides(user_id, viewer_id, "wealth")
+    if tribe_nm and tribe_nm in tribe_data and not _profile_hides(user_id, viewer_id, "tribe"):
         td_r = tribe_data[tribe_nm]
         tribe_members = [(uid, data[uid]) for uid in
                          ([td_r["roles"]["leader"]] + td_r["roles"]["officer"]
@@ -22280,13 +22311,13 @@ def build_personal_leaderboard_components(user_id: str, display_name: str = "",
         t_level_rank   = next((i+1 for i, (uid, _) in enumerate(t_level_sorted) if uid == user_id), len(tribe_members))
         tribe_section  = (
             f"\n**{TRIBE_EMOJIS['tribe']} {tribe_nm}**\n"
-            f"{emoji('money_bag')} **Money:** #{t_money_rank}/{len(tribe_members)}\n"
+            + ("" if no_money else f"{emoji('money_bag')} **Money:** #{t_money_rank}/{len(tribe_members)}\n") +
             f"{USER_EMOJIS['levels']} **Level:** #{t_level_rank}/{len(tribe_members)}"
         )
     content = (
         f"{heading}\n"
         f"**{emoji('earth')} Everyone**\n"
-        f"{emoji('money_bag')} **Money:** #{money_rank:,}/{total_players:,}\n"
+        + ("" if no_money else f"{emoji('money_bag')} **Money:** #{money_rank:,}/{total_players:,}\n") +
         f"{USER_EMOJIS['levels']} **Level:** #{level_rank:,}/{total_players:,}\n"
         f"{emoji('target')} **Animals:** #{caught_rank:,}/{total_players:,}"
         f"{tribe_section}"
@@ -23617,6 +23648,13 @@ async def on_interaction(interaction: discord.Interaction):
 # Hunting, selling, fights, tracking, Menu, World, Inventory, Explore and the tutorial itself.
 _NEWCOMER_PANELS = {"loose", "hunt", "nav", "menu", "world", "travel", "biome", "inv", "explore", "onb"}
 
+def _own_profile_tab(uid: str, it) -> list:
+    """The presser's own copy of the profile tab they pressed on somebody else's card."""
+    tab, name = ((getattr(it, "data", None) or {}).get("custom_id", "") + "::").split(":")[1], it.user.display_name
+    return (build_statistics_components(uid, name) if tab == "statistics" else build_record_components(uid, None, name) if tab == "records" else
+            build_log_v2_components(uid, 0, name) if tab == "log" else build_inventory_components(uid, name) if tab == "inventory" else
+            build_personal_leaderboard_components(uid, name) if tab == "leaderboard" else build_profile_components(uid, name))
+
 _CROSS_USER_PANELS = {
     "market":         lambda uid, it: build_market_components(uid),
     "menu":           lambda uid, it: build_menu_components(uid, it.user.display_name),
@@ -23651,7 +23689,7 @@ _CROSS_USER_PANELS = {
     "help":           lambda uid, it: build_help_start_components(uid),
     "update":         lambda uid, it: build_update_components(uid),
     "tutorial_guide": lambda uid, it: build_tutorial_guide_components(uid, 0),
-    "profile":        lambda uid, it: build_profile_components(uid, it.user.display_name),
+    "profile":        lambda uid, it: _own_profile_tab(uid, it),
     "record":         lambda uid, it: build_record_components(uid, None, it.user.display_name),
     "log":            lambda uid, it: build_log_v2_components(uid, 0, it.user.display_name),
     "log_cmd":        lambda uid, it: build_log_v2_components(uid, 0, it.user.display_name),
@@ -27813,7 +27851,7 @@ class TribeSetDescModal(_V2Modal, title="Set Tribe Description"):
             return
         async with user_tribe_transaction(self.user_id, self.tribe_name):
             if tribe_role_of(self.user_id, self.tribe_name) in ("leader", "officer"):
-                tribe_data[self.tribe_name]["description"] = self.desc_input.value
+                tribe_data[self.tribe_name]["description"] = clean_bio(self.desc_input.value, 200)
         await smart_update_v2(interaction, build_tribe_home(self.user_id, "main", f"{emoji('check_mark')} Description saved."))
 
 class TribeSearchModal(_V2Modal, title="Search tribes"):
@@ -27828,6 +27866,16 @@ class TribeSearchModal(_V2Modal, title="Search tribes"):
             return
         _tribe_find[self.user_id] = self.name_input.value.strip()
         await smart_update_v2(interaction, build_tribe_find_components(self.user_id))
+
+def _tribe_name_problem(name: str) -> str:
+    """'' when a new tribe may have this name. The bot sends tribe names to strangers, so no links and no text formatting."""
+    if not 2 <= len(name) <= 32:
+        return "A tribe name has 2 to 32 characters."
+    if re.search(r"[\[\]()<>*_~|`#@\\/:]", name) or _BIO_LINK_RE.search(name) or not name.isprintable():
+        return "Use letters, numbers and spaces in a tribe name. No links and no signs like [ ] ( ) * _ : @."
+    if " ".join(name.lower().split()) in {" ".join(t.lower().split()) for t in tribe_data}:
+        return "That name is taken. Press **Create a tribe** again and pick another."
+    return ""
 
 class TribeCreateModal(_V2Modal, title="Create a Tribe"):
     name_input = discord.ui.TextInput(
@@ -27853,8 +27901,8 @@ class TribeCreateModal(_V2Modal, title="Create a Tribe"):
         if not await _modal_gate(interaction, self.user_id):
             return
         name = self.name_input.value.strip()
-        if not 2 <= len(name) <= 32:
-            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} A tribe name has 2 to 32 characters.", 0xE74C3C)
+        if why := _tribe_name_problem(name):
+            await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
             return
         created = False
         err     = f"{emoji('cross_mark')} Could not create tribe."
@@ -27862,11 +27910,11 @@ class TribeCreateModal(_V2Modal, title="Create a Tribe"):
             # membership + name availability can both change while the form is open
             if data[self.user_id].get("tribe"):
                 err = f"{emoji('cross_mark')} You're already in a tribe."
-            elif name in tribe_data:
-                err = f"{emoji('cross_mark')} That name is taken. Press **Create a tribe** again and pick another."
+            elif why := _tribe_name_problem(name):
+                err = f"{emoji('cross_mark')} {why}"
             else:
                 init_tribe(name, self.user_id)
-                tribe_data[name]["description"] = self.desc_input.value.strip()
+                tribe_data[name]["description"] = clean_bio(self.desc_input.value, 200)
                 created = True
         if not created:
             await send_ephemeral_v2(interaction, err, 0xE74C3C)
@@ -29731,7 +29779,7 @@ def build_no_tribe_components(user_id: str, note: str = "") -> list:
     td  = tribe_data.get(inv) if inv else None
     if td:
         _ensure_tribe_fields(td)
-        body = (f"### {TRIBE_EMOJIS['invite']} {inv} wants you!\n"
+        body = (f"### {TRIBE_EMOJIS['invite']} {plain_name(inv)} wants you!\n"
                 f"You have an **invite** to join this tribe.\n"
                 f"-# Level {td['level']} · {len(tribe_roster(inv))}/{td['max_members']} members · "
                 f"led by `{get_username(td['roles']['leader'])}`")
@@ -29748,7 +29796,8 @@ def build_no_tribe_components(user_id: str, note: str = "") -> list:
         rows = []
     ok, wait = _tribe_rejoin_ok(user_id)
     if not ok:
-        body += f"\n-# You left a tribe recently. You can join one again <t:{int(time.time() + wait)}:R>."
+        body += (f"\n-# {'You are out of your old tribe.' if data[user_id].get('tribe_removed') else 'You left a tribe recently.'} "
+                 f"You can join one again <t:{int(time.time() + wait)}:R>.")
     rows.append({"type": 1, "components": [
         {"type": 2, "style": 2 if td else 3, "label": "Create a tribe", "emoji": emoji_partial('tribe'),
          "custom_id": f"tribe_create:{user_id}"},
@@ -29880,7 +29929,7 @@ def build_tribe_info_components(user_id: str, tribe_name: str, page: int | None 
         to_next = tribe_xp_to_next(td['level'])
         top = sorted(roster, key=lambda m: -(data.get(m[0], {}).get("level") or 0))[:5]
         body = (
-            (f"*{td['description']}*\n" if td.get("description") else "")
+            (f"*{clean_bio(td['description'], 200)}*\n" if td.get("description") else "")
             + f"{USER_EMOJIS['levels']} **Level {td['level']}**"
             + (f" · {USER_EMOJIS['xp']} {td['xp']:,}/{to_next:,} XP\n" if td['level'] < TRIBE_LEVEL_CAP else " · **MAX**\n")
             + f"{TRIBE_EMOJIS['luck_boost']} **{td['luck_boost']}%** · {TRIBE_EMOJIS['sell_boost']} **{td['sell_price_boost']}%** · "
@@ -29952,7 +30001,7 @@ async def _tribe_do_invite(inviter_id: str, tribe_name: str,
           "components": [
               {"type": 10, "content":
                   f"### {TRIBE_EMOJIS['invite']} Tribe invite\n"
-                  f"**{inviter_name}** invited you to join **{tribe_name}**!\n"
+                  f"**{plain_name(inviter_name)}** invited you to join **{plain_name(tribe_name)}**!\n"
                   f"-# You can also answer later with </tribe:{COMMAND_ID.get('tribe', '0')}>."},
               {"type": 1, "components": [
                   {"type": 2, "style": 3, "label": "Join", "custom_id": f"tribe_invite_accept:{target_id}:{tribe_name}"},
@@ -29987,6 +30036,7 @@ async def _tribe_leave(user_id: str, tribe_name: str, new_leader: str | None = N
             msg += f" <@{new_leader}> is the leader now."
         data[user_id]["tribe"]         = None
         data[user_id]["tribe_left_ts"] = time.time()
+        data[user_id].pop("tribe_removed", None)
     return True, msg
 
 
@@ -30012,6 +30062,8 @@ async def _tribe_member_action(user_id: str, tribe_name: str, act: str, target: 
             roles["leader"] = target
             if user_id not in roles["officer"]:
                 roles["officer"].append(user_id)
+            if target in data:
+                notify_player(target, f"{emoji('crown')} You are now the leader of **{plain_name(tribe_name)}**. Open `/tribe`.")
             return True, f"{emoji('check_mark')} {who} leads the tribe now. You are an officer."
         if act == "unban" and target in td.get("banned", []):
             td["banned"].remove(target)
@@ -30022,7 +30074,10 @@ async def _tribe_member_action(user_id: str, tribe_name: str, act: str, target: 
                 data[target]["tribe"] = None
                 if act == "kick":
                     data[target]["tribe_inv"] = None
-                data[target]["tribe_left_ts"] = time.time()
+                data[target]["tribe_left_ts"] = time.time() - (TRIBE_REJOIN_COOLDOWN_H - TRIBE_KICKED_WAIT_H) * 3600
+                data[target]["tribe_removed"] = True
+                notify_player(target, f"{emoji('tribe')} You are no longer in **{plain_name(tribe_name)}**. A leader or officer removed you. "
+                                      f"You can join another tribe in {TRIBE_KICKED_WAIT_H} hours.")
                 mark_user_dirty(target)
             if act == "ban" and target not in td.setdefault("banned", []):
                 td["banned"].append(target)
@@ -33402,6 +33457,8 @@ def _insp_resolve(text: str) -> tuple[str | None, str]:
     return None, f"No player found for `{t}`."
 
 async def _insp_user_autocomplete(interaction: discord.Interaction, current: str):
+    if not is_admin(interaction):          # Discord asks for these before the command's own check runs
+        return []
     cur = (current or "").lower()
     out = []
     for uid, d in data.items():
@@ -37375,7 +37432,7 @@ def build_duel_card(d: dict) -> list:
             f"-# R{h['r']}: <@{h['hunter']}> searched {_fd_spot_name(h['spot'])} ({FD_METHODS[h['method']][0]}) · "
             f"<@{h['prey']}> hid {_fd_spot_name(h['hide'])} → {h['note']}" for h in d["hist"][-3:])
         body = (f"{head}\n\n{rnd}\n"
-                f"Hunter: <@{hunter}> · {locked(hunter)} · **{FD_METHODS[d['methods'].get(hunter, 'sharp')][0]}**\n"
+                f"Hunter: <@{hunter}> · {locked(hunter)}\n"
                 f"Prey: <@{prey}> · {locked(prey)}\n\n"
                 f"**Score:** <@{a}> **{d['scores'][a]}** · <@{b}> **{d['scores'][b]}**\n"
                 + (recent + "\n" if recent else "")
@@ -37402,30 +37459,35 @@ def build_duel_card(d: dict) -> list:
         body = (f"{head}\n\n### {res}\n{score}"
                 + (d["reason"] + "\n" if d.get("reason") else "") + (hist if hist else ""))
         rows.append({"type": 1, "components": [
-            {"type": 2, "style": 2, "label": "New duel", "custom_id": f"fight:hub:main:{a}"}]})
+            {"type": 2, "style": 2, "label": "New duel", "custom_id": f"fight:hub:new:{a}"}]})
         colour = 0x2ECC71 if d.get("verdict") in ("a", "b") else 0x95A5A6
     return [{"type": 17, "accent_color": colour, "spoiler": False,
              "components": [{"type": 10, "content": body[:3900]}] + rows}]
 
 
-async def _fd_edit(d: dict) -> None:
+async def _fd_edit(d: dict) -> bool:
+    """Redraw the card with the bot's own rights. False when Discord refused (the bot may have lost this channel)."""
     if not d.get("chan") or not d.get("msg"):
-        return
+        return False
     try:
         comps = build_duel_card(d)
         _clean_components(comps)
         route = Route("PATCH", "/channels/{channel_id}/messages/{message_id}", channel_id=d["chan"], message_id=d["msg"])
         await bot.http.request(route, json={"flags": V2_FLAGS, "components": comps,
                                             "allowed_mentions": {"parse": []}})
+        _fd_unseen.discard(d["id"])
+        return True
     except Exception as e:
+        _fd_unseen.add(d["id"])
         print("duel card edit failed:", e)
+        return False
+
+_fd_unseen: set[str] = set()      # duels whose last redraw was refused: the next press redraws the card instead
 
 
 async def _fd_refresh(interaction: discord.Interaction, d: dict) -> None:
-    """Redraw the duel card: through the stored channel message when we have it, else the clicked one."""
-    if d.get("msg"):
-        await _fd_edit(d)
-    else:
+    """Redraw the duel card: through the stored channel message, else through the press itself, which is always allowed."""
+    if not (d.get("msg") and await _fd_edit(d)):
         await smart_update_v2(interaction, build_duel_card(d))
 
 
@@ -37571,14 +37633,14 @@ def _fd_check_challenge(a: str, b: str, bet: int) -> str:
         if fd["pairs"].get(_fd_other({"a": a, "b": b}, u), 0) >= FD_PAIR_DAILY:
             return f"You two already had {FD_PAIR_DAILY} duels today. Try again tomorrow."
     if bet:
-        cap = min(gamble_max_bet(a), gamble_max_bet(b))
+        cap = _fd_cap(a, b)
         if bet < FD_MIN_BET:
             return f"The lowest stake is ◈ {FD_MIN_BET:,}. Leave it out for a friendly duel."
         if bet > cap:
             return f"The highest stake for you two is ◈ {cap:,}."
         if data[a]["money"] < bet:
             return "You don't have enough ◈ for that stake."
-        if data[b]["money"] < bet:
+        if data[b]["money"] < bet and "wealth" in profile_shown(b):      # hidden money: they find out when they press Accept
             return f"<@{b}> doesn't have enough ◈ for that stake."
     return ""
 
@@ -37665,6 +37727,8 @@ async def _fight_component(interaction: discord.Interaction, parts: list[str], v
             d["deadline"] = max(d["deadline"], time.time() + 15)
             if len(d["picks"]) == 2:
                 await _fd_advance(d)
+                if d["id"] in _fd_unseen:
+                    await smart_update_v2(interaction, build_duel_card(d))
                 await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [
                     {"type": 10, "content": f"{emoji('check_mark')} You were {role} the **{FD_SPOTS[spot][0]}**."}]}], ephemeral=True)
                 return
@@ -37690,6 +37754,7 @@ async def fight_task():
                 elif d["status"] in ("done", "cancelled") and now - d.get("closed", d.setdefault("closed", now)) > 600:
                     _duels.pop(did, None)
                     _fd_locks.pop(did, None)
+                    _fd_unseen.discard(did)
         except Exception:
             logger.exception("duel tick failed for %s", did)
 
@@ -37739,10 +37804,19 @@ def _fight_back(user_id: str) -> dict:
     return {"type": 1, "components": [{"type": 2, "style": 2, "label": "◀ Back", "custom_id": f"fight:hub:main:{user_id}"}]}
 
 
+def _fd_cap(a: str, b: str) -> int:
+    """The stake limit of these two. Part of a bet limit follows the balance, so for someone who hides their money only the level part counts."""
+    return min(gamble_max_bet(u) if "wealth" in profile_shown(u) else gamble_level_bet(u) for u in (a, b))
+
+def _fd_top_stake(user_id: str, target: str) -> int:
+    """The highest stake to offer. What a rival who hides their money can pay only comes out when they press Accept."""
+    top = min(_fd_cap(user_id, target), data[user_id]["money"])
+    return min(top, data[target]["money"]) if "wealth" in profile_shown(target) else top
+
 def build_fight_stake(user_id: str, target: str, note: str = "") -> list:
     """Who is chosen; now friendly or for a stake. Choosing sends the challenge."""
-    cap = min(gamble_max_bet(user_id), gamble_max_bet(target))
-    top = min(cap, data[user_id]["money"], data[target]["money"])
+    top = _fd_top_stake(user_id, target)
+    secret = "wealth" not in profile_shown(target)
     young = next((u for u in (user_id, target) if data[u].get("level", 1) < FD_MIN_LEVEL), "")
     if young:                                              # one of the two is new: only for fun, no word about money
         text = (f"### {emoji('crossed_swords')} Challenge {get_username(target)}\n" + (f"{note}\n\n" if note else "")
@@ -37757,7 +37831,7 @@ def build_fight_stake(user_id: str, target: str, note: str = "") -> list:
             + f"Play for fun, or for a stake you both put up. The winner takes both, minus {int(FD_TAX * 100)}%.\n"
             f"-# Your balance: ◈ {data[user_id]['money']:,}\n"
             + (f"-# Highest stake for you two: ◈ {top:,}" if btns else
-               f"-# A stake is at least ◈ {FD_MIN_BET:,}. One of you doesn't have that right now."))
+               f"-# A stake is at least ◈ {FD_MIN_BET:,}. {'You don' if secret else 'One of you doesn'}'t have that right now."))
     rows = [{"type": 1, "components": [{"type": 2, "style": 3, "label": "Friendly duel", "custom_id": f"fight:go:{target}:0:{user_id}"}]}]
     if btns:
         rows.append({"type": 1, "components": btns + [
@@ -37810,6 +37884,9 @@ async def _fight_send(interaction: discord.Interaction, a: str, b: str, stake: i
     """Post the challenge as its own message in this channel. '' when it's up, else the reason it isn't."""
     if not interaction.guild_id or not bot.get_guild(interaction.guild_id):      # the card is edited by the bot itself
         return "Duels only work in a server that has Idle Hunter in it."
+    perms = getattr(interaction, "app_permissions", None)
+    if perms is not None and not perms.view_channel:
+        return "I can't see this channel, so a duel can't run here. A server admin can give me **View Channel**, or use another channel."
     why = _fd_check_challenge(a, b, stake)
     if why:
         return why
@@ -37835,7 +37912,9 @@ async def _fight_hub_component(interaction: discord.Interaction, uid: str, parts
     sub, view = parts[1], parts[2]
     if sub == "hub":
         target = str(values[0]) if values else ""
-        if view in ("pick", "look") and target not in data:
+        if view == "new":                                  # on a finished card: the result stays for everybody
+            await send_v2_followup(interaction, build_fight_hub(uid), ephemeral=True)
+        elif view in ("pick", "look") and target not in data:
             await smart_update_v2(interaction, build_fight_hub(uid, f"{emoji('cross_mark')} That hunter hasn't started playing yet."))
         elif view == "pick":
             why = _fd_check_challenge(uid, target, 0)
@@ -37870,7 +37949,7 @@ class FightStakeModal(_V2Modal, title="Choose the stake"):
     def __init__(self, user_id: str, target: str):
         super().__init__()
         self.user_id, self.target = user_id, target
-        top = min(gamble_max_bet(user_id), gamble_max_bet(target), data[user_id]["money"], data[target]["money"])
+        top = _fd_top_stake(user_id, target)
         self.stake_input = discord.ui.TextInput(label=f"From ◈ {FD_MIN_BET:,} to ◈ {max(FD_MIN_BET, top):,}"[:45],
                                                 placeholder="e.g. 5000, 50K, 1M", max_length=20)
         self.add_item(self.stake_input)
