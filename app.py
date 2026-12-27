@@ -124,7 +124,7 @@ from game_data import (
     SCRATCH_PAD_GRID_SIZE, SCRATCH_PAD_COLS, SCRATCH_PAD_PRIZE_COUNT, SCRATCH_PAD_MAX_PICKS,
     SCRATCH_PAD_REWARDS, roll_scratch_pad_prize,
     OWN_DROP_MIN_TOTAL, OWN_DROP_MIN_SHARE, OWN_DROP_PEOPLE, OWN_DROP_SECS,
-    VOTE_URL, VOTE_COOLDOWN_HOURS, VOTE_REWARDS, VOTE_CLAIM_WINDOW_HOURS, TOPGG_VOTE_URL, VOTE_GEM_CLAIMS_PER_DAY,
+    VOTE_URL, VOTE_COOLDOWN_HOURS, VOTE_REWARDS, vote_hunts, VOTE_CLAIM_WINDOW_HOURS, TOPGG_VOTE_URL, VOTE_GEM_CLAIMS_PER_DAY,
     DAILY_STREAK_FULL_DAYS, DAILY_STREAK_SLOW_PER_DAY, DAILY_STREAK_MAX_BONUS,
     # Quests
     QUEST_TEMPLATES, QUEST_TIERS, QUESTS_PER_DAY, QUESTS_MAX,
@@ -19466,7 +19466,8 @@ def vote_ready_sites(user_id: str) -> list:
 def vote_money_for(user_id: str, site: str = "dbl") -> int:
     """Cash for the player's next vote claim (site "both": the extra): so many of their own hunts, raised by the days they
     claimed /daily."""
-    base = VOTE_REWARDS[site]["hunts"] * one_hunt_money(user_id)
+    one  = one_hunt_money(user_id)
+    base = vote_hunts(site, one) * one
     return int(base * (1 + daily_streak_bonus(data[user_id].get("daily_streak", 0))))
 
 
@@ -19823,7 +19824,7 @@ def _howto_vote(uid: str) -> str:
             f"- You can vote every **{VOTE_COOLDOWN_HOURS} hours** on each site, and each site pays its own reward.\n"
             f"- The first claim of the day pays the better crate: one **{VOTE_REWARDS['dbl']['crate']}**. Later claims pay one **{VOTE_REWARDS['dbl']['crate_repeat']}**.\n"
             f"- The first {VOTE_GEM_CLAIMS_PER_DAY} claims of the day also pay gems.\n"
-            + (f"- Vote on both sites and you also get {VOTE_REWARDS['both']['hunts']} hunts of money and one **{VOTE_REWARDS['both']['crate']}**.\n"
+            + (f"- Vote on both sites and you also get ◈ {vote_money_for(uid, 'both'):,} and one **{VOTE_REWARDS['both']['crate']}**.\n"
                if len(vote_sites()) > 1 else "") +
             f"- The days you claimed `/daily` raise the money: now **+{daily_streak_bonus(data[uid].get('daily_streak', 0)):.0%}**.")
 

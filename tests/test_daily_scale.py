@@ -43,6 +43,16 @@ def test_getting_stronger_never_pays_less():
         m, last = m * 1.02, now
 
 
+def test_votes_use_the_same_curve():
+    for site, new, strong in (("dbl", 20, 4), ("topgg", 20, 4), ("both", 10, 2)):
+        assert gd.vote_hunts(site, 390) == new and gd.vote_hunts(site, 5_000_000) == strong
+        m, last = 100.0, 0
+        while m < 10 ** 8:
+            now = gd.vote_hunts(site, m)
+            assert strong <= now <= new and now * m > last and now < gd.daily_hunts(m)[0], (site, m)      # one vote is never more than the daily
+            m, last = m * 1.05, now * m
+
+
 def test_the_claim_pays_what_the_screen_said():
     for level, tool, away in ((1, "Bare Hands", 0), (300, "Longbow", 0), (300, "Longbow", 3), (1279, "Cosmic RPG", 0)):
         for seed in range(12):

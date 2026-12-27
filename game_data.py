@@ -4389,11 +4389,16 @@ DAILY_MISSED         = 1 / 6                # this share more for each day not c
 DAILY_MISSED_MAX     = 1 / 2                # ... but never as much as claiming would have paid
 
 
-def daily_hunts(one_hunt: float) -> tuple:
-    """(least, most) hunts of money a /daily is worth for a player whose hunt pays this much."""
+def newness(one_hunt: float) -> float:
+    """1.0 for a new player, 0.0 for a strong one, on the curve in between. /daily and /vote are sized with it."""
     new, strong = DAILY_ONE_HUNT
     floor = (new / strong) ** DAILY_CURVE
-    share = max(0.0, (min(1.0, new / max(1.0, one_hunt)) ** DAILY_CURVE - floor) / (1 - floor))
+    return max(0.0, (min(1.0, new / max(1.0, one_hunt)) ** DAILY_CURVE - floor) / (1 - floor))
+
+
+def daily_hunts(one_hunt: float) -> tuple:
+    """(least, most) hunts of money a /daily is worth for a player whose hunt pays this much."""
+    share = newness(one_hunt)
     return tuple(b + (a - b) * share for a, b in zip(DAILY_HUNTS_NEW, DAILY_HUNTS_STRONG))
 
 # The trail card: one stamp for each claim (never "in a row"), after the last stamp it starts again. Crates per stamp:
@@ -6164,17 +6169,24 @@ OWN_DROP_MIN_TOTAL = 1_000      # the most is what the /gift rules let this play
 OWN_DROP_MIN_SHARE = 100
 OWN_DROP_PEOPLE    = (2, 20)
 OWN_DROP_SECS      = 3600       # nobody pressed in this time: the rest goes back
-# What voting pays: the only place to change it. "hunts" = the money of that many of the player's own hunts (one_hunt_money in
-# app.py, raised by daily_streak_bonus). "crate" is for the first claim of a UTC day (both sites count together),
+# What voting pays: the only place to change it. "hunts" = the money of that many of the player's own hunts for a new player,
+# "hunts_strong" for a strong one, on the curve of /daily in between (one_hunt_money in app.py, raised by daily_streak_bonus). "crate" is for the first claim of a UTC day (both sites count together),
 # "crate_repeat" for later ones. "both" comes on top, once per every_hours, when a claim finds the other site's wait still
 # running (so both sites were used).
 VOTE_REWARDS = {
-    "dbl":   {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "hunts": 20,
+    "dbl":   {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "hunts": 20, "hunts_strong": 4,
               "gems": VOTE_REWARD_GEMS, "items": {"Scratch Pad": 1}},
-    "topgg": {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "hunts": 20,
+    "topgg": {"crate": VOTE_REWARD_CRATE, "crate_repeat": VOTE_REWARD_CRATE_REPEAT, "hunts": 20, "hunts_strong": 4,
               "gems": VOTE_REWARD_GEMS, "items": {"Scratch Pad": 1}},
-    "both":  {"crate": "Rare Crate", "hunts": 10, "every_hours": VOTE_COOLDOWN_HOURS},
+    "both":  {"crate": "Rare Crate", "hunts": 10, "hunts_strong": 2, "every_hours": VOTE_COOLDOWN_HOURS},
 }
+
+
+def vote_hunts(site: str, one_hunt: float) -> float:
+    """How many of their own hunts a claim pays a player whose hunt pays this much."""
+    r = VOTE_REWARDS[site]
+    low = r.get("hunts_strong", r["hunts"])
+    return low + (r["hunts"] - low) * newness(one_hunt)
 
 
 def vote_reward(site: str, claims_today: int = 0) -> dict:
