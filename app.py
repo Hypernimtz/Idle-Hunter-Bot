@@ -1074,13 +1074,13 @@ def combat_heal(user_id: str) -> str:
         return f"{emoji('adhesive_bandage')} You have nothing to heal with."
     h = data[user_id]["health"]
     missing = effective_max_hp(user_id) - h["hp"]
-    fits = sorted((n for n in owned if HEALING_ITEMS[n]["heal"] >= missing), key=lambda n: HEALING_ITEMS[n]["heal"])
+    fits = sorted((n for n in owned if heal_amount(user_id, n) >= missing), key=lambda n: HEALING_ITEMS[n]["heal"])
     item = fits[0] if fits else max(owned, key=lambda n: HEALING_ITEMS[n]["heal"])
     inv[item] -= 1
     if inv[item] <= 0:
         del inv[item]
     before = h["hp"]
-    h["hp"] = min(effective_max_hp(user_id), h["hp"] + HEALING_ITEMS[item]["heal"])
+    h["hp"] = min(effective_max_hp(user_id), h["hp"] + heal_amount(user_id, item))
     return f"{emoji('adhesive_bandage')} You use a **{item}**: +{h['hp'] - before} HP. That was your turn."
 
 def ko_cooldown_left(user_id: str) -> int:
@@ -1267,6 +1267,78 @@ def tune_buy(user_id: str, tool: str, step: int, shown: int) -> str:
     d.setdefault("tool_tune", {})[tool] = step + 1
     mark_user_dirty(user_id)
     return f"{emoji('check_mark')} **Done!** Your {tool} pays **+{(step + 1) * TUNE_PCT}% money** now. You paid ◈ {price:,}."
+
+
+# ── UPGRADES ──  Coins make the hunter stronger for good: more HP, faster healing, better bandages, thicker skin. A use for coins
+# at every level, and a price in the player's own hunts like the tuning. d["body"] = {key: steps paid}, kept after a prestige.
+FEATURE_BODY = _flag("FEATURE_BODY")
+BODY_MIN_LEVEL = 10
+BODY = {   # key: (icon, name, what one step gives, how much a step is, what each step costs in own hunts)
+    "heart": ("hp", "Strong Heart", "max HP", 5, (40, 80, 140, 220, 320, 450, 650, 900)),
+    "rest":  ("idle_camp", "Fast Healer", "% faster healing over time", 10, (50, 120, 250, 500, 900)),
+    "medic": ("adhesive_bandage", "Field Medic", "% more HP from healing items", 6, (50, 120, 250, 500, 900)),
+    "skin":  ("fight_defend", "Thick Skin", "% less damage in animal and Mythical fights", 2, (80, 200, 400, 750, 1300)),
+}
+
+
+def body_steps(user_id: str, key: str) -> int:
+    return min(len(BODY[key][4]), max(0, int((data.get(user_id, {}).get("body") or {}).get(key, 0))))
+
+
+def body_bonus(user_id: str, key: str) -> int:
+    return body_steps(user_id, key) * BODY[key][3]
+
+
+def heal_amount(user_id: str, item: str) -> int:
+    """HP this healing item gives this player."""
+    return round(HEALING_ITEMS[item]["heal"] * (1 + body_bonus(user_id, "medic") / 100))
+
+
+def body_price(user_id: str, key: str) -> int:
+    """What the next step costs now, 0 when there is none."""
+    n, costs = body_steps(user_id, key), BODY[key][4]
+    return max(1, int(costs[n] * one_hunt_money(user_id))) if n < len(costs) else 0
+
+
+def _body_gives(key: str, steps: int) -> str:
+    _i, _n, what, per, _c = BODY[key]
+    return f"{'-' if key == 'skin' else '+'}{steps * per}{'' if what.startswith('%') else ' '}{what.replace(' less', '') if key == 'skin' else what}"
+
+
+def body_sections(user_id: str) -> list:
+    """The four upgrades with their Buy buttons, for the shop."""
+    d, out = data[user_id], []
+    young = d.get("level", 1) < BODY_MIN_LEVEL
+    for key, (icon, name, _what, _per, costs) in BODY.items():
+        n, price = body_steps(user_id, key), body_price(user_id, key)
+        lines = [f"{emoji(icon)} **{name}** · {'●' * n}{'○' * (len(costs) - n)}" + (f" · {_body_gives(key, n)}" if n else "")]
+        lines.append(f"-# Next step: {_body_gives(key, n + 1)} · ◈ {_shop_price_str(price)}" + (
+            f" · you need ◈ {_shop_price_str(price - d['money'])} more" if d["money"] < price else "") if price else f"-# {emoji('check_mark')} All steps done.")
+        label = "Done" if not price else f"Lv {BODY_MIN_LEVEL}" if young else "Buy"
+        out.append({"type": 9, "components": [{"type": 10, "content": "\n".join(lines)}],
+                    "accessory": {"type": 2, "style": 3 if label == "Buy" and d["money"] >= price else 2, "label": label,
+                                  "custom_id": f"shop:body_buy:{key}:{n}:{price}:{user_id}",
+                                  "disabled": label != "Buy" or d["money"] < price or not FEATURE_BODY}})
+    return out
+
+
+def body_buy(user_id: str, key: str, step: int, shown: int) -> str:
+    """Pay the step and the price that were on the screen. Only inside user_transaction. Returns what to say."""
+    if key not in BODY or not FEATURE_BODY or data[user_id].get("level", 1) < BODY_MIN_LEVEL:
+        return "That is closed right now."
+    now, before = body_price(user_id, key), effective_max_hp(user_id)
+    if not now or step != body_steps(user_id, key):
+        return f"{emoji('warning')} You have that step already. You paid nothing."
+    if shown <= 0 or now > shown * TUNE_DRIFT:
+        return f"{emoji('warning')} Your hunts pay more than before, so the price is new. You paid nothing yet."
+    price = min(shown, now)
+    if not spend_money(user_id, price, "health upgrade", f"{key} {step + 1}"):
+        return f"{emoji('cross_mark')} You need ◈ {price:,} for that."
+    data[user_id].setdefault("body", {})[key] = step + 1
+    if key == "heart" and data[user_id].get("health"):               # the new HP is there at once
+        data[user_id]["health"]["hp"] = min(effective_max_hp(user_id), data[user_id]["health"].get("hp", before) + effective_max_hp(user_id) - before)
+    mark_user_dirty(user_id)
+    return f"{emoji('check_mark')} **{BODY[key][1]}**: you have **{_body_gives(key, step + 1)}** now. You paid ◈ {price:,}."
 
 
 async def _tune_component(interaction, user_id: str, parts: list) -> None:
@@ -1465,6 +1537,7 @@ def refresh_health(user_id: str) -> int:
     elapsed = max(0.0, now - h.get("last_regen_ts", now))
     rate = (CAMP_HP_REGEN_PER_MIN if player_is_resting(user_id) else HP_REGEN_PER_MIN) * theme_regen_mult()   # Recovery Sunday
     rate *= 1 + trophy_effect_value(user_id, "hp_regen_pct") / 100   # Troll: Petrified Troll Nose
+    rate *= 1 + body_bonus(user_id, "rest") / 100                    # Fast Healer
     healed = int(elapsed / 60 * rate)
     if healed <= 0:
         return 0
@@ -2151,7 +2224,7 @@ def explore_keepsake_line(user_id: str) -> str:
     a region's field guide), souvenirs and discovery stamps from the Explore map, and Halloween candy."""
     d = data.get(user_id, {})
     lines = []
-    deco = [REGION_DECOR[b][0] for b in d.get("region_decor", []) if b in REGION_DECOR]
+    deco = [_uploaded_art.get(f"decor_{b}") or BIOME_EMOJIS.get(b) or REGION_DECOR[b][0] for b in d.get("region_decor", []) if b in REGION_DECOR]
     if deco:
         lines.append(f"{emoji('trophy')} **Region decorations:** " + " ".join(deco))
     souv = [next((i for i, n in _EX_SOUVENIRS.values() if n == sv), "🌿") for sv in d.get("explore_souvenirs", [])]
@@ -6949,7 +7022,7 @@ def trophy_slots_unlocked(user_id: str) -> int:
 
 def effective_max_hp(user_id: str) -> int:
     base = data[user_id].get("health", {}).get("max_hp", PLAYER_BASE_HP)
-    return int(base + trophy_effect_value(user_id, "max_hp_bonus"))
+    return int(base + trophy_effect_value(user_id, "max_hp_bonus") + body_bonus(user_id, "heart"))
 
 def _trophy_daily_use(user_id: str, key: str) -> bool:
     """Consume a once-per-day trophy proc (Hydra/Phoenix). Returns True the
@@ -12494,7 +12567,7 @@ def _ex_heal_item(user_id: str) -> str | None:
         return None
     hp, mx = player_hp(user_id)
     missing = mx - hp
-    fits = sorted((n for n in owned if HEALING_ITEMS[n]["heal"] >= missing), key=lambda n: HEALING_ITEMS[n]["heal"])
+    fits = sorted((n for n in owned if heal_amount(user_id, n) >= missing), key=lambda n: HEALING_ITEMS[n]["heal"])
     return fits[0] if fits else max(owned, key=lambda n: HEALING_ITEMS[n]["heal"])
 
 
@@ -12519,7 +12592,7 @@ def explore_heal(user_id: str) -> dict:
     if inv[item] <= 0:
         del inv[item]
     h = data[user_id]["health"]
-    h["hp"] = min(effective_max_hp(user_id), h["hp"] + HEALING_ITEMS[item]["heal"])
+    h["hp"] = min(effective_max_hp(user_id), h["hp"] + heal_amount(user_id, item))
     st["msg"] = f"{HEALING_ITEMS[item]['emoji']} You use a **{item}** (+{h['hp'] - hp} HP)."
     mark_user_dirty(user_id)
     return {"kind": "healed"}
@@ -13403,6 +13476,7 @@ def animal_fight_turn(user_id: str, action: str) -> dict:
     # ── the animal's move ──
     if move != "open" and stats["damage"][1] > 0:
         mdmg = R(*stats["damage"]) * ANIMAL_FIGHT_DMG * FIGHT_TELLS[move]["power"] * rep.get("taken", 1.0)
+        mdmg *= 1 - body_bonus(user_id, "skin") / 100
         mdmg = max(1, int(mdmg * (1 - item_buff_value(user_id, "iron_plating") / 100))) if mdmg > 0 else 0
         h["hp"] = max(0, h["hp"] - mdmg)
         log.append(_fight_taken_line(ico, action, move, mdmg))
@@ -14308,6 +14382,7 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
                 mdmg *= FIGHT_CLOSE_DMG
             mdmg *= 1 - trophy_effect_value(user_id, "incoming_dmg_pct") / 100      # Sea Serpent
             mdmg *= 1 - item_buff_value(user_id, "iron_plating") / 100              # Iron Plating
+            mdmg *= 1 - body_bonus(user_id, "skin") / 100                           # Thick Skin
             if not b.get("first_enemy_hit_done"):
                 mdmg *= 1 - trophy_effect_value(user_id, "first_enemy_hit_reduction_pct") / 100   # Yeti: Frost-Matted Pelt
                 b["first_enemy_hit_done"] = True
@@ -14429,7 +14504,7 @@ def myth_marks_line(user_id: str) -> str:
     if not FEATURE_MYTH_TRAIL or not n:
         return ""
     marks = " ".join(BIOME_EMOJIS.get(b, "") for b in myth_marks(user_id))
-    return f"{emoji('ghost')} **Mythicals beaten:** {n} of {len(MYTHIC_CREATURES)}" + (f" · all of {marks}" if marks else "")
+    return f"{emoji('ghost')} **Mythicals beaten:** {n} of {len(MYTHIC_CREATURES)}" + (f" · all of {marks}" if marks else "") + "\n"
 
 
 # ── the trail ──
@@ -16513,8 +16588,11 @@ def build_profile_components(user_id: str, display_name: str,
         now.append(f"{emoji('chart_with_upwards_trend')} Luck +{b['luck']:,g}% · Sell +{b['sell']:,g}% · XP +{b['xp']:,g}%")
     base, n = [], len(d.get("inv", []))
     if "tribe" in shown and (d.get("tribe") or (own and d.get("tribe_inv"))):
-        base.append(f"{TRIBE_EMOJIS['tribe']} " + (f"**{d['tribe']}**" if d.get("tribe") else
-                                                   f"Invited to **{d['tribe_inv']}** (see `/mail`)"))
+        td = tribe_data.get(d.get("tribe") or "") or {}
+        role = tribe_role_of(user_id, d["tribe"]) if td else ""
+        base.append(f"{_tribe_emblem(td) or TRIBE_EMOJIS['tribe']} " + (
+            f"Tribe **{d['tribe']}**" + (f" · {'Leader' if role == 'leader' else role.title()}" if role else "") + (f" · level {td.get('level', 1)}" if td else "")
+            if d.get("tribe") else f"Invited to the tribe **{d['tribe_inv']}** (see `/mail`)"))
     hunters = d.get("idle", {}).get("stacks", 0)
     if "camp" in shown and hunters:
         base.append(f"{emoji('idle_camp')} Camp: **{hunters}** hunter{'s' if hunters != 1 else ''}, "
@@ -18130,7 +18208,7 @@ def shop_first_tab(user_id: str) -> str:
     return "tools" if hunters_path_active(user_id) else "boosts"
 
 
-def build_shop_components(user_id: str, tab: str = "boosts") -> list:
+def build_shop_components(user_id: str, tab: str = "boosts", note: str = "") -> list:
     first = _onb_shop_components(user_id)        # the tutorial: one tool, one Buy button
     if first:
         return first
@@ -18147,6 +18225,8 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
         {"label": "Tools",    "emoji": emoji_partial('wrench'), "value": "tools",    "default": tab == "tools"},
         {"label": "Ammo",     "emoji": emoji_partial('diamond_small'), "value": "ammo",     "default": tab == "ammo"},
         {"label": "Healing",  "emoji": emoji_partial('adhesive_bandage'), "value": "healing",  "default": tab == "healing"},
+        *([{"label": "Upgrades", "emoji": emoji_partial('hp'), "value": "body", "default": tab == "body",
+            "description": "More HP, faster healing, less damage. For good."}] if FEATURE_BODY else []),
         {"label": "Items",    "emoji": emoji_partial('crate_sample'), "value": "items", "default": tab == "items"},
         {"label": "Vehicles", "emoji": emoji_partial('jeep'), "value": "vehicles", "default": tab == "vehicles"},
         *([{"label": "Banners and cards", "emoji": emoji_partial('look_shop'), "value": "looks",
@@ -18355,6 +18435,16 @@ def build_shop_components(user_id: str, tab: str = "boosts") -> list:
                  tab_dropdown,
                  {"type": 14, "divider": True, "spacing": 1},
                  *item_sections,
+                 _back_row(user_id)]
+
+    elif tab == "body":
+        comps = [{"type": 10, "content": f"{shop_header}\n{hp_status_line(user_id)}" + (f"\n\n{note}" if note else "")},
+                 {"type": 14, "divider": True, "spacing": 1},
+                 tab_dropdown,
+                 {"type": 14, "divider": True, "spacing": 1},
+                 *body_sections(user_id),
+                 {"type": 10, "content": "-# These make you stronger for good. **You keep them after a Prestige.** "
+                                         f"The price goes with what your own hunts pay.{'' if d.get('level', 1) >= BODY_MIN_LEVEL else f' They open at level {BODY_MIN_LEVEL}.'}"},
                  _back_row(user_id)]
 
     elif tab == "items":
@@ -19764,7 +19854,7 @@ _PRESTIGE_RESETS = ("Level and XP, money, personal and temporary boosts, tools, 
                     "animal records (catches and personal bests), total caught, travel, camp (hunters, upgrades, haul, place), crates and "
                     "materials, items and healing items, daily and weekly quests, HP and any live fight")
 _PRESTIGE_KEEPS = ("Gems, prestige bonus, badges, achievements, titles, tribe, special badges, lifetime stats, cosmetics, hunt history, "
-                   "trophies, tool tuning, season level, Field Guide (every animal you found, Explore stars and Mythicals), your best ever line")
+                   "trophies, tool tuning, health upgrades, season level, Field Guide (every animal you found, Explore stars and Mythicals), your best ever line")
 
 
 def prestige_faster(current: int) -> float:
@@ -23046,6 +23136,7 @@ async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = T
 
     init_user(user_id)
     data[user_id]["username"] = interaction.user.name
+    _note_face(interaction.user)
     init_ban_record(user_id)
     travel_tick(user_id)   # land the player if a trip finished while they were away
     craft_tick(user_id)    # collect any crystals finished while they were away
@@ -23112,15 +23203,18 @@ async def maybe_notify_maintenance(interaction: discord.Interaction, user_id: st
 
 def _notice_marks(user_id: str) -> tuple:
     d = data.get(user_id) or {}
-    return user_id in _maintenance_warned, len(d.get("inbox") or []), d.get("theme_notice_day"), d.get("_event_seen")
+    return user_id in _maintenance_warned, len(d.get("inbox") or []), d.get("theme_notice_day"), d.get("_event_seen"), d.get("tips_seen", {}).copy()
 
 
 async def _notices(interaction: discord.Interaction, user_id: str) -> None:
     """Where the bot isn't in the server, Discord allows only 5 messages for one press. There one notice is enough, the next
     ones come with the next command."""
     few = bool(getattr(interaction, "guild_id", None)) and not _bot_server()
-    for notify in (maybe_notify_maintenance, maybe_notify_inbox, maybe_notify_daily_theme, maybe_notify_event_start):
+    start = _notice_marks(user_id)
+    for notify in (maybe_notify_maintenance, maybe_notify_inbox, maybe_notify_daily_theme, maybe_notify_event_start, maybe_notify_command_tip):
         before = _notice_marks(user_id)
+        if notify is maybe_notify_command_tip and before != start:
+            return                                           # there was something to read already: this one waits for the next time
         await notify(interaction, user_id)
         if few and _notice_marks(user_id) != before:
             return
@@ -23132,6 +23226,54 @@ async def _notices_after(interaction: discord.Interaction, user_id: str) -> None
         await _notices(interaction, user_id)
     except Exception:
         logger.exception("late notices failed for %s", user_id)
+
+
+# ── "THIS WAS UPDATED" TIPS ──  The first time a player uses a command after it changed, a private card says what is new, once.
+# They come from pending_updates.json: an entry may have "tips": {"profile": "what is new", ...} and "tips_until": "2027-01-27".
+# The newest entry with a tip for a command counts. d["tips_seen"] = {command: key of the update}. New players get none: for them
+# everything is new.
+_command_tips: dict[str, dict] = {}          # command -> {"key", "title", "text"}
+FEATURE_UPDATE_TIPS = _flag("FEATURE_UPDATE_TIPS")
+
+
+def load_command_tips() -> dict:
+    """{command: the newest tip about it that is still fresh}."""
+    try:
+        with open(PENDING_UPDATES_FILE, "r", encoding="utf-8") as f:
+            entries = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    tips, today = {}, today_utc()
+    for e in entries if isinstance(entries, list) else []:
+        for cmd, text in (e.get("tips") or {}).items():
+            if str(e.get("tips_until", "")) >= today:
+                tips[cmd] = {"key": str(e.get("key", "")), "title": str(e.get("title", "")), "text": str(text)[:900]}
+    return tips
+
+
+def _used_command(interaction) -> str:
+    """The command this press belongs to: /profile, or a menu button that opens the same screen. "" for everything else."""
+    if interaction.type == discord.InteractionType.application_command:
+        return (getattr(getattr(interaction, "command", None), "qualified_name", "") or "").split(" ")[0]
+    p = str((interaction.data or {}).get("custom_id", "")).split(":")
+    return p[1].split("_")[0] if p[0] == "nav" and len(p) > 2 else ""
+
+
+async def maybe_notify_command_tip(interaction: discord.Interaction, user_id: str) -> None:
+    d, cmd = data.get(user_id), _used_command(interaction)
+    tip = _command_tips.get(cmd)
+    if not (FEATURE_UPDATE_TIPS and tip and d) or not interaction.response.is_done() or (d.get("tips_seen") or {}).get(cmd) == tip["key"]:
+        return
+    d.setdefault("tips_seen", {})[cmd] = tip["key"]
+    mark_user_dirty(user_id)
+    if is_beginner(user_id) or onboarding_active(user_id):
+        return
+    try:
+        await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
+            {"type": 10, "content": f"### {emoji('sparkles')} `/{cmd}` was updated\n{tip['text']}\n-# You see this once. All news: `/updates`."}]}],
+            ephemeral=True)
+    except Exception:
+        pass
 
 
 async def maybe_notify_event_start(interaction: discord.Interaction, user_id: str) -> None:
@@ -26000,6 +26142,12 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if parts[1] == "tool_noop":
             return
 
+        if parts[1] == "body_buy":
+            async with user_transaction(owner_id):
+                note = body_buy(owner_id, parts[2], int(parts[3]), int(parts[4]))
+            await smart_update_v2(interaction, build_shop_components(owner_id, "body", note))
+            return
+
         if parts[1] in ("tune", "tune_pay"):
             await _tune_component(interaction, owner_id, parts)
             return
@@ -28797,6 +28945,7 @@ async def profile_cmd(interaction: discord.Interaction, user: discord.User = Non
         return
     init_user(target_id)
     data[target_id]["_display_name"] = target.display_name
+    _note_face(target)
     vid = None if target_id == viewer_id else viewer_id
     await profile_show(interaction, target_id, target.display_name, vid, new=True, editor=editor and vid is None)
     await check_everything(interaction, viewer_id)
@@ -32336,7 +32485,7 @@ async def _use_healing_item_and_show(interaction: discord.Interaction, user_id: 
             del inv[item_name]
         h = data[user_id]["health"]
         before = h["hp"]
-        h["hp"] = min(effective_max_hp(user_id), h["hp"] + HEALING_ITEMS[item_name]["heal"])
+        h["hp"] = min(effective_max_hp(user_id), h["hp"] + heal_amount(user_id, item_name))
         healed = h["hp"] - before
         new_hp, new_mx = h["hp"], effective_max_hp(user_id)
     ico = emoji("hp")
@@ -36075,12 +36224,14 @@ _SW_INFO: dict[str, tuple[str, str, str, str]] = {
     "FEATURE_HOLIDAYS":         ("reward", "Christmas and New Year", "They don't start by themselves. A running event goes on.", ""),
     "FEATURE_EVENT_CARRY":      ("reward", "Story events: choices count later", "A choice has no effect on later scenes.", ""),
     "FEATURE_QUIET_CHAT":       ("screen", "Quiet chat", "Menu, help and settings are public again.", ""),
+    "FEATURE_UPDATE_TIPS":      ("screen", "Tips about updates", "No private card when a command has changed.", ""),
     "FEATURE_RETURN_CARD":      ("screen", "Welcome back line", "No line about what waits after a day away.", ""),
     "FEATURE_REMIND_ME":        ("screen", "Vote reminders", "No Remind me buttons, no vote DMs. Daily reminders that are on go on.", ""),
     "FEATURE_GUILD_WELCOME":    ("screen", "Hello card in a new server", "The bot says nothing when it is added.", ""),
     "FEATURE_OWNER_SCREEN":     ("screen", "For server owners", "The button is gone.", ""),
     "FEATURE_MYTH_TRAIL":       ("hunt", "Mythical trail", "No new trails. A paid trail waits and still counts play time. Firsts do not count.", ""),
     "FEATURE_TEAM_BOSS":        ("social", "Team Hunt: Mythical", "No new Mythical on field 3. One that is there stays.", ""),
+    "FEATURE_BODY":             ("reward", "Health upgrades", "Nobody can buy a step. Bought steps keep working.", ""),
     "FEATURE_TUNE":             ("reward", "Tool tuning", "Nobody can buy a step. Bought steps keep working.", ""),
     "FEATURE_TOOL_LADDER":      ("reward", "Gem tools need the Gravity Trap", "Everybody can buy the gem tools.", ""),
     "FEATURE_PICTURES":         ("screen", "Pictures and look shop", "Text instead of pictures, no look shop. Bought looks are kept.", ""),
@@ -41462,6 +41613,7 @@ async def on_ready():
     # Changelog entries shipped with this deploy (idempotent — keyed, so a reconnect
     # or restart never posts the same one twice).
     try:
+        _command_tips.update(load_command_tips())
         for _pu in post_pending_updates():
             print(f"📣 Posted shipped update {_pu.get('key')} (v{_pu.get('version', '?')}).")
     except Exception as e:
@@ -41603,7 +41755,7 @@ def _pic_id(spec: dict) -> str:
 async def _pic_fetch(refs) -> None:
     """Load the art of these custom emoji once. A failed one is tried again after a minute; a plain emoji has no art."""
     now = time.time()
-    todo = [(r, u) for r in dict.fromkeys(refs) if r not in _pic_art and now - _pic_art_tried.get(r, 0) > 60 and (u := _emoji_cdn_url(r, size=128))]
+    todo = [(r, u) for r in dict.fromkeys(refs) if r not in _pic_art and now - _pic_art_tried.get(r, 0) > 60 and (u := r if r.startswith("https://cdn.discordapp.com/") else _emoji_cdn_url(r, size=128))]
     if not todo:
         return
     if len(_pic_art_tried) > 500:
@@ -41861,14 +42013,46 @@ def _card_facts(user_id: str, name: str, **wear) -> tuple:
     spec = {"card": 1, **{k: wear.get(k) or look_on(user_id, k) for k in looks.KINDS}, "name": name, "spare": get_username(user_id),
             "title": d.get("equipped_title") or "" if "title" in shown else "", "level": d.get("level", 1), "prestige": d.get("prestige", 0),
             "animal": fav if fav in ANIMAL_DATA else "", "stats": stats[:4]}
+    td = tribe_data.get(d.get("tribe") or "") if "tribe" in shown else None
+    if td:
+        spec.update(tribe=d["tribe"], emblem=_tribe_emblem(td), tribe_color=_tribe_accent(user_id, td))
     if not wear.get("banner") and (bg := d.get("bg") or {}).get("v") and bg.get("ok"):
         spec["bg"] = [user_id, bg["v"]]
     return spec, re.findall(r"<a?:\w+:\d+>", feat)[:8]
 
 
+_faces: _OrderedDict = _OrderedDict()                     # player -> the address of their Discord picture (only in memory)
+
+
+def _note_face(user) -> None:
+    try:
+        _faces[str(user.id)] = str(user.display_avatar.with_size(128).with_format("png").url)
+        _faces.move_to_end(str(user.id))
+        while len(_faces) > 3000:
+            _faces.popitem(last=False)
+    except Exception:
+        pass                                             # no picture: the card shows the favorite animal
+
+
+async def _face_of(user_id: str) -> str:
+    """The player's picture, loaded and in _pic_art under its address, or ""."""
+    if user_id not in _faces and user_id.isdigit():
+        try:
+            _note_face(bot.get_user(int(user_id)) or await asyncio.wait_for(bot.fetch_user(int(user_id)), 2))
+        except Exception:
+            _faces[user_id] = ""
+    url = _faces.get(user_id, "")
+    if url:
+        await _pic_fetch([url])
+    return url if url in _pic_art else ""
+
+
 async def _card_png(user_id: str, name: str, **wear) -> bytes | None:
     spec, icons = _card_facts(user_id, name, **wear)
     spec["icons"] = icons
+    face = await _face_of(user_id)
+    if face:
+        spec["face"] = face
     bg = None
     if spec.get("bg") and _pic_id(spec) not in _pics:
         try:
@@ -41877,13 +42061,21 @@ async def _card_png(user_id: str, name: str, **wear) -> bytes | None:
             logger.exception("a background could not be read")
         if bg is None:                                             # then the banner, and not kept as the card with a background
             del spec["bg"]
-    star = re.findall(r"<a?:\w+:\d+>", emoji("prestige")) if spec["prestige"] else []       # fetched with the badges, drawn in the corner
-    return await _pic_make(spec, lambda s, art, b=(): _card_draw(s, art, b, star, bg), animal=spec["animal"], badges=icons + star)
+    marks = _card_marks(spec)                                      # fetched with the badges, drawn in their own places
+    return await _pic_make(spec, lambda s, art, b=(): _card_draw(s, art, b, marks, bg), animal="" if face else spec["animal"], ref=face,
+                           badges=icons + marks)
 
 
-def _card_draw(spec: dict, art, icons, star: list, bg: bytes | None) -> bytes:
-    mark = _pic_art.get(star[0]) if star else None
-    return looks.card_png(spec, art, [i for i in icons if i is not mark], bg, mark)
+def _card_marks(spec: dict) -> list:
+    """The pictures with their own place on the card: the prestige sign and the tribe's emblem (custom emoji only)."""
+    return [*(re.findall(r"<a?:\w+:\d+>", emoji("prestige"))[:1] if spec["prestige"] else []), *re.findall(r"<a?:\w+:\d+>", spec.get("emblem", ""))[:1]]
+
+
+def _card_draw(spec: dict, art, icons, marks: list, bg: bytes | None) -> bytes:
+    pics = {r: _pic_art[r] for r in marks if r in _pic_art}
+    emblem = pics.get(spec.get("emblem"))
+    star = next((v for r, v in pics.items() if r != spec.get("emblem")), None)
+    return looks.card_png(spec, art, [i for i in icons if not any(i is v for v in pics.values())], bg, star, emblem)
 
 
 # ── A background of your own ──
@@ -41977,9 +42169,9 @@ async def background_sent(interaction) -> None:
     await profile_show(interaction, uid, interaction.user.display_name, editor=True)
     spec, icons = _card_facts(uid, interaction.user.display_name)
     try:                                                           # how it will look, for the player only
-        art = _ex_sprites.get(spec["animal"])
-        star = re.findall(r"<a?:\w+:\d+>", emoji("prestige"))
-        png = await asyncio.to_thread(_card_draw, spec, art, [_pic_art[b] for b in icons if b in _pic_art], star, jpeg)
+        spec["face"] = await _face_of(uid)
+        art = _pic_art.get(spec["face"]) or _ex_sprites.get(spec["animal"])
+        png = await asyncio.to_thread(_card_draw, spec, art, [_pic_art[b] for b in icons if b in _pic_art], _card_marks(spec), jpeg)
         await _send_png_panel(interaction, [{"type": 17, "accent_color": _accent(uid), "spoiler": False, "components": [
             {"type": 10, "content": f"### {emoji('palette')} Your background\nThis is how your card will look. Only you see this. The team looks at the picture "
                                     "first, then everybody can see it. You get a message."},

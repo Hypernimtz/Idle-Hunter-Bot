@@ -822,10 +822,11 @@ def _line(d, x: float, y: float, text: str, width: float, sizes, fill, shadow=No
     return w
 
 
-def card_png(p: dict, art=None, badges=(), bg: bytes | None = None, star=None) -> bytes:
+def card_png(p: dict, art=None, badges=(), bg: bytes | None = None, star=None, emblem=None) -> bytes:
     """The picture on /profile, in pixel art. p: banner, style, frame (keys of LOOKS), name, spare, title, level, animal (the
     favorite, or ""), stats [(number, word), ...] at most 4. badges: RGBA pictures. bg: the player's own background (what
-    fit_background made), which then fills the whole card. p["prestige"] and star (its picture): the sign under the animal."""
+    fit_background made), which then fills the whole card. p["prestige"] and star (its picture): the sign under the picture.
+    p["face"]: art is the player's own Discord picture. p["tribe"], p["tribe_color"] and emblem (its picture): the flag."""
     w, h = CARD_W, CARD_H
     st = LOOKS.get(p.get("style")) or {}
     back, box, ink, soft, hot = (_rgb(c) for c in (st.get("colors") or LOOKS["night"]["colors"]))
@@ -847,11 +848,17 @@ def card_png(p: dict, art=None, badges=(), bg: bytes | None = None, star=None) -
         d.rectangle([0, BANNER_H, w, h], fill=back + (196,))
     d.rectangle([0, BANNER_H - 4, w, BANNER_H + 7], fill=night)
     d.rectangle([0, BANNER_H, w, BANNER_H + 3], fill=hot)
-    # the favorite animal in its window
+    # the player's own picture in its window (without one: the favorite animal)
     x0, y0, side = 32, BANNER_H - 84, 176
     _block(d, x0, y0, x0 + side, y0 + side, hot, night)
     _block(d, x0 + 8, y0 + 8, x0 + side - 8, y0 + side - 8, box, night)
-    if art is not None:
+    if art is not None and p.get("face"):
+        q = min(art.size)
+        pic = art.convert("RGBA").crop(((art.width - q) // 2, (art.height - q) // 2, (art.width + q) // 2, (art.height + q) // 2))
+        pic = Image.alpha_composite(Image.new("RGBA", pic.size, box + (255,)), pic).convert("RGB").resize((40, 40), Image.Resampling.BOX)
+        pic = pic.quantize(40, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE).convert("RGB").resize((160, 160), Image.Resampling.NEAREST)
+        im.paste(pic, (x0 + 8, y0 + 8))
+    elif art is not None:
         pic = _pix_art(art, 144)
         im.paste(pic, (x0 + (side - pic.width) // 2, y0 + (side - pic.height) // 2), pic)
     else:
@@ -869,6 +876,15 @@ def card_png(p: dict, art=None, badges=(), bg: bytes | None = None, star=None) -
         else:
             _sign(d, x1 + 18, y1 + 11, "star", 3, hot, hot, hot)
         _pix(d, x1 + 62, y1 + 12, many, 3, (255, 255, 255), None)
+    if p.get("tribe"):                                             # the tribe's flag, up on the banner
+        t = _plain(p["tribe"])[:18] or "TRIBE"
+        tw, x1 = _pix_w(t, 3) + (72 if emblem is not None else 32), w - 32
+        _block(d, x1 - tw, 28, x1, 80, _rgb(p.get("tribe_color", 0x5FD38D)), night)
+        _block(d, x1 - tw + 8, 36, x1 - 8, 72, night)
+        if emblem is not None:
+            s = _art(emblem, 42)
+            im.paste(s, (x1 - tw + 32 - s.width // 2, 54 - s.height // 2), s)
+        _pix(d, x1 - 16 - _pix_w(t, 3), 44, t, 3, (255, 255, 255), None)
     # level, name, title
     lv = f"LEVEL {int(p.get('level', 1)):,}"
     lw = _pix_w(lv, 3) + 24

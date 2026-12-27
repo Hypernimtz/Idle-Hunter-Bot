@@ -463,5 +463,19 @@
     "key": "2026-12-christmas-and-new-year",
     "title": "Christmas and New Year are here!",
     "message": "• 🎄 **Christmas in the Wilds** is on until December 31. It snows everywhere, and the whole game decorates **one big tree**. Hunt to find ornaments, pick a color and hang them. You see everybody's ornaments in the picture in `/events`.\n• 🎁 Open **one present a day**, and be a **Secret Santa**: a random hunter gets a present and never finds out who sent it.\n• 🎆 **New Year** starts by itself on December 31. Launch rockets together until the big year lights up, send a New Year wish, and keep your **resolution**.\n• Both have titles, a badge, keepsakes, a chest and their own **profile banner**.\n• **New pictures:** 11 animals have their own art now, and so do the tribe emblems, the souvenirs and the event badges."
+  },
+  {
+    "key": "2026-12-health-upgrades",
+    "title": "Health upgrades and your own picture",
+    "message": "• ❤️ **Upgrades** in `/shop`: spend coins to get stronger for good. More HP, faster healing, better bandages, and less damage in fights. You keep them after a Prestige.\n• `/profile`: your card shows **your own Discord picture** now, and the flag of your **tribe**. The tribe line tells your role and the tribe's level.\n• Region decorations have real pictures now.\n• When a command changes, you see once what is new, right when you use it. Only you see it.",
+    "tips_until": "2027-01-31",
+    "tips": {
+      "profile": "• Your card shows your own Discord picture and your tribe's flag.\n• `/profile editor:True` lets you pick what others see, write a bio and upload **your own background**.",
+      "shop": "• New page **Upgrades**: more HP, faster healing and less damage in fights, for good. Paid with coins.\n• **Banners and cards** changes how your profile picture looks.",
+      "daily": "• The daily is a plain reward again: money, a crate and a gift you pick. It pays the same as before.",
+      "use": "• Open all crates at once: pick a crate and write `all` as the quantity, or press **Open All**.",
+      "tribe": "• The emblems have new pictures.\n• If a leader does not play for two months, the bot asks them if they still want to lead. Without an answer the next officer takes over.",
+      "world": "• Catch a Rare animal or better and you hold that region in your server for the day. Look for the crown."
+    }
   }
 ]
