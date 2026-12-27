@@ -110,7 +110,8 @@ def test_the_panel_fits_on_every_day_and_for_everybody():
                         assert len(ids) == len(set(ids)) and app._panel_text_len(comps) <= 4000, (key, day, lvl)
                         assert _count(comps) + 2 <= 40, (key, day, lvl, _count(comps))
                         assert sp["name"] in json.dumps(comps, ensure_ascii=False)
-                    assert f"ev3:hol:use-red:{U}" in ids and f"ev3:hol:send:{U}" in ids
+                    sub = app._hol_sub(sp)
+                    assert f"ev3:{sub}:use-red:{U}" in ids and f"ev3:{sub}:send:{U}" in ids
     finally:
         app.current_theme = real
         app.stop_active_event()
@@ -221,6 +222,100 @@ def test_wrapping_a_present_and_the_thank_you():
         app.stop_active_event()
 
 
+def test_the_end_hands_over_what_was_earned_and_a_restart_gives_no_second_chest():
+    for natural in (True, False):
+        ev, sp = _start()
+        d, b = app.data[U], tt._mk_user(B, level=20)
+        for u, hung, carry in ((U, 17, 5), (B, 0, 3)):
+            app._ev3_st(u).update(hung=hung, carry=carry, prog=hung, claimed=["rw10"])
+        crates = (d.get("crate_inv") or {}).get("Rare Crate", 0)
+        if natural:
+            ev["ends_ts"] = app.time.time() - 1
+            assert app.get_active_event() is None
+        else:
+            app.stop_active_event()
+        note = d["inbox"][-1]["t"]
+        assert d["crate_inv"]["Rare Crate"] == crates + 1 and "22" in note and "Rare Crate" in note and len(note) < 300
+        assert not b.get("inbox") and not (b.get("crate_inv") or {}).get("Rare Crate")                       # never took part: no message
+        app.start_event("christmas")                                                                       # an admin starts it again
+        app._ev3_st(U)["hung"] = 25
+        assert "already" in app._hol_chest(U, app.get_active_event(), sp)["msg"] and d["crate_inv"]["Rare Crate"] == crates + 1
+        app.stop_active_event()
+        assert d["crate_inv"]["Rare Crate"] == crates + 1
+
+
+def test_a_full_bag_gets_something_that_fits_and_never_money():
+    ev, sp = _start()
+    d = app.data[U]
+    d["items"] = {i: 10 for i in sp["items"] if i not in app.HEALING_ITEMS}
+    d["healing_inv"], money = {}, d["money"]
+    msg = app._hol_gift(U, ev, sp)["msg"]
+    assert "**Bandage**" in msg and d["healing_inv"] == {"Bandage": 1} and d["money"] == money
+    b = tt._mk_user(B, level=20)
+    b["_last_hunt_ts"], b["items"] = app.time.time(), dict(d["items"])
+    out = run(app._hol_send(U, ev, sp, 2, 0))["msg"]
+    assert "no room for another Smoke Bomb" in out and "Bandage" in b["inbox"][-1]["t"] and b["healing_inv"] == {"Bandage": 1}
+    app.stop_active_event()
+
+
+def test_two_santas_and_one_hunter_the_second_finds_somebody_else():
+    ev, sp = _start()
+    for u in (B, "x3"):
+        tt._mk_user(u, level=20)["_last_hunt_ts"] = app.time.time()
+    app._hol_receiver(U, ev)
+    first = app._ev3_daily(U, ev)["to"]
+    app.data[first]["_present_day"] = app._hol_day(ev)                                    # somebody was faster
+    other = ({B, "x3"} - {first}).pop()
+    assert app.get_username(other) in run(app._hol_send(U, ev, sp))["msg"] and app.data[other]["inbox"]
+    app.stop_active_event()
+
+
+def test_old_messages_and_finds_nobody_sees():
+    import test_races as tr
+    ev, sp = _start("newyear")
+    d = tt._mk_user("7001", level=30)
+    d["onboarding_step"] = "done"
+    real_png = app._send_png_panel
+
+    async def no_png(*a, **k):
+        return None
+    app._send_png_panel = no_png
+    with tr.Harness() as h:
+        app._ev3_st("7001").update(carry=3, welcome=True)
+        run(app._dispatch_component(tr.FakeInteraction("7001", "ev3:hol:use-red:7001")))
+        assert app._ev3_st("7001")["carry"] == 3
+        app._ev3_st("7001").update(tok=60, prog=60)
+        for cid in ("ev3:buy:0:7001", "ev3:buy:0-christmas:7001"):
+            run(app._dispatch_component(tr.FakeInteraction("7001", cid)))
+            assert not app._ev3_st("7001")["bought"] and "older event" in json.dumps(h.panels[-1])
+        run(app._dispatch_component(tr.FakeInteraction("7001", "ev3:buy:0-newyear:7001")))
+        assert app._ev3_st("7001")["bought"] == [0]
+    app._send_png_panel = real_png
+    real = app.random.random
+    app.random.random = lambda: 0.0
+    try:
+        run(app._ev3_activity("7001", "hunt"))                                             # a team hunt: no card to write on
+    finally:
+        app.random.random = real
+    assert app._ev3_st("7001")["untold"] == 1 and "team hunt" in json.dumps(app._build_ev3_panel("7001", ev, sp))
+    app.stop_active_event()
+
+
+def test_the_picture_takes_the_place_of_thinking():
+    """The next private note must not delete the panel: the mark of the public "thinking" is used up by the picture."""
+    import test_races as tr
+    it = tr.FakeInteraction("7001", "x")
+    it.extras, it.token, it.application_id = {"public_wait": True}, "t", 1
+    it.response.is_done = lambda: True
+
+    class Http:
+        async def request(self, *a, **k):
+            return {"id": "5"}
+    it.client = type("C", (), {"http": Http()})()
+    run(app._send_png_panel(it, [{"type": 17, "components": [{"type": 10, "content": "x"}]}], b"png", "a.png", new=True))
+    assert not it.extras.get("public_wait")
+
+
 def test_a_new_title_is_a_private_message():
     ev, sp = _start()
     d = app.data[U]
@@ -232,11 +327,12 @@ def test_a_new_title_is_a_private_message():
 
 def test_a_kept_resolution_and_midnight():
     ev, sp = _start("newyear")
-    assert "Be kind" in app._hol_resolve(U, sp, "kind")["msg"] and "already" in app._hol_resolve(U, sp, "hunt")["msg"]
-    for _ in range(3):
+    assert "Never miss" in app._hol_resolve(U, sp, "early")["msg"] and "Be kind" in app._hol_resolve(U, sp, "kind")["msg"]      # you may change it
+    for _ in range(2):
         app._ev3_daily(U, ev).pop("sent", None)
         out = run(app._hol_send(U, ev, sp))
     assert "kept your resolution" in "".join(out["lines"]) and "resolution_page" in app.data[U]["keepsakes"]
+    assert "already" in app._hol_resolve(U, sp, "hunt")["msg"]                                                                # ... until it is kept
     st = app._ev3_st(U)
     with _At("2026-12-31T23:00"):
         ev["ends_ts"] = app.time.time() + 9e5
@@ -333,7 +429,7 @@ def test_every_button_answers_and_the_picture_comes_along():
         assert png[:4] == b"\x89PNG" and comps[0]["components"][0]["type"] == 12
         sent.append((fname, new, ephemeral))
     real, app._send_png_panel = app._send_png_panel, png_panel
-    ids = ["ev3:open", "ev3:hol:use-red", "ev3:hol:gift", "ev3:hol:chest", "ev3:hol:res-hunt", "ev3:hol:nonsense", "nav:events",
+    ids = ["ev3:open", "ev3:hny:use-red", "ev3:hny:gift", "ev3:hny:chest", "ev3:hny:res-hunt", "ev3:hny:nonsense", "nav:events",
            "announce:events:open"]
     try:
         with tr.Harness():

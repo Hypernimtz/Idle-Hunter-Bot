@@ -632,7 +632,7 @@ HOLIDAY_SPECS = {
         _s(40, "A Song at Night", "Somebody starts to sing at the fire, very badly. Somebody else joins in. Far away in the dark, "
                                   "the wolves take the second voice. They are much better."),
         _s(60, "Silent Night", "At midnight all ornaments shine at once. For one moment every animal in the Wilds stands still and looks up. "
-                               "The next morning one present is left under the tree. It has your name on it."),
+                               "The next morning a small snow globe stands under the tree. It has your name on it."),
     ],
     "rewards": [(10, {"title": "Tree Trimmer"}), (25, {"keepsake": "candy_cane"}), (40, {"badge": "event_christmas"}),
                 (60, {"keepsake": "snow_globe"})],
@@ -662,8 +662,8 @@ HOLIDAY_SPECS = {
     "stages": [(0, "A dark sky"), (25, "The first lights"), (50, "Half the sky shines"), (75, "Almost there"), (100, f"Happy New Year {NEW_YEAR}!")],
     "goal_per_player": 15, "goal_min_players": 6,
     # key: (button, what to do, which activity counts, how often)
-    "resolutions": {"hunt": ("Hunt more", "Hunt 60 times", "hunt", 60), "brave": ("Be brave", "Win 5 fights", "fight", 5),
-                    "kind": ("Be kind", "Send 3 New Year wishes", "wish", 3)},
+    "resolutions": {"hunt": ("Hunt more", "Hunt 60 times", "hunt", 60), "early": ("Never miss a day", "Open the lucky bag on 2 days", "gift", 2),
+                    "kind": ("Be kind", "Send 2 New Year wishes", "wish", 2)},
     "resolution_pays": ("resolution_page", 6),
     "midnight_things": 5,
     "intro": ("\"One rocket each,\" says Ione. \"We are professionals.\" Behind her, Pip pulls a tent off something very large. "
