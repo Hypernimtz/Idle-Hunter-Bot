@@ -1683,9 +1683,9 @@ def test_finishing_a_region_gives_a_profile_decoration_once():
     d["explore_record"][gd.BIOME_ANIMALS["village"][-1]] = 1
     got = app._grant_region_decor(U, "village")
     assert "Village Banner" in got and d["region_decor"] == ["village"]
-    assert app._grant_region_decor(U, "village") == "" and "🏡" in app.explore_keepsake_line(U)
+    assert app._grant_region_decor(U, "village") == "" and gd.BIOME_EMOJIS["village"] in app.explore_keepsake_line(U)
     assert "Region decorations:" in app.explore_keepsake_line(U)                  # labeled, never a bare row of emoji
-    assert "🏡" in json.dumps(app.build_profile_components(U, "Tester"), ensure_ascii=False)
+    assert gd.BIOME_EMOJIS["village"] in got and gd.BIOME_EMOJIS["village"] in json.dumps(app.build_profile_components(U, "Tester"), ensure_ascii=False)
 
 
 def test_the_camp_uses_your_best_owned_tool_not_the_one_in_your_hand():

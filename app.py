@@ -2119,6 +2119,11 @@ REGION_DECOR = {
 }
 
 
+def _decor_icon(biome: str) -> str:
+    """The decoration's own picture decor_<region> once it is uploaded, until then the region's icon."""
+    return _uploaded_art.get(f"decor_{biome}") or BIOME_EMOJIS.get(biome) or REGION_DECOR[biome][0]
+
+
 def _grant_region_decor(user_id: str, biome: str) -> str:
     """Finish every species of a region and it leaves a decoration on your profile. Returns '🌳 Forest Wreath' the
     moment it is earned, else ''."""
@@ -2130,8 +2135,7 @@ def _grant_region_decor(user_id: str, biome: str) -> str:
         return ""
     owned.append(biome)
     mark_user_dirty(user_id)
-    ico, name = REGION_DECOR[biome]
-    return f"{ico} **{name}**"
+    return f"{_decor_icon(biome)} **{REGION_DECOR[biome][1]}**"
 
 
 def region_found(user_id: str, biome: str, new: list) -> str:
@@ -2223,7 +2227,7 @@ def explore_keepsake_line(user_id: str) -> str:
     a region's field guide), souvenirs and discovery stamps from the Explore map, and Halloween candy."""
     d = data.get(user_id, {})
     lines = []
-    deco = [_uploaded_art.get(f"decor_{b}") or BIOME_EMOJIS.get(b) or REGION_DECOR[b][0] for b in d.get("region_decor", []) if b in REGION_DECOR]
+    deco = [_decor_icon(b) for b in d.get("region_decor", []) if b in REGION_DECOR]
     if deco:
         lines.append(f"{emoji('trophy')} **Region decorations:** " + " ".join(deco))
     souv = [next((i for i, n in _EX_SOUVENIRS.values() if n == sv), "🌿") for sv in d.get("explore_souvenirs", [])]
