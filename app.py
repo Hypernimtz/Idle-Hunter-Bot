@@ -23445,9 +23445,9 @@ def load_command_tips() -> dict:
 
 def _used_command(interaction) -> str:
     """The command this press belongs to: /profile, or a menu button that opens the same screen. "" for everything else."""
-    if interaction.type == discord.InteractionType.application_command:
+    if getattr(interaction, "type", None) == discord.InteractionType.application_command:
         return (getattr(getattr(interaction, "command", None), "qualified_name", "") or "").split(" ")[0]
-    p = str((interaction.data or {}).get("custom_id", "")).split(":")
+    p = str((getattr(interaction, "data", None) or {}).get("custom_id", "")).split(":")
     return p[1].split("_")[0] if p[0] == "nav" and len(p) > 2 else ""
 
 
