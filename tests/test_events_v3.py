@@ -995,7 +995,7 @@ def test_info_has_story_and_event_pages_for_every_chapter_and_theme():
         for key, label in app._info_entries(cat):
             header, blurb, body, img = app._info_render(cat, key)
             assert header and body and len(body) < 3800, (cat, key)
-    assert len(app._info_entries("story")) == 17 and len(app._info_entries("events")) == 1 + 15 + 7
+    assert len(app._info_entries("story")) == 17 and len(app._info_entries("events")) == 1 + 2 + 15 + 7
     assert len(app._info_entries("events")) <= 25
     assert app._info_resolve("story", "meteor") == "meteor" and app._info_resolve("events", "Rampage") == "theme:rampage"         or app._info_resolve("events", "theme:rampage") == "theme:rampage"
 

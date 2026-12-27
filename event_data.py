@@ -13,6 +13,8 @@ DESIGN RULES (every event follows them):
     one capped crate).
   * Rewards are titles, badges, keepsakes (profile decorations) and story chapters.
 """
+import datetime as _dt
+
 
 # ════════════════════════════════════════════════════════════════
 #  THE STORY  ·  "The Hollow Star"
@@ -57,6 +59,13 @@ KEEPSAKES = {
     "plaster_cast":      ("🐾", "Plaster Cast",        "A perfect print of something that shouldn't exist."),
     "bounty_poster":     ("📜", "Bounty Poster",       "Still smells of wet ink."),
     "magnifier":         ("🔍", "Detective's Loupe",   "Everyone looked guilty through it."),
+    "candy_cane":        ("🍬", "Candy Cane",          "Red and white. Nobody eats it, it is too pretty."),
+    "snow_globe":        ("🔮", "Snow Globe",          "The whole camp fits in it. If you look closely, somebody waves."),
+    "reindeer_bell":     ("🔔", "Reindeer Bell",       "Rings when it snows. Even indoors."),
+    "party_hat":         ("🥳", "Party Hat",           "It fell in the punch once. Still good."),
+    "golden_rocket":     ("🎇", "Golden Rocket",       "Never launched. You are saving it."),
+    "resolution_page":   ("📝", "Kept Resolution",     "You said it, and you did it."),
+    "paper_lantern":     ("🏮", "Paper Lantern",       "It carried a wish over the lake."),
     "ember_bundle":      ("🔥", "Festival Ember",      "Never quite goes out."),
     "arrow_trophy":      ("🏹", "Tournament Arrow",    "Gold-tipped. Entirely ceremonial."),
     "sealed_tag":        ("🏷️", "Quartermaster's Tag", "Handwriting nobody recognizes."),
@@ -87,6 +96,8 @@ EVENT_BADGES = {
     "event_relay":       ("Baton Bearer",     "RLY", "🚩", "Carried the beacon for the tribe."),
     "event_conquest":    ("Banner Bearer",    "CON", "🏴", "Fought for the outposts."),
     "event_rampage":     ("Colossus Breaker", "COL", "📯", "Helped bring down a Colossus husk."),
+    "event_christmas":   ("Tree Keeper",      "XMS", "🎄", "Helped decorate the big Christmas tree of the Wilds."),
+    "event_newyear":     ("New Year Hunter",  "NYR", "🎆", "Lit up the sky for the new year."),
     "season_newborn":    ("Newborn",          "NEW", "🐣", "Finished the first season: the Season of the Newborn."),
 }
 
@@ -558,6 +569,116 @@ EVENT_SPECS = {
 # Events that hit every region at once get the full 13; this is the canonical region order.
 STORY_ORDER = ["meteor", "fog", "admin_404", "cartographer", "storm", "migration", "nightwatch",
                "tracks", "wanted", "impostor", "campfire", "tournament", "supply", "relay", "conquest"]
+
+# ════════════════════════════════════════════════════════
+#  THE HOLIDAYS  ·  Christmas and New Year
+# ════════════════════════════════════════════════════════
+# They are not chapters of the Hollow Star: they come back every year and start by themselves (holiday_window). The same rules:
+# a fixed budget per player, only looks to win (and one chest), nothing changes prices or income.
+#   thing   what you find on hunts and hang / launch: (many, one)      token   what each of them pays, for the goal and the shop
+#   colors  the colors to pick from (looks.HOL_COLORS)                 items   the small items in presents
+CHRISTMAS_FROM, NEWYEAR_FROM, NEWYEAR_DAYS = (12, 20, 0), (12, 31, 10), 4          # month, day, hour (UTC). Hour 10: midnight in the first countries
+
+
+def holiday_window(ts: float) -> dict | None:
+    """The holiday that is on at the time `ts`: {key, start, end, year (the new year)}, or None."""
+    now = _dt.datetime.fromtimestamp(ts, _dt.timezone.utc)
+    for y in (now.year - 1, now.year):
+        at = lambda mdh: _dt.datetime(y, *mdh, tzinfo=_dt.timezone.utc).timestamp()
+        xmas, ny = at(CHRISTMAS_FROM), at(NEWYEAR_FROM)
+        for key, a, b in (("christmas", xmas, ny), ("newyear", ny, ny + NEWYEAR_DAYS * 86400)):
+            if a <= ts < b:
+                return {"key": key, "start": a, "end": b, "year": y + 1}
+    return None
+
+
+def _coming_year() -> int:
+    now = _dt.datetime.now(_dt.timezone.utc)
+    return now.year + (now.month > 1)
+
+
+NEW_YEAR = _coming_year()          # in the names of the New Year titles. In January it is still the year that just began.
+
+HOLIDAY_SPECS = {
+"christmas": {
+    "key": "christmas", "name": "Christmas in the Wilds", "emoji": "🎄", "icon": "badge_event_christmas", "kind": "quest", "mech": "holiday",
+    "hours": 264, "holiday": True, "picture": "tree",
+    "blurb": "It snows everywhere, and the camp has one very big tree. Everybody in the game decorates it together!",
+    "actions": ["**Hunt** to find ornaments, then hang them on the tree. You pick the color.",
+                "Open **one present a day**, and send one to a hunter as their **Secret Santa**.",
+                "Santa gives you a **cookie** for every ornament. The tree grows with everybody's help."],
+    "token": ("Cookies", "cookie"), "token_cap": 60, "crates": 1,
+    "thing": ("ornaments", "ornament"), "thing_emoji": "🔴", "find": 0.5, "find_cap_day": 15, "start_things": 3,
+    "do": ("Hang", "hang", "hung"), "chest_name": "Santa's chest", "chest_crate": "Rare Crate", "contrib_min": 20,
+    "gift": ("Open today's present", "🎁", 4, "You tear off the paper. Inside:"),
+    "send": ("Be a Secret Santa", "🎅", 4), "sent": "Your present is on its way to **{who}**. They will never know it was you. Ho ho ho!",
+    "got": "🎅 Your **Secret Santa** left you a present: **{item}**! Nobody knows who it was.",
+    "items": ["Bandage", "Camp Rations", "Smoke Bomb", "Scent Lure", "Fresh Tracks"],
+    "place": "The big tree",
+    "stages": [(0, "A tree in the snow"), (25, "The lights are on"), (50, "Presents under the tree"), (75, "The star is up"),
+               (100, "The most beautiful tree ever")],
+    "goal_per_player": 15, "goal_min_players": 6,
+    "intro": ("Pip dragged the tree here alone. It is much too big. \"It was smaller in the forest,\" says Pip. Ione looks at it for a long time. "
+              "Then she takes an old red ornament from her coat, hangs it up, and says: \"Well? Who has more?\""),
+    "story": [
+        _s(5, "The First Box", "On the first morning there is a box in front of every tent. The label is in the Quartermaster's handwriting. "
+                               "It says: *not before breakfast*. Nobody waits."),
+        _s(20, "Hoofprints", "There are hoofprints in the snow around the tree. Deep ones, that begin nowhere and end nowhere. "
+                             "\"A stag,\" says Ione. \"A reindeer,\" says Pip. The prints glow a little."),
+        _s(40, "A Song at Night", "Somebody starts to sing at the fire, very badly. Somebody else joins in. Far away in the dark, "
+                                  "the wolves take the second voice. They are much better."),
+        _s(60, "Silent Night", "At midnight all ornaments shine at once. For one moment every animal in the Wilds stands still and looks up. "
+                               "The next morning one present is left under the tree. It has your name on it."),
+    ],
+    "rewards": [(10, {"title": "Tree Trimmer"}), (25, {"keepsake": "candy_cane"}), (40, {"badge": "event_christmas"}),
+                (60, {"keepsake": "snow_globe"})],
+    "shop": [{"label": "Title: Santa's Helper", "cost": 15, "title": "Santa's Helper"},
+             {"label": "Title: On the Nice List", "cost": 25, "title": "On the Nice List"},
+             {"label": "Keepsake: Reindeer Bell", "cost": 20, "keepsake": "reindeer_bell"}],
+},
+"newyear": {
+    "key": "newyear", "name": f"New Year {NEW_YEAR}", "emoji": "🎆", "icon": "badge_event_newyear", "kind": "quest", "mech": "holiday",
+    "hours": 96, "holiday": True, "picture": "fireworks",
+    "blurb": f"The whole Wilds meets at the lake. Light up the sky together until the big **{NEW_YEAR}** shines!",
+    "actions": ["**Hunt** to find rockets, then launch them. You pick the color.",
+                "Open **one lucky bag a day**, and send a **New Year wish** to another hunter.",
+                "Make a **New Year's resolution** and keep it. Every rocket pays you a **spark**."],
+    "token": ("Sparks", "spark"), "token_cap": 60, "crates": 1,
+    "thing": ("rockets", "rocket"), "thing_emoji": "🚀", "find": 0.5, "find_cap_day": 15, "start_things": 3,
+    "do": ("Launch", "launch", "launched"), "chest_name": "New Year's chest", "chest_crate": "Rare Crate", "contrib_min": 20,
+    "gift": ("Open today's lucky bag", "🧧", 4, "You open the lucky bag. Inside:"),
+    "send": ("Send a New Year wish", "💌", 4), "sent": "Your wish and a small gift are on their way to **{who}**.",
+    "got": "💌 **{from}** wishes you a happy new year: *{wish}* They also sent you a **{item}**.",
+    "wishes": ["May your arrows always fly straight!", "May every bush hide something rare!", "May your boots stay dry all year!",
+               "May the Mythicals run away from YOU!", "May your crates be heavy and your backpack never full!"],
+    "items": ["Bandage", "Camp Rations", "Smoke Bomb", "Scent Lure", "Fresh Tracks"],
+    "place": "The sky over the lake",
+    "stages": [(0, "A dark sky"), (25, "The first lights"), (50, "Half the sky shines"), (75, "Almost there"), (100, f"Happy New Year {NEW_YEAR}!")],
+    "goal_per_player": 15, "goal_min_players": 6,
+    # key: (button, what to do, which activity counts, how often)
+    "resolutions": {"hunt": ("Hunt more", "Hunt 60 times", "hunt", 60), "brave": ("Be brave", "Win 5 fights", "fight", 5),
+                    "kind": ("Be kind", "Send 3 New Year wishes", "wish", 3)},
+    "resolution_pays": ("resolution_page", 6),
+    "midnight_things": 5,
+    "intro": ("\"One rocket each,\" says Ione. \"We are professionals.\" Behind her, Pip pulls a tent off something very large. "
+              "It is not one rocket each."),
+    "story": [
+        _s(5, "Testing, Testing", "The first rocket goes sideways, through the kitchen tent and over the lake. "
+                                  "There is a long silence. Then a voice from the dark: \"AGAIN!\""),
+        _s(20, "The Old Year", "Ione closes the ledger of the old year. She reads one page out loud: every hunter who came home. "
+                               "It is the longest page in the book."),
+        _s(40, "Ten, Nine, Eight", "Everybody counts. The Quartermaster counts too, in very small handwriting, on a label that nobody remembers putting there."),
+        _s(60, "A New Page", "The last sparks fall on the water and go out. The new ledger is empty. "
+                             "Ione holds out the pen to you. \"Go on,\" she says. \"You write the first line.\""),
+    ],
+    "rewards": [(10, {"title": "Spark Lighter"}), (25, {"keepsake": "party_hat"}), (40, {"badge": "event_newyear"}),
+                (60, {"keepsake": "golden_rocket", "title": f"Class of {NEW_YEAR}"})],
+    "shop": [{"label": f"Title: First Light of {NEW_YEAR}", "cost": 15, "title": f"First Light of {NEW_YEAR}"},
+             {"label": "Title: Midnight Hunter", "cost": 25, "title": "Midnight Hunter"},
+             {"label": "Keepsake: Paper Lantern", "cost": 20, "keepsake": "paper_lantern"}],
+},
+}
+ALL_SPECS = {**EVENT_SPECS, **HOLIDAY_SPECS}
 
 # Conquest banner colors (merged into the tribe banner table at import)
 CONQUEST_BANNERS = {"conquest_gold": ("Conquest Gold", 0xFFD166), "conquest_silver": ("Conquest Silver", 0xC0C8D4),

@@ -994,6 +994,34 @@ for _bk, _bv in {"badge_event_fox": "🦊", "badge_event_anchor": "⚓",
                  "badge_event_duck": "🦆", "badge_recruiter": "🤝",
                  "badge_master_recruiter": "🎖️"}.items():
     EMOJI.setdefault(_bk, _bv)
+# The owner's pictures of 2026-12-27, by name. (New uploads are also found by their name when the bot starts.)
+OWNER_ART = {k: f"<:{k}:{i}>" for k, i in {
+    "anatolian_hyena": 1586819469601149131, "anatolian_wolf": 1586819471836971290, "boreal_lynx": 1586819473577607349,
+    "british_grey_wolf": 1586819475360063549, "camp_visit": 1586819477671125176, "carpathian_bear": 1586819479676133386,
+    "carpathian_boar": 1586819481332613252, "carpathian_lynx": 1586819483190689844,
+    "carpathian_red_deer": 1586819485048774656, "carpathian_wolf": 1586819488031187044, "crown": 1586819490975449159,
+    "fight_defend": 1586819499472977940, "fight_shoot": 1586819501448503347, "fresh_tracks": 1586819503830859857,
+    "hunt_picture": 1586819505986871446, "look_shop": 1586819507480039465, "mythic_trail": 1586819509228937286,
+    "nordic_brown_bear": 1586819511254913145, "scandinavian_wolf": 1586819513431756810, "team_dog": 1586819515797217481,
+    "tune_tool": 1586819517730922659, "tribe_wolf": 1586818310455165122, "tribe_stag": 1586818308509016167,
+    "tribe_serpent": 1586818306415788293, "tribe_phoenix": 1586818304465445036, "tribe_eagle": 1586818302783791204,
+    "tribe_dragon": 1586818300942229655, "tribe_crown": 1586818298962518016, "tribe_boar": 1586818297209290862,
+    "tribe_bear": 1586818295175057639, "souvenir_woods": 1586818293241618686, "souvenir_volcanic": 1586818291400179897,
+    "souvenir_village": 1586818289563078848, "souvenir_tundra": 1586818280797118626, "souvenir_swamp": 1586818277860974624,
+    "souvenir_sunken_coast": 1586818275394719765, "souvenir_small_desert": 1586818272886788198,
+    "souvenir_rainbow": 1586818271032643664, "souvenir_jungle": 1586818269296205925, "souvenir_forest": 1586818267396317345,
+    "souvenir_cursed_ruins": 1586818265710338058, "souvenir_celestial_peaks": 1586818263801790584,
+    "souvenir_abyssal_depths": 1586818261914230844, "badge_season_newborn": 1586818259364094192,
+    "badge_event_wanted": 1586818256633594028, "badge_event_tracks": 1586818254460948651,
+    "badge_event_404": 1586818225226649690, "badge_event_campfire": 1586818227323936878,
+    "badge_event_cartographer": 1586818229894910124, "badge_event_conquest": 1586818231866495167,
+    "badge_event_fog": 1586818234194333856, "badge_event_impostor": 1586818237285531748,
+    "badge_event_meteor": 1586818239244271647, "badge_event_migration": 1586818241681031530,
+    "badge_event_nightwatch": 1586818243631390821, "badge_event_rampage": 1586818245300846753,
+    "badge_event_relay": 1586818247242809425, "badge_event_storm": 1586818248840712214,
+    "badge_event_supply": 1586818250610573573, "badge_event_tournament": 1586818252535763135,
+}.items()}
+EMOJI.update({k: v for k, v in OWNER_ART.items() if not k.startswith(("tribe_", "souvenir_"))})      # those two: app.resync_own_art
 _FALLBACK_IN_USE: set = set()
 for _k, _src in _EMOJI_FALLBACK_ART.items():
     _cur, _new = EMOJI.get(_k, ""), EMOJI.get(_src, "")

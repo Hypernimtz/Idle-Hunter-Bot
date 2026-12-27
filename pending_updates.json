@@ -458,5 +458,10 @@
     "key": "2026-12-profile-background",
     "title": "A better profile, with your own background",
     "message": "• `/profile` has more room now, and its picture is pixel art like the animals. Your **prestige** has its own sign on the card.\n• `/profile editor:True` opens the **Profile Editor**: your bio, what your profile shows and, new, **your own background picture**. The team looks at each picture first, then everybody can see it. The switch in `/settings` is gone.\n• **Celestial Peaks** opens at level 1,000 now, the same level as Prestige and as on the world map.\n• **Tribes:** if a leader has not played for two months, the bot asks them if they still want to lead. Without an answer in a week, the officer who has been there longest takes over. If there is no officer, it is the member who has been there longest."
+  },
+  {
+    "key": "2026-12-christmas-and-new-year",
+    "title": "Christmas and New Year are here!",
+    "message": "• 🎄 **Christmas in the Wilds** is on until December 31. It snows everywhere, and the whole game decorates **one big tree**. Hunt to find ornaments, pick a color and hang them. You see everybody's ornaments in the picture in `/events`.\n• 🎁 Open **one present a day**, and be a **Secret Santa**: a random hunter gets a present and never finds out who sent it.\n• 🎆 **New Year** starts by itself on December 31. Launch rockets together until the big year lights up, send a New Year wish, and keep your **resolution**.\n• Both have titles, a badge, keepsakes, a chest and their own **profile banner**.\n• **New pictures:** 11 animals have their own art now, and so do the tribe emblems, the souvenirs and the event badges."
   }
 ]

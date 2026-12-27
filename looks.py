@@ -55,6 +55,8 @@ LOOKS = {
     "old_map":      dict(kind="banner", name="Old Map", art="map", earn="region"),
     "red_eyes":     dict(kind="banner", name="Eyes in the Dark", art="eyes", earn="myth"),
     "royal":        dict(kind="banner", name="Royal Red", art="royal", earn="crown"),
+    "xmas_night":   dict(kind="banner", name="Christmas Night", art="xmas", earn="xmas"),
+    "new_year":     dict(kind="banner", name="New Year's Sky", art="fireworks", earn="newyear"),
 
     "night":        dict(kind="style", name="Night", colors=("20242F", "2B3140", "F4F6FB", "A9B3C6", "5FD38D")),
     "paper":        dict(kind="style", name="Old Paper", price=150_000, colors=("EFE2C4", "E0CFA6", "3B2A18", "7A6243", "A4552A")),
@@ -431,7 +433,38 @@ def _p_royal(d, W, H, rnd) -> None:
 
 
 # art name: (color at the top, at the bottom, what is drawn on it)
-_PATTERNS = {"hills": ("FCE1A8", "F2A65E", _p_hills), "paws": ("7A4A2E", "C07B45", _p_paws), "stars": ("0B1038", "46307E", _p_stars),
+def _p_xmas(d, W, H, rnd) -> None:
+    d.polygon(_ridge(rnd, W, H * .8, H * .1, 1) + [(W + 40, H), (-20, H)], fill=(196, 212, 236))
+    for i in range(15):
+        x, y, s = (i + .5) * W / 15 + rnd.uniform(-20, 20), H * rnd.uniform(.86, .96), H * rnd.uniform(.3, .55)
+        for k in range(3):
+            top, wide = y - s + k * s * .24, s * (.16 + k * .09)
+            d.polygon([(x, top), (x - wide, top + s * .42), (x + wide, top + s * .42)], fill=(24 + k * 6, 84 + k * 12, 66 + k * 6))
+            d.polygon([(x, top), (x - wide * .4, top + s * .17), (x + wide * .4, top + s * .17)], fill=(240, 246, 254))
+        for k in range(6):
+            q = rnd.uniform(.35, .9)
+            bx, by = x + rnd.uniform(-.2, .2) * s * q, y - s + s * q
+            d.ellipse([bx - 9, by - 9, bx + 9, by + 9],
+                      fill=rnd.choice(((229, 72, 77), (255, 201, 60), (74, 168, 255))))
+    d.polygon(_ridge(rnd, W, H * .95, H * .04, 1.6) + [(W + 40, H), (-20, H)], fill=(240, 246, 254))
+    for _ in range(130):
+        x, y, r = rnd.random() * W, rnd.random() * H, rnd.choice((3, 4, 5))
+        d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255, 220))
+
+
+def _p_fireworks(d, W, H, rnd) -> None:
+    for fx, fy, k, c in ((.1, .4, .8, (229, 72, 77)), (.28, .62, .55, (95, 211, 141)), (.46, .36, 1, (255, 201, 60)),
+                         (.67, .6, .65, (74, 168, 255)), (.86, .38, .9, (214, 130, 255))):
+        for i in range(16):
+            a = i * math.tau / 16
+            for j in range(3, 13):
+                r, t = H * .02 * k * (j / 12 + .4), j / 12
+                x, y = fx * W + math.cos(a) * H * .42 * k * t, fy * H + math.sin(a) * H * .42 * k * t + H * .05 * t * t
+                d.ellipse([x - r, y - r, x + r, y + r], fill=(_mix(c, (255, 255, 255), .6) if j > 10 else c) + (int(90 + 165 * t),))
+    d.polygon(_ridge(rnd, W, H * .95, H * .07, 2) + [(W + 40, H), (-20, H)], fill=(10, 12, 28))
+
+
+_PATTERNS = {"xmas": ("0E1640", "4A5E9C", _p_xmas), "fireworks": ("080A22", "30296A", _p_fireworks), "hills": ("FCE1A8", "F2A65E", _p_hills), "paws": ("7A4A2E", "C07B45", _p_paws), "stars": ("0B1038", "46307E", _p_stars),
              "map": ("EAD5A6", "DCC08A", _p_map), "eyes": ("0A0C1C", "2C2348", _p_eyes), "royal": ("8E1530", "5E0C22", _p_royal)}
 
 
@@ -636,6 +669,8 @@ def hunt_png(p: dict, art=None) -> bytes:
     rank = RARITY.index(p["rarity"]) if p.get("rarity") in RARITY else 0
     col, night = _rgb(p.get("color", 0xB4BCC4)), (12, 14, 20)
     im = _pix_scene(p.get("region", "village") if p.get("region") in SCENES else "village").copy()
+    if p.get("snow"):
+        snow_on(im)
     d = ImageDraw.Draw(im, "RGBA")
     # the animal, on its circle (drawn small and made bigger, so it has steps like the rest)
     cx, foot = 192, 304
@@ -865,3 +900,217 @@ def card_png(p: dict, art=None, badges=(), bg: bytes | None = None, star=None) -
     if fr is not None:
         im.paste(fr, (0, 0), fr)
     return _png(im, 260_000 if own else 150_000)
+
+
+# ── the pictures of the holiday events: one tree, one night sky, and everybody adds to them ──
+
+HOL_W, HOL_H, HOL_K = 160, 90, 5                       # drawn very small, then made bigger: every square is HOL_K pixels
+HOL_COLORS = {"red": "E5484D", "gold": "FFC93C", "blue": "4AA8FF", "green": "5FD38D", "white": "F4F6FB"}
+
+
+def _dots(d, spots, c) -> None:
+    for x, y in spots:
+        d.point((int(x), int(y)), fill=c)
+
+
+def _night(top: str, low: str, rnd, stars: int = 46):
+    im = _sky(HOL_W, HOL_H, _rgb(top), _rgb(low)).quantize(9, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE).convert("RGB")
+    d = ImageDraw.Draw(im, "RGBA")
+    for _ in range(stars):
+        d.point((rnd.randrange(HOL_W), rnd.randrange(52)), fill=(255, 255, 255, rnd.choice((90, 150, 230))))
+    return im, d
+
+
+def _small_pine(d, x: int, y: int, n: int, green, snow) -> None:
+    """A tree of n steps whose foot is at (x, y)."""
+    d.rectangle([x, y - 1, x, y], fill=(74, 50, 36))
+    for i in range(n):
+        half = 1 + (n - 1 - i) * 2 // 3
+        yy = y - 2 - i * 2
+        d.rectangle([x - half, yy - 1, x + half, yy], fill=green)
+        d.rectangle([x - half, yy - 1, x - max(0, half - 1), yy - 1], fill=snow)
+    d.point((x, y - 2 * n - 2), fill=snow)
+
+
+def _cabin(d, x: int, y: int, lit) -> None:
+    d.rectangle([x, y - 9, x + 19, y], fill=(98, 62, 40))
+    for i in range(0, 10, 3):
+        d.line([(x, y - i), (x + 19, y - i)], fill=(74, 45, 30))
+    for i in range(6):
+        d.rectangle([x - 2 + i * 2, y - 10 - i, x + 21 - i * 2, y - 10 - i], fill=(238, 244, 252))
+    d.rectangle([x - 2, y - 9, x + 21, y - 9], fill=(190, 206, 226))
+    d.rectangle([x + 14, y - 19, x + 16, y - 13], fill=(92, 80, 84))
+    d.rectangle([x + 3, y - 7, x + 7, y - 4], fill=lit)
+    d.line([(x + 5, y - 7), (x + 5, y - 4)], fill=(98, 62, 40))
+    d.rectangle([x + 11, y - 7, x + 15, y], fill=(62, 38, 28))
+    d.point((x + 14, y - 3), fill=lit)
+
+
+_TIERS = ((14, 27, 9), (24, 41, 15), (36, 55, 21), (48, 69, 27))              # each part of the big tree: top, foot, half its width
+
+
+def _on_tree() -> list:
+    """Where ornaments hang: spread over the big tree, always in the same order."""
+    spots = []
+    for y in range(20, 69, 5):
+        top, foot, half = next((t, f, h) for t, f, h in _TIERS if y <= f)
+        wide = int(half * (y - top) / (foot - top)) - 2
+        spots += [(80 + x + (y // 5 % 2) * 2, y) for x in range(-wide, wide + 1, 6) if abs(x + (y // 5 % 2) * 2) <= wide]
+    random.Random(12).shuffle(spots)
+    return spots
+
+
+def tree_png(p: dict, art=None) -> bytes:
+    """The Christmas tree of the whole game. p: marks (colors of the newest ornaments, oldest first), n (how many there are in all),
+    stage 0 to 4."""
+    rnd, stage = random.Random(25), p.get("stage", 0)
+    im, d = _night("0B1236", "3A4C86", rnd)
+    if stage >= 4:                                                            # northern lights
+        for i, c in enumerate(((94, 240, 170), (90, 200, 250), (176, 130, 250))):
+            for x in range(0, HOL_W):
+                y = 13 + i * 6 + int(4 * math.sin(x / 13 + i * 1.4) + 2 * math.sin(x / 5 + i))
+                d.line([(x, y - 5), (x, y)], fill=c + (62,))
+    _dots(d, [(x, y) for x in range(132, 147) for y in range(6, 21) if (x - 139) ** 2 + (y - 13) ** 2 < 40 <= (x - 135) ** 2 + (y - 11) ** 2],
+          (246, 240, 214))
+    for base, high, c in ((60, 9, (70, 88, 140)), (66, 7, (120, 142, 190))):
+        d.polygon(_ridge(rnd, HOL_W, base, high, 1.3) + [(HOL_W + 40, HOL_H), (-20, HOL_H)], fill=c)
+    for x, y, n in ((8, 68, 5), (44, 67, 4), (52, 69, 5), (112, 68, 5), (120, 67, 4), (153, 69, 6)):
+        _small_pine(d, x, y, n, (38, 84, 78), (226, 236, 248))
+    d.polygon(_ridge(rnd, HOL_W, 71, 3, .8) + [(HOL_W + 40, HOL_H), (-20, HOL_H)], fill=(222, 232, 246))
+    d.rectangle([0, 80, HOL_W, HOL_H], fill=(240, 245, 253))
+    lit = (255, 214, 112) if stage >= 1 else (120, 100, 84)
+    _cabin(d, 16, 74, lit)
+    _cabin(d, 124, 75, lit)
+    if stage >= 1:                                                            # smoke
+        _dots(d, ((31, 52), (32, 50), (31, 48), (139, 53), (140, 51), (139, 49)), (214, 222, 236, 190))
+    d.ellipse([50, 73, 110, 82], fill=(196, 210, 232))                        # its shadow
+    d.rectangle([77, 69, 83, 77], fill=(92, 58, 38))
+    d.rectangle([77, 69, 78, 77], fill=(122, 80, 52))
+    dark, green, light = (18, 70, 52), (30, 104, 68), (52, 140, 84)
+    for top, foot, half in reversed(_TIERS):
+        for y in range(top, foot + 1):
+            w = int(half * (y - top) / (foot - top))
+            d.line([(80 - w, y), (80 + w, y)], fill=green)
+            d.line([(80 + w // 3, y), (80 + w, y)], fill=dark)
+            if y % 4 == 0 and w > 3:
+                d.line([(80 - w + 2, y), (80 - w // 2, y)], fill=light)
+        for x in range(-half, half + 1, 3):                                   # snow on the ends of its branches
+            d.rectangle([80 + x, foot - (abs(x) // 9 % 2), 80 + x + 1, foot], fill=(240, 246, 254))
+    if stage >= 1:                                                            # lights
+        for i, (top, foot, half) in enumerate(_TIERS):
+            for j, x in enumerate(range(-half + 3, half - 2, 3)):
+                y = foot - 4 + int(2 * math.cos(x / max(1, half) * 1.5))
+                if abs(x) < half * (y - top) / (foot - top):
+                    d.point((80 + x, y), fill=((255, 236, 150), (255, 150, 130), (150, 220, 255))[(i + j) % 3])
+    spots, marks = _on_tree(), [m for m in p.get("marks", []) if m in HOL_COLORS]
+    first = max(0, int(p.get("n", len(marks))) - len(marks))
+    for i, m in enumerate(marks):                                             # a new one takes the place of the oldest
+        x, y = spots[(first + i) % len(spots)]
+        c = _rgb(HOL_COLORS[m])
+        d.rectangle([x - 1, y - 1, x + 1, y + 1], fill=c)
+        d.point((x, y - 2), fill=(250, 230, 160))
+        d.point((x - 1, y - 1), fill=_mix(c, (255, 255, 255), .75))
+        d.line([(x, y + 1), (x + 1, y + 1)], fill=_mix(c, (0, 0, 0), .35))
+    if stage >= 2:                                                            # presents
+        for x, w, h, c, r in ((60, 9, 7, "E5484D", "FFE9A8"), (90, 8, 6, "4AA8FF", "FFFFFF"), (70, 7, 5, "FFC93C", "C0392B"), (100, 6, 5, "5FD38D", "FFFFFF"),
+                              (52, 6, 5, "B07CFF", "FFE9A8")):
+            d.rectangle([x, 80 - h, x + w, 80], fill=_rgb(c))
+            d.rectangle([x, 80 - h, x + w, 80 - h + 1], fill=_mix(_rgb(c), (255, 255, 255), .35))
+            d.line([(x + w // 2, 80 - h), (x + w // 2, 80)], fill=_rgb(r))
+            _dots(d, ((x + w // 2 - 1, 79 - h), (x + w // 2 + 1, 79 - h)), _rgb(r))
+    if stage >= 3:                                                            # the star
+        for r, a in ((9, 40), (6, 70)):
+            d.ellipse([80 - r, 12 - r, 80 + r, 12 + r], fill=(255, 226, 130, a))
+        for x0, y0, x1, y1 in ((80, 6, 80, 17), (75, 11, 85, 11), (78, 9, 82, 13), (77, 14, 78, 15), (82, 14, 83, 15)):
+            d.rectangle([x0, y0, x1, y1], fill=(255, 226, 110))
+        d.rectangle([79, 10, 81, 12], fill=(255, 250, 220))
+    if stage >= 4:                                                            # a snowman
+        for x0, y0, x1, y1 in ((36, 74, 46, 83), (38, 67, 44, 74)):
+            d.ellipse([x0, y0, x1, y1], fill=(255, 255, 255), outline=(176, 192, 218))
+        d.rectangle([38, 65, 44, 66], fill=(36, 40, 54))
+        d.rectangle([39, 61, 43, 65], fill=(36, 40, 54))
+        d.rectangle([37, 73, 45, 74], fill=(229, 72, 77))
+        _dots(d, ((40, 69), (42, 69)), (20, 22, 30))
+        d.line([(41, 71), (43, 71)], fill=(255, 150, 60))
+    for _ in range(95):
+        d.point((rnd.randrange(HOL_W), rnd.randrange(HOL_H)), fill=(255, 255, 255, rnd.choice((150, 210, 255))))
+    return _png(im.resize((HOL_W * HOL_K, HOL_H * HOL_K), Image.Resampling.NEAREST))
+
+
+def _burst(d, x: int, y: int, r: int, c, kind: int) -> None:
+    pale = _mix(c, (255, 255, 255), .65)
+    for i in range(12 if kind != 2 else 16):
+        a = i * math.tau / (12 if kind != 2 else 16)
+        for j in range(2, r + 1):
+            if kind == 1 and j % 3 == 1:
+                continue
+            fall = (j * j) // (26 if kind != 2 else 14) if kind else 0        # some hang down like a willow
+            s = max(0, 255 - int(150 * (1 - j / r)) - (0 if j > r - 3 else 40))
+            d.point((int(x + math.cos(a) * j), int(y + math.sin(a) * j * .9 + fall)), fill=(pale if j >= r - 1 else c) + (s,))
+    d.rectangle([x, y, x + 1, y + 1], fill=(255, 255, 255))
+
+
+def fireworks_png(p: dict, art=None) -> bytes:
+    """The New Year's sky of the whole game. p: marks (colors of the newest rockets, oldest first), n, stage 0 to 4 (as many digits
+    of the year are lit), year."""
+    rnd, stage, year = random.Random(31), p.get("stage", 0), str(p.get("year", 2027))[:4]
+    im, d = _night("070A22", "2C2A66", rnd, 60)
+    back, lake = 58, 70
+    d.polygon(_ridge(rnd, HOL_W, back, 12, 1.5) + [(HOL_W + 40, HOL_H), (-20, HOL_H)], fill=(26, 28, 66))
+    d.polygon(_ridge(rnd, HOL_W, back + 7, 6, 2.1) + [(HOL_W + 40, HOL_H), (-20, HOL_H)], fill=(18, 20, 48))
+    for x in range(3, HOL_W, 7):
+        _small_pine(d, x + rnd.randrange(3), lake - 1, rnd.choice((2, 3, 3, 4)), (12, 22, 38), (38, 48, 84))
+    marks = [m for m in p.get("marks", []) if m in HOL_COLORS][-9:]
+    for i, m in enumerate(marks):                                             # the newest is the biggest
+        n = int(p.get("n", 0)) - len(marks) + i
+        q = random.Random(n * 7 + 3)
+        x = 14 + (n * 82) % 133
+        y = 11 + q.randrange(9) if 36 < x < 124 else 14 + q.randrange(26)
+        _burst(d, x, y, 5 + round(7 * (i + 1) / len(marks)) + q.randrange(2), _rgb(HOL_COLORS[m]), q.randrange(3))
+    k, x0 = 3, 80 - _pix_w(year, 3) // 2
+    for i, ch in enumerate(year):                                             # the year, lit digit by digit
+        on = i < stage
+        x = x0 + i * 6 * k
+        if on:
+            d.ellipse([x - 4, 25, x + 18, 53], fill=(255, 200, 90, 34))
+        _pix(d, x, 29, ch, k, (255, 214, 96) if on else (58, 60, 108), (92, 44, 20) if on else (20, 22, 50))
+        if on:
+            _pix(d, x, 29, ch, k, (255, 236, 160), None)
+            for row in range(4, 7):
+                for col in range(5):
+                    if _LETTERS.get(ch, _LETTERS["?"])[row] >> (4 - col) & 1:
+                        d.rectangle([x + col * k, 29 + row * k, x + col * k + k - 1, 29 + row * k + k - 1], fill=(255, 196, 70))
+    sky = im.crop((0, lake - 20, HOL_W, lake)).transpose(Image.Transpose.FLIP_TOP_BOTTOM)       # the lake, a dark mirror
+    im.paste(Image.blend(sky, Image.new("RGB", sky.size, (16, 24, 64)), .45), (0, lake))
+    d = ImageDraw.Draw(im, "RGBA")
+    for _ in range(40):
+        x, y = rnd.randrange(HOL_W), rnd.randrange(lake + 1, HOL_H)
+        d.line([(x, y), (x + rnd.randrange(2, 7), y)], fill=(150, 170, 230, 60))
+    for m in marks[-5:]:                                                      # their light on the water
+        x = rnd.randrange(10, 150)
+        for y in range(lake + 2, HOL_H - 6, 3):
+            d.line([(x - 2, y), (x + 3, y)], fill=_rgb(HOL_COLORS[m]) + (90,))
+    d.polygon([(0, 84), (40, 80), (74, 83), (110, 81), (160, 85), (160, 90), (0, 90)], fill=(14, 16, 30))
+    for x, c in ((18, (186, 84, 60)), (124, (74, 120, 170))):                 # the camp: two tents, a fire and friends
+        for i in range(11):
+            d.line([(x + 11 - i, 72 + i), (x + 11 + i, 72 + i)], fill=c)
+            d.line([(x + 11, 72 + i), (x + 11 + i, 72 + i)], fill=_mix(c, (0, 0, 0), .3))
+        d.polygon([(x + 11, 76), (x + 8, 82), (x + 14, 82)], fill=(255, 206, 110))
+    for r, a in ((13, 30), (8, 46)):
+        d.ellipse([80 - r, 80 - r, 80 + r, 80 + r], fill=(255, 160, 60, a))
+    d.rectangle([77, 83, 84, 84], fill=(92, 58, 38))
+    d.rectangle([78, 79, 82, 82], fill=(240, 104, 40))
+    d.rectangle([79, 77, 81, 82], fill=(255, 190, 70))
+    for x, c in ((66, (120, 170, 110)), (71, (200, 110, 110)), (89, (110, 140, 210)), (95, (210, 180, 100))):
+        d.rectangle([x, 80, x + 2, 84], fill=c)
+        d.rectangle([x, 77, x + 2, 79], fill=(236, 200, 168))
+        d.rectangle([x, 76, x + 2, 76], fill=_mix(c, (0, 0, 0), .4))
+    return _png(im.resize((HOL_W * HOL_K, HOL_H * HOL_K), Image.Resampling.NEAREST))
+
+
+def snow_on(im) -> None:
+    """Snow flakes on a pixel art picture (Christmas)."""
+    d, rnd = ImageDraw.Draw(im), random.Random(24)
+    for _ in range(im.width * im.height // 1500):
+        x, y = rnd.randrange(im.width // PIX) * PIX, rnd.randrange(im.height // PIX) * PIX
+        d.rectangle([x, y, x + PIX - 1, y + PIX - 1], fill=(255, 255, 255))

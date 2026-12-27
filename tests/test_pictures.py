@@ -434,7 +434,7 @@ def test_uploaded_pictures_are_picked_up_by_name_and_only_from_the_owner():
     try:
         app._uploaded_art.update(got)
         app.resync_own_art()
-        assert app._tribe_emblem({"emblem": "wolf"}) == "<:tribe_wolf:11>" and app._tribe_emblem({"emblem": "bear"}) == "🐻"
+        assert app._tribe_emblem({"emblem": "wolf"}) == "<:tribe_wolf:11>" and app._tribe_emblem({"emblem": "bear"}) == app.OWNER_ART["tribe_bear"]
         assert app._EX_SOUVENIRS["volcanic_highlands"] == ("<:souvenir_volcanic:12>", "Obsidian Chip")
         assert app.emoji_partial("<:tribe_wolf:11>")["id"] and app.emoji_partial("🐻")["name"] == "🐻"
     finally:
