@@ -207,7 +207,7 @@ def test_a_beginner_gets_five_buttons_and_never_more():
     try:
         d = _user(3, crate_inv={"Common Crate": 2})
         d["stats"]["lifetime_hunts"] = 4
-        assert list(_btns(_hunt()).values()) == ["Hunt Again", "Sell All", "Hunt together", "Explore: up to 2x", "Home"]
+        assert list(_btns(_hunt(crate_drops={})).values()) == ["Hunt Again", "Sell All", "Hunt together", "Explore: up to 2x", "Home"]
         d["quests"] = [{"completed": True, "claimed": False, "progress": 1, "target": 1, "description": "x", "xp_reward": 1}]
         got = list(_btns(_hunt(crate_drops={"Common Crate": 1})).values())
         assert len(got) == 5 and "Claim quest" in got and any(x.startswith("Open Crate") for x in got) and got[-1] == "Home"
@@ -361,7 +361,7 @@ def test_the_camp_shows_every_friend_and_why_one_cannot_be_helped():
 def test_the_daily_shows_its_factor_only_when_it_matters():
     for days, shown in ((0, False), (5, False), (30, True)):
         _user(5, last_daily_date="", daily_streak=days)
-        assert bool(re.search(r"x1\.\d\d", _text(app.build_daily_components(U)))) == shown, days
+        assert bool(re.search(r"\+\d+%\*\* bonus", _text(app.build_daily_components(U)))) == shown, days
 
 
 def test_sudden_death_gives_each_side_one_turn_as_the_hunter():
@@ -528,14 +528,15 @@ def test_home_names_the_mythicals_when_a_veteran_has_every_animal_here():
 
 
 # ── 11. easier words ─────────────────────────────────────────
-def test_the_first_daily_ever_explains_the_traps_and_later_ones_do_not():
+def test_the_first_daily_ever_explains_itself_and_later_ones_do_not():
     d = _user(3, last_daily_date="", daily_card=0)
     first = _text(app.build_daily_components(U))
-    assert "You have traps now!" in first and "once a day" in first and "You fill one circle" in first and "You left traps" not in first
+    assert "Daily reward · day 1" in first and "once a day" in first and "You fill one circle" in first
     d.update(last_daily_date="2026-01-01", daily_card=1)
     later = _text(app.build_daily_components(U))
-    assert "Your traps are full" in later and "You have traps now" not in later and "You fill one circle" not in later
-    for text in (first, later, app._howto_daily(U)):
+    assert "Daily reward · day" in later and "once a day" not in later and "You fill one circle" not in later
+    for text in (first, later, app._howto_daily(U), _text(app.build_daily_components(U, claimed=True))):
+        assert "trap" not in text.lower() and " hunts" not in text            # a reward, not a second camp
         assert "tamp" not in text.replace("timestamp", "") and "Trail card" not in text
 
 

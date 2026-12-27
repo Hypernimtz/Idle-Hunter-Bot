@@ -107,7 +107,7 @@ def test_a_stranger_cannot_claim_and_the_switch_works():
         d, _ = _user(A), _user(B)
         d["quests"] = [_quest("q1")]
         out = c.press(B, f"hunt:claim:{A}", **SERVER)
-        assert "controlled by" in out[0][1] and not d["quests"][0]["claimed"]
+        assert "belong to" in out[0][1] and not d["quests"][0]["claimed"]
         assert app._hunt_claim_btns(A)
         app.FEATURE_HUNT_CLAIM = False
         try:

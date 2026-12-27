@@ -542,79 +542,178 @@ def _art(im, size: int):
     return im.resize((max(1, round(im.width * f)), max(1, round(im.height * f))), Image.Resampling.BICUBIC)
 
 
-def _pill(d, x: float, y: float, text: str, size: int, fill, ink, sign=None) -> float:
-    """A small label, its top left corner at (x, y). Returns where it ends."""
-    f = _font(size)
-    pad, h = size * .55, size * 1.55
-    w = d.textlength(text, font=f) + 2 * pad + (size * 1.05 if sign else 0) + 2
-    d.rounded_rectangle([x, y, x + w, y + h], radius=h / 2, fill=fill)
+PIX = 4                                            # one square of the hunt picture, in real pixels: it looks like the pixel art of the animals
+
+# A letter is 7 rows of 5 squares, each row a number (16 = the left square, 1 = the right one).
+_LETTERS = {k: tuple(int(c, 32) for c in v) for k, v in {
+    "A": "ehhvhhh", "B": "uhhuhhu", "C": "ehggghe", "D": "uhhhhhu", "E": "vgguggv", "F": "vgguggg", "G": "ehgnhhf", "H": "hhhvhhh",
+    "I": "e44444e", "J": "72222ic", "K": "hikokih", "L": "ggggggv", "M": "hrllhhh", "N": "hhpljhh", "O": "ehhhhhe", "P": "uhhuggg",
+    "Q": "ehhhlid", "R": "uhhukih", "S": "fgge11u", "T": "v444444", "U": "hhhhhhe", "V": "hhhhha4", "W": "hhhllla", "X": "hha4ahh",
+    "Y": "hhha444", "Z": "v1248gv", "0": "ehjlphe", "1": "4c4444e", "2": "eh1248v", "3": "v2421he", "4": "26aiv22", "5": "vgu11he",
+    "6": "68guhhe", "7": "v124888", "8": "ehhehhe", "9": "ehhf12c", "-": "000v000", "'": "4480000", ".": "00000cc", ",": "0000c48",
+    "&": "cikaild", "!": "4444404", "?": "eh12404", ":": "0cc0cc0", "_": "000000v", "+": "044v440", "/": "01248g0", "(": "2488842",
+    ")": "8422248", "#": "aavavaa", "*": "0l4e4l0", " ": "0000000"}.items()}
+_SIGNS = {      # X = the colour, o = the light part, # = dark
+    "coin": ("....#....", "...#X#...", "..#XoX#..", ".#Xo#oX#.", "#Xo###oX#", ".#Xo#oX#.", "..#XoX#..", "...#X#...", "....#...."),
+    "crown": ("X...X...X", "XX.XXX.XX", "XXXXXXXXX", "XXXXXXXXX", ".XXXXXXX."),
+    "star": ("....X....", "...XXX...", "XXXXXXXXX", ".XXXXXXX.", "..XXXXX..", ".XXX.XXX.", ".X.....X."),
+    "paw": ("..XX.XX..", "..XX.XX..", "XX.....XX", "XX.XXX.XX", "..XXXXX..", ".XXXXXXX.", "..XX.XX..")}
+
+
+def _plain(text: str) -> str:
+    """The text in the capital letters of the pixel font ("Röe" -> "ROE"), or "" when it has letters that font lacks."""
+    s = unicodedata.normalize("NFKD", str(text or "").replace("\u2019", "'")).upper()
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return s if all(c in _LETTERS for c in s) else ""
+
+
+def _pix_w(text: str, k: int) -> int:
+    return max(0, len(text) * 6 - 1) * k
+
+
+def _pix(d, x: float, y: float, text: str, k: int, fill, shadow=(12, 14, 20)) -> None:
+    """Text of the pixel font, its top left corner at (x, y), one square = k real pixels."""
+    for dx, c in ((k, shadow), (0, fill)) if shadow else ((0, fill),):
+        for i, ch in enumerate(text):
+            for row, bits in enumerate(_LETTERS.get(ch, _LETTERS["?"])):
+                for col in range(5):
+                    if bits >> (4 - col) & 1:
+                        px, py = int(x) + (i * 6 + col) * k + dx, int(y) + row * k + dx
+                        d.rectangle([px, py, px + k - 1, py + k - 1], fill=c)
+
+
+def _sign(d, x: float, y: float, name: str, k: int, fill, light=(255, 246, 200), dark=(90, 58, 16)) -> None:
+    for r, line in enumerate(_SIGNS[name]):
+        for i, ch in enumerate(line):
+            if ch != ".":
+                px, py = int(x) + i * k, int(y) + r * k
+                d.rectangle([px, py, px + k - 1, py + k - 1], fill={"X": fill, "o": light, "#": dark}[ch])
+
+
+def _block(d, x0: int, y0: int, x1: int, y1: int, fill, edge=None, k: int = PIX) -> None:
+    """A box with stepped corners, like the windows of an old game."""
+    for grow, c in ((0, edge), (k, fill)) if edge else ((0, fill),):
+        a, b, e, f = x0 + grow, y0 + grow, x1 - grow, y1 - grow
+        d.rectangle([a + k, b, e - k - 1, f - 1], fill=c)
+        d.rectangle([a, b + k, e - 1, f - k - 1], fill=c)
+
+
+def _tag(d, x: int, y: int, text: str, fill, ink, sign: str = "") -> int:
+    """A small label. Returns where it ends."""
+    k = 3
+    w = _pix_w(text, k) + 8 * k + (12 * k if sign else 0)
+    _block(d, x, y, x + w, y + 13 * k, fill, (12, 14, 20), k)
     if sign:
-        sign(d, x + pad + size * .35, y + h / 2, size * .48, ink)
-    _write(d, (x + w - pad, y + h / 2), text, f, ink, int(size > 21), "rm")
+        _sign(d, x + 4 * k, y + (13 - len(_SIGNS[sign])) // 2 * k, sign, k, ink)
+    _pix(d, x + w - 4 * k - _pix_w(text, k), y + 3 * k, text, k, ink, None)
     return x + w
 
 
+@functools.lru_cache(maxsize=16)
+def _pix_scene(region: str):
+    """The region as pixel art, in real size. Shared: copy first."""
+    small = _scene(region, HUNT_W, HUNT_H).resize((HUNT_W // PIX, HUNT_H // PIX), Image.Resampling.BOX)
+    small = small.quantize(28, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE).convert("RGB")
+    return small.resize((HUNT_W, HUNT_H), Image.Resampling.NEAREST)
+
+
+def _pix_art(im, size: int):
+    """The animal's art as big as fits, made bigger only in whole steps, so its own pixels stay square and sharp."""
+    im = im.copy()
+    im.putalpha(im.getchannel("A").point(lambda v: 255 if v > 110 else 0))       # no half see-through edge
+    box = im.getbbox()
+    im = im.crop(box) if box else im
+    f = size // max(im.size)
+    if f < 1:
+        f = size / max(im.size)
+    return im.resize((max(1, int(im.width * f)), max(1, int(im.height * f))), Image.Resampling.NEAREST)
+
+
 def hunt_png(p: dict, art=None) -> bytes:
-    """The picture of one catch. p: animal, rarity, region, region_name, color (the rarity's, an int), hunter, spare (a plain
-    user name), money, perfect, new (first of its kind), won (a Mythical was beaten). art: the animal's RGBA picture or None."""
+    """The picture of one catch, in pixel art. p: animal, rarity, region, region_name, color (the rarity's, an int), hunter, spare
+    (a plain user name), money, perfect, new (first of its kind), won (a Mythical was beaten). art: the animal's RGBA picture or None."""
     w, h = HUNT_W, HUNT_H
     rank = RARITY.index(p["rarity"]) if p.get("rarity") in RARITY else 0
-    col = _rgb(p.get("color", 0xB4BCC4))
-    im = _scene(p.get("region", "village"), w, h).copy()
+    col, night = _rgb(p.get("color", 0xB4BCC4)), (12, 14, 20)
+    im = _pix_scene(p.get("region", "village") if p.get("region") in SCENES else "village").copy()
     d = ImageDraw.Draw(im, "RGBA")
-    # the animal, on its circle
+    # the animal, on its circle (drawn small and made bigger, so it has steps like the rest)
     cx, foot = 192, 304
-    d.ellipse([cx - 152, foot - 40, cx + 152, foot + 34], fill=(12, 14, 20, 190))
-    d.ellipse([cx - 146, foot - 35, cx + 146, foot + 29], fill=col + (255,))
-    d.ellipse([cx - 133, foot - 28, cx + 133, foot + 22], fill=(12, 14, 20, 190))
-    d.ellipse([cx - 131, foot - 26, cx + 131, foot + 20], fill=col + (95,))
-    if art is not None:
-        pic = _art(art, 244)
-        im.paste(pic, (int(cx - pic.width / 2), int(foot + 4 - pic.height)), pic)
-    else:
-        d.ellipse([cx - 92, foot - 196, cx + 92, foot - 12], fill=_mix(col, (20, 24, 32), .45) + (255,), outline=(255, 255, 255, 230), width=5)
-        _paw(d, cx, foot - 100, 52, (255, 255, 255, 255))
+    small = Image.new("RGBA", (w // PIX, h // PIX), (0, 0, 0, 0))
+    q, mx, my = ImageDraw.Draw(small), cx // PIX, foot // PIX
+    for rx, ry, c in ((37, 9, night), (36, 8, col), (32, 6, night), (31, 5, _mix(col, night, .55))):
+        q.ellipse([mx - rx, my - ry, mx + rx, my + ry], fill=c + (255,))
     for i in range(rank):                                         # the dots of the maps: more white dots, more rare
-        a = math.radians(90 + (i - (rank - 1) / 2) * 15)
-        x, y = cx + 139 * math.cos(a), foot - 3 + 28 * math.sin(a)
-        d.ellipse([x - 9, y - 9, x + 9, y + 9], fill=(12, 14, 20, 255))
-        d.ellipse([x - 6.5, y - 6.5, x + 6.5, y + 6.5], fill=(255, 255, 255, 255))
+        x = round(mx + (i - (rank - 1) / 2) * 7)
+        y = my + 7 - (abs(i * 2 - rank + 1) > 2)
+        q.rectangle([x - 2, y - 2, x + 2, y + 2], fill=night + (255,))
+        q.rectangle([x - 1, y - 1, x + 1, y + 1], fill=(255, 255, 255, 255))
+    small = small.resize((w, h), Image.Resampling.NEAREST)
+    im.paste(small, (0, 0), small)
+    if art is not None:
+        pic = _pix_art(art, 256)
+        im.paste(pic, (int(cx - pic.width / 2), int(foot + 8 - pic.height)), pic)
+    else:
+        _block(d, cx - 88, foot - 184, cx + 88, foot - 8, _mix(col, (20, 24, 32), .45), (255, 255, 255))
+        _sign(d, cx - 63, foot - 146, "paw", 14, (255, 255, 255))
     # the words
-    x0, x1, pad = 368, w - 26, 22
-    d.rounded_rectangle([x0, 34, x1, 322], radius=20, fill=(14, 17, 24, 214))
-    d.rounded_rectangle([x0, 34, x0 + 9, 322], radius=4, fill=col + (255,))
-    white, soft, dark = (255, 255, 255), (196, 204, 218), (16, 18, 24)
-    left, wide = x0 + pad + 6, x1 - x0 - 2 * pad - 4
-    end = _pill(d, left, 52, p.get("rarity", "common").upper(), 23, col + (255,), dark if sum(col) > 380 else white)
-    name = p.get("animal", "")
-    size = 48
-    while size > 28 and (len(_wrap(d, name, wide, _font(size), 1)) > 2 or max(d.textlength(s, font=_font(size)) for s in name.split() or [""]) > wide - 4):
-        size -= 2
-    lines, y = _wrap(d, name, wide, _font(size), 1)[:2], 104 + size * .82
-    for ln in lines:
-        f, ln = _fit(d, ln, wide, size, 24, bold=1)
-        _write(d, (left, y), ln, f, white, 1)
-        y += size * 1.08
-    y = y - size * 1.08 + 46
-    if p.get("money"):
-        f, t = _fit(d, f"{int(p['money']):,}", wide - 34, 32, 20, bold=1)
-        _coin(d, left + 12, y - 11, 13, (255, 209, 92, 255))
-        _write(d, (left + 34, y), t, f, (255, 209, 92), 1)
-    if p.get("won") or p.get("perfect"):
-        _pill(d, left, 270, "I BEAT IT" if p.get("won") else "PERFECT CATCH", 22, (255, 214, 64, 255), dark, _crown if p.get("won") else _star)
+    x0, x1 = 356, w - 28
+    _block(d, x0, 36, x1, 324, (22, 26, 38), night)
+    d.rectangle([x0 + 8, 44, x1 - 9, 47], fill=col)
+    d.rectangle([x0 + 8, 312, x1 - 9, 315], fill=col)
+    white, soft, dark, gold = (255, 255, 255), (196, 204, 218), (16, 18, 24), (255, 209, 92)
+    left, wide = x0 + 20, x1 - x0 - 40
+    end = _tag(d, left, 60, p.get("rarity", "common").upper(), col, dark if sum(col) > 380 else white)
     if p.get("new"):
-        _pill(d, end + 10, 52, "NEW", 23, (120, 226, 150, 255), dark, _paw)
+        _tag(d, end + 8, 60, "NEW", (120, 226, 150), dark)
+    name = _plain(p.get("animal", "")) or "ANIMAL"
+
+    def lines(k):                                                  # the name in lines of what fits
+        out = [""]
+        for word in name.split():
+            t = (out[-1] + " " + word).strip()
+            if out[-1] and _pix_w(t, k) > wide:
+                out.append(word)
+            else:
+                out[-1] = t
+        return out
+    k = next((k for k in (6, 5, 4, 3) if len(lines(k)) <= (1 if k == 6 else 2) and all(_pix_w(t, k) <= wide for t in lines(k))), 3)
+    y = 116
+    for ln in lines(k)[:3]:
+        _pix(d, left, y, ln[:wide // (6 * k)], k, white)
+        y += 9 * k
+    y = max(y + 2, 160)
+    if p.get("money"):
+        t = f"{int(p['money']):,}"
+        k = next((k for k in (4, 3) if _pix_w(t, k) <= wide - 40), 2)
+        _sign(d, left, y + 5, "coin", 3, gold)
+        _pix(d, left + 38, y + 18 - 7 * k // 2, t, k, gold)
+    if p.get("won") or p.get("perfect"):
+        _tag(d, left, 264, "I BEAT IT" if p.get("won") else "PERFECT CATCH", (255, 214, 64), dark, "crown" if p.get("won") else "star")
     # who and where
-    d.rectangle([0, h - 58, w, h], fill=(12, 14, 20, 225))
+    d.rectangle([0, h - 56, w, h], fill=night)
+    d.rectangle([0, h - 56, w, h - 53], fill=_mix(col, night, .4))
     who, w2 = clean(p.get("hunter", ""), p.get("spare", ""))
-    place = p.get("region_name", "")
-    fp = _font(23)
-    room = w - 56 - d.textlength(place, font=fp) - 24
-    f, who = _fit(d, who or "A hunter", room, 28, 18, w2, 1)
-    _write(d, (28, h - 29), who, f, white, 1, "lm")
-    d.text((w - 28, h - 29), place, font=fp, fill=soft, anchor="rm")
-    d.rectangle([0, 0, w - 1, h - 1], outline=(12, 14, 20), width=9)
-    d.rectangle([2, 2, w - 3, h - 3], outline=col, width=5)
+    place = _plain(p.get("region_name", ""))
+    room = w - 48 - _pix_w(place, 2) - 24
+    _pix(d, w - 24 - _pix_w(place, 2), h - 36, place, 2, soft, None)
+    raw = unicodedata.normalize("NFKD", str(p.get("hunter", ""))).upper()             # "Müller" stays "MULLER", emoji go away
+    some = " ".join("".join(c for c in raw if c in _LETTERS).split())
+    big = some if sum(c.isalnum() for c in some) >= max(1, .7 * sum(c.isalnum() for c in raw)) else _plain(who or "A hunter")
+    if big:
+        k = 3 if _pix_w(big, 3) <= room else 2
+        if _pix_w(big, k) > room:
+            big = big[:room // (6 * k) - 3].rstrip() + "..."
+        _pix(d, 24, h - 29 - 7 * k // 2, big, k, white, None)
+    else:                                                          # other letters than ours (Greek, Cyrillic): the normal font
+        f, who = _fit(d, who, room, 26, 18, w2, 1)
+        _write(d, (24, h - 27), who, f, white, 1, "lm")
+    d.rectangle([0, 0, w - 1, h - 1], outline=night, width=12)
+    d.rectangle([4, 4, w - 5, h - 5], outline=col, width=4)
+    for x in (0, w - 12):                                          # the corners of the frame
+        for y in (0, h - 12):
+            d.rectangle([x, y, x + 11, y + 11], fill=night)
+            d.rectangle([x + 4, y + 4, x + 7, y + 7], fill=white)
     return _png(im)
 
 

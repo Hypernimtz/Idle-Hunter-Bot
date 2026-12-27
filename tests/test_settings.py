@@ -158,7 +158,7 @@ def test_daily_panel_reminds_you_to_vote():
     assert "Next vote" in vote and '"custom_id": "vote:claim:9", "emoji"' in vote and vote.count('"disabled": true') == 1
     assert app.claim_daily("9")
     claimed = app.build_daily_components("9", claimed=True)
-    assert "Your traps caught" in json.dumps(claimed, ensure_ascii=False)
+    assert "Daily reward claimed" in json.dumps(claimed, ensure_ascii=False)
 
 
 def test_intro_is_tiny_and_the_tour_lives_in_tutorial():
@@ -315,7 +315,7 @@ def test_invite_offers_server_account_and_support_links():
     assert "Add to Server" in blob and "Add to Account" in blob and "Support Server" in blob
     assert "integration_type=1" in blob and "scope=bot" in blob.replace("%20", " ").replace("+", " ")
     row = next(c for c in _components(posts[-1]) if c.get("type") == 1)["components"]
-    assert len(row) == 3 and all(b["style"] == 5 for b in row)
+    assert len(row) == 4 and all(b["style"] == 5 for b in row[:3]) and row[3]["custom_id"] == "nav:menu:51"
 
 
 def test_balance_command_for_yourself_and_for_others():

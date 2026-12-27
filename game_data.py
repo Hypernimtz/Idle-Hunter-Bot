@@ -984,7 +984,7 @@ _EMOJI_FALLBACK_ART = {
     "carpathian_red_deer": "red_deer", "carpathian_boar": "eurasian_boar",
 }
 # Signs the owner is still drawing (docs/art-list.md): a plain emoji until a picture with this name is uploaded.
-for _bk, _bv in {"daily_trap": "🪤", "crown": "👑", "team_dog": "🐕", "camp_visit": "⛺", "mythic_trail": "🗺️", "tune_tool": "🔧",
+for _bk, _bv in {"crown": "👑", "team_dog": "🐕", "camp_visit": "⛺", "mythic_trail": "🗺️", "tune_tool": "🔧",
                  "look_shop": "🎨", "hunt_picture": "📷"}.items():
     EMOJI.setdefault(_bk, _bv)
 # Badge keys that had no registry entry at all (SPECIAL_BADGES referenced them).
@@ -4758,6 +4758,19 @@ ACHIEVEMENTS: dict[str, list | dict] = {
 }
 
 
+def achievement_amount(ach_key: str, rtype: str, amount: int, level: int) -> int:
+    """What a step pays a player of this level. Crates can be bought from others, so the big money for opening them follows
+    the level (the full amount in the last region); otherwise a new account could buy 250 cheap crates for ◈ 100M."""
+    if ach_key != "crates_opened" or rtype != "money" or amount < 100_000_000:
+        return amount
+    share = (crate_value_scale(level) / crate_value_scale(10 ** 9)) ** 1.5
+    if share >= 1:
+        return amount
+    paid = int(amount * share)
+    step = 10 ** max(0, len(str(paid)) - 2)          # two digits and zeros: ◈ 340,000
+    return paid // step * step
+
+
 # ─────────────────────────────────────────────
 # ACHIEVEMENT TITLES
 # ─────────────────────────────────────────────
@@ -4849,12 +4862,20 @@ def parse_amount(raw: str) -> int | None:
     """"5,000" / "50k" / "1.5M" / "2b" -> an exact int (None when it isn't a number). Whole numbers go through int() and
     decimals through Decimal, so nothing is rounded by a float ("1.001K" is 1001, not 1000; 9007199254740993 stays as typed)."""
     import decimal as _dec
-    raw = raw.strip().upper().replace(",", "").replace("_", "")
+    import re as _re
+    raw = raw.strip().upper().replace("_", "").replace(" ", "").replace("◈", "")
     mult = 1
     for suffix, m in (("T", 1_000_000_000_000), ("B", 1_000_000_000), ("M", 1_000_000), ("K", 1_000)):
         if raw.endswith(suffix):
             raw, mult = raw[:-1], m
             break
+    # A sign followed by groups of exactly three digits splits thousands ("5,000", "5.000", "1.234.567"); a single one followed
+    # by anything else is a decimal point ("1,5K"). With a K or M behind it a dot is always the decimal point ("1.001K").
+    if raw.count(",") == 1 and "." not in raw and not _re.fullmatch(r"[+-]?[1-9]\d{0,2},\d{3}", raw):
+        raw = raw.replace(",", ".")
+    elif "," not in raw and _re.fullmatch(r"[+-]?[1-9]\d{0,2}(\.\d{3})+", raw) and (mult == 1 or raw.count(".") > 1):
+        raw = raw.replace(".", "")
+    raw = raw.replace(",", "")
     try:
         body = raw[1:] if raw[:1] in "+-" else raw
         if body.isascii() and body.isdigit():
@@ -4865,6 +4886,8 @@ def parse_amount(raw: str) -> int | None:
             if not val.is_finite():                                   # "inf", "nan"
                 return None
             out = int(val * mult)
+            if out != val * mult:                                     # "1.5" of something: ask again instead of cutting it off
+                return None
     except (ValueError, ArithmeticError):                             # "1e999", junk
         return None
     return out if abs(out) < 10 ** 40 else None
@@ -5063,7 +5086,7 @@ QUEST_TEMPLATES = [
         "base_count":  3,
         "base_xp":     1200,
         "base_money":  15_000,
-        "max_count":   18,
+        "max_count":   6,     # crates can't be hunted faster at a high level
     },
     {
         "id":          "open_crate_tier",
@@ -5074,7 +5097,7 @@ QUEST_TEMPLATES = [
         "base_xp":     1500,
         "base_money":  18_000,
         "bonus_crate": "Rare Crate", "bonus_chance": 0.5,
-        "max_count":   6,    # a SPECIFIC tier (e.g. Legendary Crate) is scarcer than "any"
+        "max_count":   3,    # a SPECIFIC tier (e.g. Legendary Crate) is scarcer than "any"
         "requires":    {"crate_tier": True},
     },
     {
@@ -5238,7 +5261,7 @@ WEEKLY_QUEST_TEMPLATES = [
         "base_xp":     4500,
         "base_money":  45_000,
         "bonus_crate": "Epic Crate", "bonus_chance": 0.5,
-        "max_count":   80,
+        "max_count":   25,
     },
 ]
  
@@ -5509,7 +5532,7 @@ RULES = [
     ("4", "Respect Other Players", "Harassment, threats, hate speech, or targeted abuse toward other players will not be tolerated. This includes slurs, discrimination, and any form of bullying — in DMs, tribes, or public spaces."),
     ("5", "No Spam", "Spamming commands, buttons, or messages excessively disrupts the experience for everyone. Repeated spam after a warning may result in a temporary or permanent ban."),
     ("6", "No Scamming", "Scamming other players out of money, gems, or items through deception is prohibited. All trades and gifts are final — we do not reverse transactions, so be careful who you trust."),
-    ("7", "Tribe Conduct", "Tribe leaders and officers are responsible for their tribe's behaviour. Abusing tribe tools such as repeated invite spam, mass kicking, or using tribe chat to harass is not allowed."),
+    ("7", "Tribe Conduct", "Tribe leaders and officers are responsible for their tribe's behaviour. Do not send invites again and again, kick many members for no reason, or use a tribe name or text to insult people."),
     ("8", "No Real Money Trading", "Selling, buying, or trading in-game currency, items, or accounts for real money is strictly forbidden. Any accounts involved will be permanently banned with no appeal accepted."),
     ("9", "Use Commands Responsibly", "Commands like /suggest and /report exist to improve the game. Abusing them to spam developers or file false reports is not allowed and will result in a cooldown or ban."),
     ("10", "No Impersonation", "Do not impersonate developers, admins, or other players. Claiming to have special permissions or lying about your identity to manipulate others will result in a ban."),

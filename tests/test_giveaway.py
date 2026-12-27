@@ -590,7 +590,7 @@ def test_manage_from_the_list_and_only_admins_can():
     lst = next(c for c in app.giveaway_group.commands if c.name == "list").callback
     with _Staff() as s:
         run(lst(s.it("71")))
-        assert "gwa:" not in "".join(s.out) and "Giveaway" in s.h.ephemerals[-1]        # a player only sees the list
+        assert "gwa:" not in "".join(s.out) and "Running in this server" in s.out[-1]        # a player only sees the list
         run(lst(s.it(s.ADMIN)))
         assert g["id"] in s.out[-1] and other["id"] not in s.out[-1]
         n = len(s.out)

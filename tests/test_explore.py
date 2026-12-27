@@ -216,15 +216,15 @@ def test_the_border_is_drawn_only_where_the_world_ends():
         with terrain():
             st = app._ex_state(U)
             st["animals"] = []
-            amber = lambda px: px[0] > 200 and 150 < px[1] < 230 and px[2] < 130
+            edge = lambda px: min(px[:3]) > 200
             im = _png_ok(app._ex_render(app._ex_snapshot(U)))                                        # the start: walls on all four sides
             W = im.size[0]
-            assert amber(im.getpixel((W // 2, 2))) and amber(im.getpixel((W // 2, W - 3)))
-            assert amber(im.getpixel((2, W // 2))) and amber(im.getpixel((W - 3, W // 2)))
+            assert edge(im.getpixel((W // 2, 2))) and edge(im.getpixel((W // 2, W - 3)))
+            assert edge(im.getpixel((2, W // 2))) and edge(im.getpixel((W - 3, W // 2)))
             st["steps"] = 20
             st["x"], st["y"] = 5, 5                                                              # mid-field: no border in the picture
             im = _png_ok(app._ex_render(app._ex_snapshot(U)))
-            assert not any(amber(im.getpixel(p)) for p in ((W // 2, 2), (W // 2, W - 3), (2, W // 2), (W - 3, W // 2)))
+            assert not any(edge(im.getpixel(p)) for p in ((W // 2, 2), (W // 2, W - 3), (2, W // 2), (W - 3, W // 2)))
     finally:
         app._ex_art.update(saved)
 
@@ -862,7 +862,7 @@ def test_you_can_only_shoot_inside_your_tools_range():
         assert _xrow("fire", comps)[0]["disabled"] is False and "target" in json.dumps(comps)
 
 
-def test_the_yellow_target_is_the_one_you_pick_and_fire_hits_it():
+def test_the_marked_target_is_the_one_you_pick_and_fire_hits_it():
     d = _fresh(tool="Longbow", owned_tools=["Longbow"])
     ammo = gd.get_ammo_for_tool("Longbow")[0]
     d["ammo_inv"], d["equipped_ammo"] = {ammo: 50}, ammo
@@ -901,7 +901,7 @@ def test_targeting_buttons_and_nothing_to_cycle():
         assert _xrow("fire")[1]["disabled"] is False
 
 
-def test_the_picture_marks_step_tiles_with_yellow_boxes_and_the_target_with_a_circle():
+def test_the_picture_marks_only_the_target_with_a_circle_and_has_no_yellow():
     from PIL import Image
     saved = dict(app._ex_art)
     app._ex_art.update({gd.EXPLORE_GROUND["village"]: Image.new("RGBA", (128, 128), (0, 120, 0, 255)),
@@ -917,13 +917,15 @@ def test_the_picture_marks_step_tiles_with_yellow_boxes_and_the_target_with_a_ci
             assert snap["moves"] == [(2, 0)] and snap["animals"][0]["target"] and snap["animals"][0]["inrange"]
             im = _png_ok(app._ex_render(snap))
             T = app.EXPLORE_TILE_PX
+            white = lambda p: min(p[:3]) > 200
             yellow = lambda p: p[0] > 200 and p[1] > 170 and p[2] < 140
-            assert yellow(im.getpixel((2 * T + 3, T // 2)))                      # an outline round the tile you can step on
-            assert not yellow(im.getpixel((2 * T + T // 2, T // 2)))               # ...not a filled box
-            assert yellow(im.getpixel((4 * T + 5, T // 2)))                      # the bold circle round the target
-            st["animals"][0]["x"] += 2                                           # out of reach: just a faint ring
+            assert not white(im.getpixel((2 * T + 3, T // 2)))                   # no box round the tiles you can step on
+            assert white(im.getpixel((4 * T + 5, T // 2)))                       # the bold circle round the target
+            assert not any(yellow(im.getpixel((x, y))) for x in range(2 * T, 5 * T, 3) for y in range(0, 2 * T, 3) if not 3 * T <= x < 4 * T
+                           and T * .3 > y % T)                                   # and no yellow marks (the owner's wish)
+            st["animals"][0]["x"] += 2                                           # out of reach: no circle
             im = _png_ok(app._ex_render(app._ex_snapshot(U)))
-            assert not yellow(im.getpixel((6 * T + 7, T // 2)))
+            assert not white(im.getpixel((6 * T + 7, T // 2)))
     finally:
         app._ex_art.clear()
         app._ex_art.update(saved)
@@ -959,7 +961,7 @@ def test_the_info_sheet_explains_the_range_with_a_7x7_picture():
     _fresh(tool="Shotgun")
     blob = json.dumps(app.build_explore_info_components(U), ensure_ascii=False)
     assert "attachment://range.png" in blob and "Cone" in blob and "Reach **2** tiles" in blob and "Shotgun" in blob
-    assert "Yellow circle" in blob and "Yellow outlines" in blob and "Hit chance" in blob
+    assert "White circle" in blob and "Yellow" not in blob and "Hit chance" in blob
     words = "".join(b.get("content", "") for b in app.build_explore_info_components(U)[0]["components"])
     assert len(words) < 980, len(words)                                          # the essentials only
     assert "attachment://" not in json.dumps(app.build_explore_info_components(U, image=False))

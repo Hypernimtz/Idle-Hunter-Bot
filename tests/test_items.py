@@ -166,7 +166,7 @@ def test_lucky_hammer_doubles_next_crate_money_or_gems():
     import random as _random
     money_entry = next(e for e in game_data.CRATE_REWARDS["Common Crate"] if e[1] == "money")
     orig = _random.choices
-    _random.choices = lambda population, weights, k: [money_entry]
+    _random.choices = lambda population, weights, k: [money_entry] if money_entry in population else orig(population, weights=weights, k=k)
     _random.uniform = lambda a, b: a   # deterministic low roll
     try:
         async def _go():

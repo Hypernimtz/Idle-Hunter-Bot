@@ -285,6 +285,8 @@ def test_admin_panel_holds_the_old_bot_and_update_commands():
                 run(m.on_submit(f.it(admin)))
                 run(asyncio.sleep(0))
             fill(f"admin:modal:dev_mail:{admin}", msg_in="Hello hunters")
+            assert app.DEV_MAIL != "Hello hunters" and "Hello hunters" in f.shown[-1]         # shown first, sent with Confirm
+            f.click(admin, f"admin:confirm:{next(iter(app._admin_pending))}:{admin}")
             assert app.DEV_MAIL == "Hello hunters" and app.data[U]["mail_dev_content_read"] == ""
             fill(f"admin:modal:season_picture:{admin}", url_in="")
             assert "cleared" in f.shown[-1]

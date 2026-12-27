@@ -144,7 +144,7 @@ def test_travel_takes_two_clicks_in_the_same_message():
         assert f"travel:confirm:forest:{U}" in ids(panels[-1]) and "min" in fits(panels[-1]) and not d["travel"]
     panels, _ = click(U, f"travel:confirm:forest:{U}")
     arrive = d["travel"]["arrive_ts"]
-    assert "You land <t:" in fits(panels[-1]) and f"nav:world:{U}" in ids(panels[-1])
+    assert "Landing <t:" in fits(panels[-1]) and f"nav:world:{U}" in ids(panels[-1])
     d["travel"]["arrive_ts"] = arrive - 30
     click(U, f"travel:confirm:forest:{U}")                                              # a second click doesn't restart the trip
     assert d["travel"]["arrive_ts"] == arrive - 30

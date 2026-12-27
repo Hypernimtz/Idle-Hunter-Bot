@@ -64,6 +64,7 @@ def _select(comps):
 
 def test_editor_is_off_by_default_even_for_admins_and_nothing_changes():
     d = _fresh("1")
+    d["total_caught"] = 5                                   # the hint is for players who hunted already
     assert app.profile_editor_on("1") is False and "profile_editor" not in d
     comps = app.build_profile_components("1", "Hunter", "main")
     assert _select(comps) is None

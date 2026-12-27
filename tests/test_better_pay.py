@@ -250,7 +250,7 @@ def test_an_unpicked_gift_is_not_lost_and_yesterdays_button_still_works():
 def test_a_daily_claimed_just_before_the_update():
     d = _user(1, last_daily_date=app.today_utc(), daily_streak=12)    # no card and no saved claim yet
     text = json.dumps(app.build_daily_components(U), ensure_ascii=False)
-    assert "empty for today" in text and "daily:claim" not in text and "daily:gift" not in text
+    assert "Daily reward claimed" in text and "daily:claim" not in text and "daily:gift" not in text
     assert not app.claim_daily(U) and d["daily_streak"] == 12
     d["last_daily_date"] = _day(1)
     assert app.claim_daily(U) and d["daily_card"] == 1 and d["daily_streak"] == 13

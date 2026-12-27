@@ -354,7 +354,7 @@ def test_existing_players_keep_their_private_panels():
         assert c.press(B, f"hunt:again:{B}", private=True, guild=777)[0][0] == "edit"
         assert c.press(B, f"hunt:again:{A}", guild=777)[0][0] == "public"         # a stranger's hunt is their own new message
         out = c.press(B, f"hunt:sell_all:{A}", guild=777)
-        assert "controlled by" in out[0][1]
+        assert "belong to" in out[0][1]
         out = c.press(B, f"nav:menu:{A}", guild=777)
         assert out[0][0] == "private" and "onb:" not in out[0][1]                 # their own menu
 

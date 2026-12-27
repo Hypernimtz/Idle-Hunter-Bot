@@ -203,7 +203,7 @@ def test_the_card_says_what_happened_and_has_a_way_on():
         assert "<t:" in text(app.build_duel_card(d))
         click(by, f"fight:{sub}:{d['id']}")
         p = app.build_duel_card(d)
-        assert why in text(p) and "0 : 0" not in text(p) and f"fight:hub:main:{A}" in ids(p)
+        assert why in text(p) and "0 : 0" not in text(p) and f"fight:hub:new:{A}" in ids(p)
     d.update(status="active", bet=0)
     app._fd_begin_round(d)
     assert "<t:" in text(app.build_duel_card(d))

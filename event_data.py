@@ -645,7 +645,7 @@ BIOME_CLUES = {
                      "Pyramids on one horizon, nothing on the other."],
     "sunken_coast": ["Grey water, gulls and a lighthouse.", "Cod, seals and whales off Cape Ann.",
                      "The sea here has been taking things for centuries."],
-    "tundra": ["Treeless ridges and thin air.", "The high alpine summits of the Carpathians.",
+    "tundra": ["Treeless ridges and thin air.", "The high alpine summits of the Transylvanian Alps.",
                "Under the stars here the vampires are not a joke."],
     "jungle": ["Steam, vines and rain you can drink.", "Tigers, macaques and pangolins; Southeast Asia and Japan.",
                "Everything here is green, and most of it is watching."],
