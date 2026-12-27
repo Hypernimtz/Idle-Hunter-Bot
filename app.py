@@ -37002,9 +37002,9 @@ async def loop_lag_monitor():
                   f"({len(data)} users cached)")
     _lag_last = now
 
-@tasks.loop(hours=24)
+@tasks.loop(hours=12)
 async def db_backup_task():
-    """Daily consistent snapshot of the SQLite DB (the newest 3, and one for each of the last 7 days, are kept). Set BACKUP_DIR
+    """Consistent snapshot, twice a day, of the SQLite DB (the newest 3, and one for each of the last 7 days, are kept). Set BACKUP_DIR
     in token.env to put them somewhere other than next to the DB."""
     if _lock_lost or not _data_loaded_ok:
         return

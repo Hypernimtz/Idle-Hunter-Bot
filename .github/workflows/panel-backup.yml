@@ -1,0 +1,95 @@
+name: Back up the panel's data
+
+# While the bot runs on the hosting panel: twice a day, copy the newest database backup that the bot wrote into its own
+# "backups" folder, and the small live files, to the PRIVATE backup repository. Same format and rules as tools/pi_backup.py.
+# This repository is public: nothing from the files may be printed here or kept as an artifact.
+# Needs the secret BACKUP_KEY (tools/panel_backup_setup.ps1 makes it). Without it the job ends quietly.
+
+on:
+  schedule:
+    - cron: "37 4,16 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: panel-backup
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PANEL_HOST: https://panel.xsystemshosting.com
+  SERVER_ID: 994c56ab
+  BOT_DIR: ${{ vars.BOT_DIR || '' }}
+  BACKUP_REPO: ${{ vars.BACKUP_REPO || 'Hypernimtz/Idle-Hunter-Backup' }}
+
+jobs:
+  backup:
+    # The Pi makes its own backups (tools/pi_backup_setup.sh).
+    if: vars.PI_DEPLOY != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PANEL_API_KEY: ${{ secrets.PANEL_API_KEY }}
+      BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
+      CURL_RETRY: --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 15 --max-time 300
+    steps:
+      - name: Is it set up?
+        id: ready
+        run: |
+          if [ -n "$BACKUP_KEY" ] && [ -n "$PANEL_API_KEY" ]; then
+            echo "yes=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No BACKUP_KEY secret yet: run tools/panel_backup_setup.ps1 on your computer."
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.ready.outputs.yes
+        with:
+          persist-credentials: false
+
+      - name: Fetch the newest backup and the live files
+        if: steps.ready.outputs.yes
+        run: |
+          set -euo pipefail
+          panel() { curl -sS $CURL_RETRY --fail -G -H "Authorization: Bearer $PANEL_API_KEY" -H "Accept: application/json" "$@"; }
+          api=""
+          for kind in wings elytra; do
+            if panel -o /dev/null "$PANEL_HOST/api/client/servers/$kind/$SERVER_ID/resources" 2>/dev/null; then
+              api="$PANEL_HOST/api/client/servers/$kind/$SERVER_ID"; break
+            fi
+          done
+          [ -n "$api" ] || { echo "::error::The panel did not answer."; exit 1; }
+
+          dir=""
+          for d in "$BOT_DIR" / /root /home/container; do
+            [ -n "$d" ] || continue
+            if panel --data-urlencode "directory=$d" "$api/files/list" 2>/dev/null | jq -e '.data[] | select(.attributes.name == "app.py")' > /dev/null; then
+              dir="${d%/}"; break
+            fi
+          done
+          newest=$(panel --data-urlencode "directory=$dir/backups" "$api/files/list" \
+            | jq -r '[.data[].attributes.name | select(test("^idle_hunter-[0-9]{8}-[0-9]{6}\\.db$"))] | sort | last // empty')
+          [ -n "$newest" ] || { echo "::error::No backup found in the bot's backups folder."; exit 1; }
+          echo "Newest backup: $newest"
+          day=$(printf '%s' "$newest" | cut -c13-20)
+          if [ "$day" -lt "$(date -u -d '2 days ago' +%Y%m%d)" ]; then
+            echo "::error::The newest backup is older than two days. Is the bot running?"
+            exit 1
+          fi
+
+          url=$(panel --data-urlencode "file=$dir/backups/$newest" "$api/files/download" | jq -r '.attributes.url')
+          echo "::add-mask::$url"
+          curl -sS $CURL_RETRY --fail -o idle_hunter.db "$url"
+          for f in runtime_state.json config.json lottery.json admin_actions.log; do
+            panel -o "$f" --data-urlencode "file=$dir/$f" "$api/files/contents" 2>/dev/null || { rm -f "$f"; echo "$f: not there"; }
+          done
+
+      - name: Check it and store it in the private repository
+        if: steps.ready.outputs.yes
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$BACKUP_KEY" | tr -d '\r' > ~/.ssh/idle_backup
+          chmod 600 ~/.ssh/idle_backup
+          DEPLOY_DATA="$RUNNER_TEMP/idle-data" python3 tools/pi_backup.py
