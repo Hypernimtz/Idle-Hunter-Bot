@@ -479,5 +479,10 @@
       "events": "• **Secret Santa**: see who gets your present today, pick the gift and write the card. You get a message when they open it.",
       "world": "• Catch a Rare animal or better and you hold that region in your server for the day. Look for the crown."
     }
+  },
+  {
+    "key": "2026-12-keepsake-names",
+    "title": "Keepsakes have names on your profile",
+    "message": "• `/profile` says **Keepsakes** and **Badges** in front of them now, and shows the name of each keepsake. The egg is the **Hatching Shell** from season level 20."
   }
 ]

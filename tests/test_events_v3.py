@@ -1004,7 +1004,7 @@ def test_profile_shows_keepsakes():
     _reset()
     app._grant_keepsake(U, "glitch_cube")
     app._grant_keepsake(U, "baton")
-    assert app.keepsake_line(U) == "🧊 🚩"
+    assert app.keepsake_line(U).endswith("**Keepsakes:** 🧊 " + ED.KEEPSAKES[app.data[U]["keepsakes"][0]][1] + " · 🚩 Relay Baton")
     blob = json.dumps(app.build_profile_components(U, "x") if hasattr(app, "build_profile_components") else [], ensure_ascii=False)
     assert "🧊" in blob or not blob
 

@@ -2242,8 +2242,11 @@ def explore_keepsake_line(user_id: str) -> str:
 
 
 def keepsake_line(uid: str) -> str:
-    ks = data.get(uid, {}).get("keepsakes") or []
-    return " ".join(ED.KEEPSAKES[k][0] for k in ks if k in ED.KEEPSAKES)
+    """'Keepsakes: 🥚 Hatching Shell · 🍬 Candy Cane'. With more than four only the pictures, or the line gets too long."""
+    ks = [ED.KEEPSAKES[k] for k in data.get(uid, {}).get("keepsakes") or [] if k in ED.KEEPSAKES]
+    if not ks:
+        return ""
+    return f"{emoji('gift')} **Keepsakes:** " + (" · ".join(f"{k[0]} {k[1]}" for k in ks) if len(ks) <= 4 else " ".join(k[0] for k in ks))
 
 
 def _ev3_grant(uid: str, r: dict) -> list[str]:
@@ -9090,7 +9093,7 @@ def gemstone_line(user_id: str) -> str:
     """Profile line for decorative gemstones — '' when the player has none."""
     g = data.get(user_id, {}).get("gemstones", {}) or {}
     parts = [f"{GEMSTONE_ICONS[r]} {int(g[r]):,}" for r in RARITY_KEYS if g.get(r, 0) > 0]
-    return (f"{emoji('gem')} Gemstones: " + " · ".join(parts)) if parts else ""
+    return (f"{emoji('gem')} **Gemstones:** " + " · ".join(parts)) if parts else ""
 
 # ── Forge-finished reminder ─────────────────────────────────────────────
 # A crystal takes CRYSTAL_CRAFT_SECONDS to fuse. When the player queues one we
@@ -16734,7 +16737,7 @@ def _profile_badge_line(user_id: str) -> str:
         if ico in parts:
             parts.insert(0, parts.pop(parts.index(ico)))
     more = len(parts) - _PROFILE_BADGES_SHOWN
-    return " ".join(parts[:_PROFILE_BADGES_SHOWN]) + (f" and {more} more badge{'s' if more != 1 else ''}" if more > 0 else "")
+    return ("**Badges:** " if parts else "") + " ".join(parts[:_PROFILE_BADGES_SHOWN]) + (f" and {more} more badge{'s' if more != 1 else ''}" if more > 0 else "")
 
 def build_profile_components(user_id: str, display_name: str,
                                active_panel: str = "main", viewer_id: str = None, picture: bool = False, editor: bool = False) -> list:
