@@ -1764,8 +1764,7 @@ def _fox_reward(user_id: str) -> str:
         got = _grant_event_reward(user_id, title="Outfoxed", badge="event_fox", completes_event=True)
     st["lead"] = FOX_LEAD_START + st["recovered"]   # the fox gets craftier
     line = "🦊 You corner the fox and grab the parcel — " + " and ".join(bits) + "!"
-    if got:
-        line += f"\n-# {emoji('sports_medal')} Unlocked " + " + ".join(got) + "."
+    _tell_unlocked(user_id, got)
     return line
 
 def fox_route(user_id: str, route: str) -> dict:
@@ -2287,10 +2286,14 @@ def _ev3_unlocks(uid: str, spec: dict) -> list[str]:
         tag = f"rw{at}"
         if tag not in st["claimed"] and st["prog"] >= _ev3_effective_at(uid, spec, at):
             st["claimed"].append(tag)
-            got = _ev3_grant(uid, r)
-            if got:
-                lines.append(f"{emoji('sports_medal')} Unlocked " + " + ".join(got) + ".")
+            _tell_unlocked(uid, _ev3_grant(uid, r))
     return lines
+
+
+def _tell_unlocked(uid: str, got: list) -> None:
+    """A title, badge or keepsake is the player's own news: it comes as a private message right after the press."""
+    if got:
+        notify_player(uid, f"{emoji('sports_medal')} Unlocked " + " + ".join(got) + ".\n-# Wear titles and badges from `/progression`. Keepsakes show on your `/profile`.")
 
 
 def _ev3_award(uid: str, spec: dict, n: int) -> list[str]:
@@ -2890,8 +2893,8 @@ def _hol_start(uid: str, spec: dict, st: dict) -> None:
         mark_user_dirty(uid)
 
 
-def _hol_item(uid: str, spec: dict) -> str:
-    item = random.choice(spec["items"])
+def _hol_item(uid: str, spec: dict, item: str = "") -> str:
+    item = item or random.choice(spec["items"])
     if item in HEALING_ITEMS:
         inv = data[uid].setdefault("healing_inv", {})
         inv[item] = inv.get(item, 0) + 1
@@ -3001,13 +3004,52 @@ def _hol_resolve(uid: str, spec: dict, key: str) -> dict:
     return {"msg": f"{emoji('check_mark')} Your resolution: **{label}**. {todo} before the event ends.", "lines": []}
 
 
-async def _hol_send(uid: str, ev: dict, spec: dict) -> dict:
-    """Secret Santa / a New Year wish: a small item for a random hunter who played this week. One a day to send and one a day
-    to get, and nobody can pick who gets it, so second accounts gain nothing."""
-    now, day = time.time(), f"{int(ev['started_ts'])}:{_ev3_day(ev)}"
-    pool = [u for u, d in data.items() if u != uid and now - d.get("_last_hunt_ts", 0) < 7 * 86400 and d.get("_present_day") != day
-            and d.get("level", 1) >= 2 and not d.get("is_tester") and not is_banned(u)]
-    who = random.choice(pool) if pool else ""
+def _hol_day(ev: dict) -> str:
+    return f"{int(ev['started_ts'])}:{_ev3_day(ev)}"
+
+
+def _hol_receiver(uid: str, ev: dict) -> str:
+    """The random hunter who gets this player's present today: somebody who played this week and has none yet, or "". It stays the
+    same however often the screen is opened, and nobody can pick, so second accounts gain nothing."""
+    dd, now, day = _ev3_daily(uid, ev), time.time(), _hol_day(ev)
+    fits = lambda u: (u in data and u != uid and now - data[u].get("_last_hunt_ts", 0) < 7 * 86400 and data[u].get("_present_day") != day
+                      and data[u].get("level", 1) >= 2 and not data[u].get("is_tester") and not is_banned(u))
+    if not fits(dd.get("to", "")):
+        pool = [u for u in data if fits(u)]
+        dd["to"] = random.choice(pool) if pool else ""
+        mark_user_dirty(uid)
+    return dd["to"]
+
+
+def _hol_wrap_components(uid: str, ev: dict, spec: dict, item: int = -1) -> list:
+    """The private screen of a Secret Santa: pick the gift, then the note. `item`: the gift that was picked, -1 for none yet."""
+    dd, w = _ev3_daily(uid, ev), spec["wrap"]
+    who = "" if dd.get("sent") else _hol_receiver(uid, ev)
+    if dd.get("sent") or not who:
+        text = (f"{emoji('cross_mark')} You sent one today already. You can send the next one tomorrow." if dd.get("sent") else
+                f"{spec['send'][1]} Every hunter has a present today, so there is nobody left to surprise. Leave one for the animals of the forest?")
+        rows = [] if dd.get("sent") else [{"type": 1, "components": [_mbtn("Leave a present", f"ev3:hol:note-0-0:{uid}", "gift", 3)]}]
+        return [{"type": 17, "accent_color": 0xC0392B, "spoiler": False, "components": [{"type": 10, "content": text}, *rows]}]
+    d = data[who]
+    where = BIOME_NAMES.get(d.get("biome", "village"), "Village")
+    text = [f"### {spec['send'][1]} {w['title']}", f"Today it goes to **{get_username(who)}**, level **{d.get('level', 1):,}**, hunting in the **{where}**.", w["secret"], ""]
+    if not 0 <= item < len(spec["items"]):
+        text.append("**1 of 2 · What do you put in the box?** It costs you nothing.")
+        rows = [{"type": 1, "components": [
+            {"type": 2, "style": 2, "label": n, "custom_id": f"ev3:hol:box-{i}:{uid}", **({"emoji": e} if (e := emoji_partial(_use_info(n)[1] or "gift")) else {})}
+            for i, n in enumerate(spec["items"])]}]
+    else:
+        text += [f"In the box: **{spec['items'][item]}** {emoji('check_mark')}", "", "**2 of 2 · What do you write on the card?**"]
+        rows = [{"type": 1, "components": [{"type": 3, "custom_id": f"ev3:hol:note-{item}:{uid}", "placeholder": "Pick what the card says", "options": [
+            {"label": n, "value": str(i)} for i, n in enumerate(spec["wishes"])]}]},
+            {"type": 1, "components": [_mbtn("Other gift", f"ev3:hol:again:{uid}")]}]
+    return [{"type": 17, "accent_color": 0xC0392B, "spoiler": False, "components": [{"type": 10, "content": "\n".join(text)}, *rows]}]
+
+
+async def _hol_send(uid: str, ev: dict, spec: dict, item: int = 0, note: int = 0) -> dict:
+    """Secret Santa / a New Year wish: the gift and the card go to the hunter of today. One a day to send and one a day to get."""
+    day, item, note = _hol_day(ev), spec["items"][item % len(spec["items"])], spec["wishes"][note % len(spec["wishes"])]
+    who = _hol_receiver(uid, ev)
     async with multi_user_transaction(*filter(None, (uid, who))):
         st = _ev3_st(uid)
         if st is None:
@@ -3019,16 +3061,18 @@ async def _hol_send(uid: str, ev: dict, spec: dict) -> dict:
         icon, more = spec["send"][1:]
         if who and data[who].get("_present_day") != day:
             data[who]["_present_day"] = day
-            item = _hol_item(who, spec)
-            notify_player(who, spec["got"].format(**{"item": item, "from": get_username(uid), "wish": random.choice(spec.get("wishes", [""]))}))
+            _hol_item(who, spec, item)
+            notify_player(who, spec["got"].format(**{"item": item, "from": get_username(uid), "wish": note}))
+            data[who]["inbox"][-1]["santa"] = uid                          # hears when it is opened, see maybe_notify_inbox
+            _ev3_fire_state(ev, spec)["sent"] = _ev3_fire_state(ev, spec).get("sent", 0) + 1
             mark_user_dirty(who)
-            msg = f"{icon} " + spec["sent"].format(who=get_username(who))
+            msg = f"{icon} " + spec["sent"].format(who=get_username(who), item=item, wish=note)
         else:
             msg = f"{icon} Everybody has one today, so yours goes to the animals of the forest. They love it."
         st["carry"] = st.get("carry", 0) + more
         lines = _hol_kept(uid, spec, st, "wish")
         mark_user_dirty(uid)
-        return {"msg": f"{msg} You get {_hol_things(spec, more)}.", "lines": lines}
+        return {"msg": f"{msg}\n\n{spec['wrap']['thanks']} {_hol_things(spec, more)}. {spec['do'][0]} them in `/events`.", "lines": lines}
 
 
 def _hol_body(uid: str, ev: dict, spec: dict, st: dict) -> tuple[str, list]:
@@ -3042,6 +3086,8 @@ def _hol_body(uid: str, ev: dict, spec: dict, st: dict) -> tuple[str, list]:
            + (f"{spec['thing_emoji']} You have {_hol_things(spec, carry)}. **Pick a color to {do[1]} {'it' if carry == 1 else 'them'}!**" if carry else
               f"{spec['thing_emoji']} You have no {many} right now. **Hunt** to find some.")
            + f"\n-# Found today: {dd.get('found', 0)}/{spec['find_cap_day']} · You {do[2]} {hung} so far · A new day <t:{nxt}:R>")
+    if c.get("sent"):
+        txt += f"\n-# {spec['send'][1]} {spec['wrap']['count'].format(n=c['sent'], s='' if c['sent'] == 1 else 's')}"
     if spec.get("resolutions"):
         res = st.get("res")
         if res:
@@ -3661,14 +3707,27 @@ async def _handle_ev3(interaction: discord.Interaction, parts: list, values: lis
     ev, spec = pair
     if sub == "hol" and spec["mech"] == "holiday":
         act, _, arg = parts[2].partition("-")
-        if act == "send":
-            res = await _hol_send(owner_id, ev, spec)
+        if act in ("send", "again", "box", "note"):                         # wrapping a present happens on a private screen of its own
+            nums = [int(x) for x in [*arg.split("-"), *(values or [])] if str(x).isdigit()]
+            async with user_transaction(owner_id):
+                if _ev3_st(owner_id) is None:
+                    return True
+                _hol_start(owner_id, spec, _ev3_st(owner_id))
+                comps = _hol_wrap_components(owner_id, ev, spec, nums[0] if act == "box" and nums else -1)
+            if act == "note" and len(nums) == 2:
+                res = await _hol_send(owner_id, ev, spec, *nums)
+                comps = [{"type": 17, "accent_color": 0xC0392B, "spoiler": False, "components": [
+                    {"type": 10, "content": "\n".join(filter(None, [res["msg"], *res["lines"]]))}]}]
+            if act == "send":
+                await send_v2_followup(interaction, comps, ephemeral=True)
+            else:
+                await smart_update_v2(interaction, comps)
+            return True
         async with user_transaction(owner_id):
             if _ev3_st(owner_id) is None:
                 return True
-            if act != "send":
-                res = (_hol_use(owner_id, ev, spec, arg) if act == "use" else _hol_gift(owner_id, ev, spec) if act == "gift" else
-                       _hol_chest(owner_id, ev, spec) if act == "chest" else _hol_resolve(owner_id, spec, arg))
+            res = (_hol_use(owner_id, ev, spec, arg) if act == "use" else _hol_gift(owner_id, ev, spec) if act == "gift" else
+                   _hol_chest(owner_id, ev, spec) if act == "chest" else _hol_resolve(owner_id, spec, arg))
             _ev3_flash(owner_id, "\n".join(filter(None, [res["msg"], *res["lines"]])))
         await events_show(interaction, owner_id, theme=False)
         return True
@@ -7979,8 +8038,16 @@ async def maybe_notify_inbox(interaction: discord.Interaction, user_id: str) -> 
     lines = [f"{n['t']}\n-# <t:{n['ts']}:R>" for n in box]
     body = f"### {emoji('gift')} You received something!\n" + "\n".join(lines)
     who = list(dict.fromkeys(n["thanks"] for n in box if n.get("thanks") in data))[:4]
+    santas = [n["santa"] for n in box if n.get("santa") in data]
     try:
-        if who:
+        if santas:                                       # who it was stays secret: the button does not say it
+            d["_santa_thanks"] = santas[-3:]
+            await send_v2_followup(interaction, [{"type": 17, "accent_color": 0xC0392B, "spoiler": False, "components": [
+                {"type": 10, "content": body[:3900]},
+                {"type": 1, "components": [_mbtn("Say thank you", f"loose:thanks:santa:{user_id}", "handshake", 3)]}]}], ephemeral=True)
+            for s in dict.fromkeys(santas):
+                notify_player(s, f"{emoji('gift')} **{get_username(user_id)}** just opened your present!")
+        elif who:
             await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x2ECC71, "spoiler": False, "components": [
                 {"type": 10, "content": body[:3900]},
                 {"type": 1, "components": [_mbtn("Say thanks" if len(who) == 1 else f"Thank {_clip(get_username(u), 40)}",
@@ -15162,6 +15229,15 @@ async def _loose_component(interaction: discord.Interaction, parts: list[str]) -
     loose:thanks:<who beat it>:<the player who got the boot back>: one press, once per boot."""
     user_id, cid = str(interaction.user.id), parts[2] if len(parts) > 3 else ""
     init_user(user_id)
+    if parts[1] == "thanks" and cid == "santa":
+        santas = [s for s in data[user_id].get("_santa_thanks", []) if s in data] if parts[-1] == user_id else []
+        if santas:
+            async with multi_user_transaction(user_id, *santas):
+                santas = data[user_id].pop("_santa_thanks", [])
+                for s in dict.fromkeys(santas):
+                    notify_player(s, f"{emoji('party_popper')} **{get_username(user_id)}** says **thank you** for the present!")
+        await send_ephemeral_v2(interaction, "Your thank you is on its way." if santas else "You already said thank you.", 0x2ECC71)
+        return
     if parts[1] == "thanks":
         ok = False
         if parts[-1] == user_id and cid in data:

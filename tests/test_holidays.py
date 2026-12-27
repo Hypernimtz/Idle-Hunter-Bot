@@ -165,14 +165,68 @@ def test_secret_santa_reaches_one_random_hunter_once_a_day():
     app._ev3_daily(U, ev).pop("sent")
     b = tt._mk_user(B, level=20)
     b["_last_hunt_ts"] = app.time.time() - 60
-    out = run(app._hol_send(U, ev, sp))
+    out = run(app._hol_send(U, ev, sp, 2, 1))
     assert "on its way" in out["msg"] and b["_present_day"] and "Secret Santa" in json.dumps(b["inbox"], ensure_ascii=False)
+    assert b["items"] == {"Smoke Bomb": 1} and "Smoke Bomb" in out["msg"] and sp["wishes"][1] in b["inbox"][-1]["t"] and sp["wishes"][1] in out["msg"]
     assert app.get_username(U) not in json.dumps(b["inbox"])
     got = sum((b.get("items") or {}).values()) + sum((b.get("healing_inv") or {}).values())
     assert "already" in run(app._hol_send(U, ev, sp))["msg"]
     app._ev3_daily(U, ev).pop("sent")
     assert "forest" in run(app._hol_send(U, ev, sp))["msg"]                         # B has one today already
     assert got == sum((b.get("items") or {}).values()) + sum((b.get("healing_inv") or {}).values())
+    app.stop_active_event()
+
+
+def test_wrapping_a_present_and_the_thank_you():
+    import test_races as tr
+    ev, sp = _start()
+    U, B = "7001", "7002"                                                     # button presses need real ids
+    d, b = tt._mk_user(U, level=30), tt._mk_user(B, level=20)
+    b["_last_hunt_ts"] = app.time.time() - 60
+    for u in (U, B):
+        app.data[u]["onboarding_step"] = "done"
+    text = lambda h: json.dumps(h.panels, ensure_ascii=False)
+    sent = []
+
+    async def followup(it, comps, *, ephemeral=False, **k):
+        sent.append((json.dumps(comps, ensure_ascii=False), ephemeral))
+    try:
+        with tr.Harness() as h:
+            app.send_v2_followup = followup                                                           # the harness puts the real one back
+            run(app._dispatch_component(tr.FakeInteraction(U, f"ev3:hol:send:{U}")))
+            screen, private = sent[-1]
+            assert private and app.get_username(B) in screen and "What do you put in the box" in screen and "ev3:hol:box-4" in screen
+            assert not app._ev3_daily(U, ev).get("sent") and not b.get("inbox")                       # nothing is sent yet
+            to = app._ev3_daily(U, ev)["to"]
+            run(app._dispatch_component(tr.FakeInteraction(U, f"ev3:hol:send:{U}")))
+            assert app._ev3_daily(U, ev)["to"] == to == B                                              # opening it again does not change the hunter
+            run(app._dispatch_component(tr.FakeInteraction(U, f"ev3:hol:box-2:{U}")))
+            assert "What do you write on the card" in text(h) and "Smoke Bomb" in text(h)
+            for _ in range(2):                                                                         # a double click sends one
+                it = tr.FakeInteraction(U, f"ev3:hol:note-2:{U}")
+                it.data["values"] = ["3"]
+                run(app._dispatch_component(it))
+            assert b["items"] == {"Smoke Bomb": 1} and "On the card" in text(h) and app._ev3_st(U)["carry"] == 7
+            sent.clear()
+            it = tr.FakeInteraction(B, "x")
+            it.response.is_done = lambda: True
+            run(app.maybe_notify_inbox(it, B))
+            assert "Say thank you" in sent[-1][0] and U not in sent[-1][0] and app.get_username(U) not in sent[-1][0]      # still a secret
+            assert "opened your present" in d["inbox"][-1]["t"]
+            for _ in range(2):
+                run(app._dispatch_component(tr.FakeInteraction(B, f"loose:thanks:santa:{B}")))
+            assert sum("thank you" in n["t"] for n in d["inbox"]) == 1
+            assert "Secret Santas brought 1 present so far" in json.dumps(app._build_ev3_panel(U, ev, sp), ensure_ascii=False)
+    finally:
+        app.stop_active_event()
+
+
+def test_a_new_title_is_a_private_message():
+    ev, sp = _start()
+    d = app.data[U]
+    app._ev3_st(U)["carry"] = 12
+    out = app._hol_use(U, ev, sp, "red")
+    assert "Tree Trimmer" in d["earned_titles"] and "Tree Trimmer" not in json.dumps(out) and "Tree Trimmer" in d["inbox"][-1]["t"]
     app.stop_active_event()
 
 
@@ -279,7 +333,7 @@ def test_every_button_answers_and_the_picture_comes_along():
         assert png[:4] == b"\x89PNG" and comps[0]["components"][0]["type"] == 12
         sent.append((fname, new, ephemeral))
     real, app._send_png_panel = app._send_png_panel, png_panel
-    ids = ["ev3:open", "ev3:hol:use-red", "ev3:hol:gift", "ev3:hol:send", "ev3:hol:chest", "ev3:hol:res-hunt", "ev3:hol:nonsense", "nav:events",
+    ids = ["ev3:open", "ev3:hol:use-red", "ev3:hol:gift", "ev3:hol:chest", "ev3:hol:res-hunt", "ev3:hol:nonsense", "nav:events",
            "announce:events:open"]
     try:
         with tr.Harness():
@@ -288,7 +342,7 @@ def test_every_button_answers_and_the_picture_comes_along():
                 assert len(sent) == i, cid
         assert sent[-1] == ("newyear.png", True, True) and sent[0][1:] == (False, False)
         st = app._ev3_st(N)
-        assert st["hung"] == 3 and st["carry"] == 8 and st["res"]["k"] == "hunt"
+        assert st["hung"] == 3 and st["carry"] == 4 and st["res"]["k"] == "hunt"
         app._send_png_panel = real                                                # no right to send files: the same screen as text
 
         async def broken(*a, **k):
