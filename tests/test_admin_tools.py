@@ -403,6 +403,23 @@ def test_a_jump_warns_the_staff_once_and_normal_play_does_not():
         put(ADMIN, "gems", 10 ** 6, "vote")
         put(poor, "gems", app.ADM_JUMP_GEMS - 1, "crate")
         assert run(app.adm_jump_check()) == 0 and not posts, posts
+        # a prestige: what the old run won is wiped, and is not measured with the income of level 1
+        new = "2004"
+        tr._mk_user(new, level=1)
+        app.data[new]["_ga_reset"] = time.time() - 600
+        put(new, "money", big * 50, "sell all", 900)                      # before it
+        put(new, "money", big * 50, "sell all", 590)                      # before it too, but written a moment later
+        put(new, "money", -big * 100, "reset wipe", 590)
+        put(new, "money", 5_000, "sell all", 60)
+        assert run(app.adm_jump_check()) == 0 and not posts, posts
+        put(new, "money", big, "gift receive", 30)                        # the new run is watched like everybody's
+        assert run(app.adm_jump_check()) == 1 and new in posts[0] and f"{big + 5_000:,}" in posts[0], posts
+        posts.clear()
+        none = "2005"                                                     # had no money: there is no wipe in the log
+        tr._mk_user(none, level=1)
+        app.data[none]["_ga_reset"] = time.time() - 600
+        put(none, "money", big * 50, "sell all", 590)
+        assert run(app.adm_jump_check()) == 0 and not posts, posts
         put(rich, "money", big, "gift receive")
         put(rich, "gems", app.ADM_JUMP_GEMS, "crate")
         assert run(app.adm_jump_check()) == 2 and all(rich in p for p in posts)

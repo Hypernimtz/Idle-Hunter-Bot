@@ -34,12 +34,12 @@ def fresh(**over):
     return d
 
 
-def send(raw, uid=U, owner=None, url=CDN, size=None):
+def send(raw, uid=U, owner=None, url=CDN, size=None, kind="bg"):
     """The form comes back with this file; the answers Discord got."""
     it = tp.click(uid=uid)
     it.response.done = False
     it.type = app.discord.InteractionType.modal_submit
-    it.data = {"custom_id": f"bgfile:{owner or uid}", "components": [{"type": 18, "component": {"type": 19, "custom_id": "file", "values": ["5"]}}],
+    it.data = {"custom_id": f"{kind}file:{owner or uid}", "components": [{"type": 18, "component": {"type": 19, "custom_id": "file", "values": ["5"]}}],
                "resolved": {"attachments": {"5": {"url": url, "size": len(raw) if size is None else size}}}}
     real, said, posts = app._bg_download, app.send_ephemeral_v2, []
     it.said = []
@@ -69,9 +69,9 @@ def send(raw, uid=U, owner=None, url=CDN, size=None):
     return it
 
 
-def row(uid=U):
-    v = (app.data[uid].get("bg") or {}).get("v", 0)
-    return run(app.backend.background_get(uid, v)) if v else None
+def row(uid=U, kind="bg"):
+    v = (app.data[uid].get(kind) or {}).get("v", 0)
+    return run(app.backend.background_get(uid, v, kind)) if v else None
 
 
 def staff(cid, uid=ADMIN):
@@ -152,7 +152,7 @@ def test_a_picture_waits_and_only_shows_after_the_yes():
     before = run(app._card_png(U, "Ava"))
     see = staff(f"admin:nav:pictures:{ADMIN}")
     text = json.dumps(see.client.http.sent[-1].body, ensure_ascii=False)
-    assert "attachment://background.jpg" in text and f"admin:bg:yes-{U}-{v}:{ADMIN}" in text and see.client.http.sent[-1].png == row()
+    assert "attachment://background.jpg" in text and f"admin:bg:yes-{U}-{v}-bg:{ADMIN}" in text and see.client.http.sent[-1].png == row()
     staff(f"admin:bg:yes-{U}-{v}:{ADMIN}")
     assert d["bg"]["ok"] and app._card_facts(U, "Ava")[0]["bg"] == [U, v] and "background" in d["inbox"][-1]["t"]
     after = run(app._card_png(U, "Ava"))
@@ -179,6 +179,7 @@ def test_no_never_and_allow():
     assert d["bg"]["no"] is True and not d["bg"].get("v")
     it = send(picture())
     assert it.said and not d["bg"].get("v")
+    assert "bn" not in d and "turned your own pictures off" in it.said[0]
     assert "turned this off" in json.dumps(app.build_profile_components(U, "Ava", "main", editor=True))
     staff(f"admin:bg:allow-{U}-0:{ADMIN}")
     assert d["bg"]["no"] is False
@@ -238,12 +239,110 @@ def test_a_lost_picture_falls_back_to_the_banner_and_deleting_a_player_takes_it(
     assert run(app.backend.background_get(U, v)) is None
 
 
+def shop(cid, *values):
+    it = tp.click(cid)
+    it.data["values"] = list(values)
+    if app._cid_opens_modal(cid.split(":"), []):
+        it.response.done = False
+    with tr.Harness():
+        run(app._dispatch_component(it))
+    return it.client.http.sent
+
+
+def test_a_banner_of_your_own_costs_money_once():
+    price = looks.LOOKS[app.OWN_BANNER]["price"]
+    d = fresh(money=price - 1)
+    it = send(picture((1600, 380)), kind="bn")                                           # not bought: nothing is taken
+    assert "Buy this banner first" in it.said[0] and "bn" not in d
+    assert "don't have" in run(app.look_buy(U, app.OWN_BANNER)) and d["money"] == price - 1
+    d["money"] = price + 7
+
+    async def twice():
+        return await asyncio.gather(*(app.look_buy(U, app.OWN_BANNER) for _ in range(3)))
+    said = run(twice())
+    assert d["money"] == 7 and sum("Send a picture" in s for s in said) == 1
+    assert app.look_on(U, "banner") == "meadow"                                          # nothing changes before there is a picture
+    forms, real = [], app._raw
+
+    async def raw(_it, payload):
+        forms.append(payload)
+    app._raw = raw
+    try:
+        shop(f"looks:up:{app.OWN_BANNER}:{U}")
+    finally:
+        app._raw = real
+    assert forms[0]["data"]["custom_id"] == f"bnfile:{U}" and len(forms[0]["data"]["components"][0]["description"]) <= 100
+    # it waits, only the player and the team see it
+    plain = run(app._card_png(U, "Ava"))
+    it = send(picture((1600, 380)), kind="bn")
+    v = d["bn"]["v"]
+    assert not it.said and Image.open(io.BytesIO(row(kind="bn"))).size == (looks.CARD_W, looks.BANNER_H) and "banner" in it.posts[0][1]
+    assert len([s for s in it.client.http.sent if s.body.get("flags", 0) & 64 and s.png]) == 1
+    assert run(app._card_png(U, "Ava")) == plain and app.backgrounds_waiting() == [(U, "bn")]
+    see = staff(f"admin:nav:pictures:{ADMIN}").client.http.sent[-1]
+    assert f"admin:bg:yes-{U}-{v}-bn:{ADMIN}" in json.dumps(see.body) and see.png == row(kind="bn")
+    staff(f"admin:bg:yes-{U}-{v}:{ADMIN}")                                               # the button of a background: not this one
+    assert not d["bn"]["ok"]
+    staff(f"admin:bg:yes-{U}-{v}-bn:{ADMIN}")
+    assert d["bn"]["ok"] and app.look_on(U, "banner") == app.OWN_BANNER and "banner" in d["inbox"][-1]["t"]
+    px = lambda png, at: Image.open(io.BytesIO(png)).convert("RGB").getpixel(at)
+    card = run(app._card_png(U, "Ava"))
+    assert px(card, (500, 50))[0] > 180 and px(card, (500, 50))[1] < 60
+    # together with a background: the banner on top, the background below
+    send(picture(color=(10, 200, 10)))
+    run(app.background_yes(U, d["bg"]["v"]))
+    both = run(app._card_png(U, "Ava"))
+    assert px(both, (500, 50))[0] > 180 and px(both, (4, 455)) != px(card, (4, 455)) and px(both, (4, 455))[1] > px(both, (4, 455))[0]
+    # another banner, and back, for free; a prestige keeps it; a new picture is free but has to be looked at
+    run(app.look_wear(U, "meadow"))
+    assert "bn" not in app._card_facts(U, "Ava")[0]
+    run(app.look_wear(U, app.OWN_BANNER))
+    with tr.Harness():
+        app.apply_account_reset(U, prestige=True)
+    assert app._card_facts(U, "Ava")[0]["bn"] == [U, v] and app.look_owned(U, app.OWN_BANNER)
+    send(picture(color=(1, 2, 200)), kind="bn")
+    assert not d["bn"]["ok"] and app.look_on(U, "banner") == "meadow" and d["money"] == 0
+    shop(f"looks:drop:{app.OWN_BANNER}:{U}")
+    assert not d["bn"].get("v") and row(kind="bn") is None and d["bg"]["ok"] and app.look_owned(U, app.OWN_BANNER)
+
+
+def test_never_again_counts_for_both_and_a_lost_banner_shows_the_plain_one():
+    d = fresh(looks={"own": [app.OWN_BANNER], "on": {"banner": app.OWN_BANNER}}, money=10 ** 9)
+    send(picture())
+    run(app.background_yes(U, d["bg"]["v"]))
+    send(picture(), kind="bn")
+    staff(f"admin:bg:never-{U}-{d['bn']['v']}-bn:{ADMIN}")
+    assert d["bg"]["no"] and d["bg"]["ok"] and not d["bn"].get("v")
+    for kind in ("bg", "bn"):
+        assert "turned your own pictures off" in send(picture(), kind=kind).said[0]
+    staff(f"admin:bg:allow-{U}-{d['bg']['v']}-bg:{ADMIN}")
+    assert d["bg"]["no"] is False and d["bg"]["ok"] and row()                             # being allowed again takes nothing away
+    d["bg"], d["looks"] = {"no": True}, {}
+    assert "turned your own pictures off" in run(app.look_buy(U, app.OWN_BANNER)) and d["money"] == 10 ** 9
+    d["bg"], d["looks"] = {}, {}
+    app._pics.clear()
+    plain = run(app._card_png(U, "Ava"))
+    d["looks"], d["bn"] = {"own": [app.OWN_BANNER], "on": {"banner": app.OWN_BANNER}}, {"v": 5, "ok": True}      # the row is missing
+    app._pics.clear()
+    assert run(app._card_png(U, "Ava")) == plain
+    d["bn"] = {}
+    send(picture(), kind="bn")
+    v = d["bn"]["v"]
+    run(app.backend.forget_user(U))
+    assert run(app.backend.background_get(U, v, "bn")) is None
+
+
 def test_every_screen_fits():
     import test_admin_tools as ta
     d = fresh(badges={}, record={})
     for bg in ({}, {"v": 5, "ok": False}, {"v": 5, "ok": True}, {"no": True}):
         d["bg"] = bg
         ta._check(app.build_profile_components(U, "Ava", "main", picture=True, editor=True))
+        for own in ([], [app.OWN_BANNER]):
+            for bn in ({}, {"v": 5, "ok": False}, {"v": 5, "ok": True}):
+                for on in ({}, {"banner": app.OWN_BANNER}):
+                    d["looks"], d["bn"] = {"own": own, "on": on}, bn
+                    ta._check(app.build_looks_components(U, "banner", app.OWN_BANNER, "note", True))
     ta_ok = [s[0] for s in app._ADMIN_SECTIONS]
     assert "pictures" in ta_ok and len(ta_ok) <= 25 and all(k in app._ADMIN_SECTION_LABEL for k in ta_ok)
 

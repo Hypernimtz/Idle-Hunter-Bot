@@ -46,6 +46,7 @@ LOOKS = {
     "desert_sun":   dict(kind="banner", name="Desert Sun", scene="small_desert", price=2_500_000),
     "quiet_coast":  dict(kind="banner", name="Quiet Coast", scene="sunken_coast", price=8_000_000),
     "north_lights": dict(kind="banner", name="Northern Lights", scene="tundra", price=25_000_000),
+    "own_banner":   dict(kind="banner", name="Your own picture", art="own", price=50_000_000),       # the player uploads it
     "deep_jungle":  dict(kind="banner", name="Deep Jungle", scene="jungle", price=80_000_000),
     "red_volcano":  dict(kind="banner", name="Red Volcano", scene="volcanic_highlands", price=350_000_000),
     "rainbow_land": dict(kind="banner", name="Rainbow Land", scene="rainbow", price=2_000_000_000),
@@ -464,7 +465,16 @@ def _p_fireworks(d, W, H, rnd) -> None:
     d.polygon(_ridge(rnd, W, H * .95, H * .07, 2) + [(W + 40, H), (-20, H)], fill=(10, 12, 28))
 
 
-_PATTERNS = {"xmas": ("0E1640", "4A5E9C", _p_xmas), "fireworks": ("080A22", "30296A", _p_fireworks), "hills": ("FCE1A8", "F2A65E", _p_hills), "paws": ("7A4A2E", "C07B45", _p_paws), "stars": ("0B1038", "46307E", _p_stars),
+def _p_own(d, W, H, rnd) -> None:
+    """The sample in the shop, as long as the player has no picture of their own there."""
+    for x in range(0, W, 96):
+        d.rectangle([x, H - 376, x + 55, H - 369], fill=(255, 255, 255, 150))
+        d.rectangle([x, H - 24, x + 55, H - 17], fill=(255, 255, 255, 150))
+    for i, word in enumerate(("YOUR", "PICTURE")):
+        _pix(d, 480, H - 280 + i * 128, word, 16, (255, 255, 255, 255), (12, 14, 20, 255))
+
+
+_PATTERNS = {"own": ("3E5C8A", "6FA8A0", _p_own), "xmas": ("0E1640", "4A5E9C", _p_xmas), "fireworks": ("080A22", "30296A", _p_fireworks), "hills": ("FCE1A8", "F2A65E", _p_hills), "paws": ("7A4A2E", "C07B45", _p_paws), "stars": ("0B1038", "46307E", _p_stars),
              "map": ("EAD5A6", "DCC08A", _p_map), "eyes": ("0A0C1C", "2C2348", _p_eyes), "royal": ("8E1530", "5E0C22", _p_royal)}
 
 
@@ -759,8 +769,8 @@ def hunt_png(p: dict, art=None) -> bytes:
 CARD_W, CARD_H, BANNER_H = 800, 460, 190
 
 
-def fit_background(raw: bytes) -> bytes | None:
-    """A picture a player sent -> a JPEG of the size of the card without anything else in it (place, camera, comments), or None
+def fit_background(raw: bytes, high: int = CARD_H) -> bytes | None:
+    """A picture a player sent -> a JPEG as wide as the card and `high` pixels high (BANNER_H for a banner), without anything else in it (place, camera, comments), or None
     when it is not a picture we take. Slow for big ones: run it in a worker thread."""
     try:
         with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "WEBP")) as im:
@@ -771,7 +781,7 @@ def fit_background(raw: bytes) -> bytes | None:
             if im.mode != "RGB":
                 im = im.convert("RGBA")
                 im = Image.alpha_composite(Image.new("RGBA", im.size, (24, 28, 38, 255)), im).convert("RGB")
-            im = ImageOps.fit(im, (CARD_W, CARD_H), Image.Resampling.LANCZOS)
+            im = ImageOps.fit(im, (CARD_W, high), Image.Resampling.LANCZOS)
         out = io.BytesIO()
         im.save(out, "JPEG", quality=86)
         return out.getvalue()
@@ -822,10 +832,11 @@ def _line(d, x: float, y: float, text: str, width: float, sizes, fill, shadow=No
     return w
 
 
-def card_png(p: dict, art=None, badges=(), bg: bytes | None = None, star=None, emblem=None) -> bytes:
+def card_png(p: dict, art=None, badges=(), bg: bytes | None = None, star=None, emblem=None, bn: bytes | None = None) -> bytes:
     """The picture on /profile, in pixel art. p: banner, style, frame (keys of LOOKS), name, spare, title, level, animal (the
     favorite, or ""), stats [(number, word), ...] at most 4. badges: RGBA pictures. bg: the player's own background (what
     fit_background made), which then fills the whole card. p["prestige"] and star (its picture): the sign under the picture.
+    bn: the player's own banner, the same way; it lies over the top of the background.
     p["face"]: art is the player's own Discord picture. p["tribe"], p["tribe_color"] and emblem (its picture): the flag."""
     w, h = CARD_W, CARD_H
     st = LOOKS.get(p.get("style")) or {}
@@ -843,6 +854,11 @@ def card_png(p: dict, art=None, badges=(), bg: bytes | None = None, star=None, e
     if not own:
         im = Image.new("RGB", (w, h), back)
         im.paste(top.crop((0, top.height - BANNER_H, w, top.height)), (0, 0))
+    if bn:
+        try:
+            im.paste(Image.open(io.BytesIO(bn)).convert("RGB").resize((w, BANNER_H)), (0, 0))
+        except Exception:
+            bn = None
     d = ImageDraw.Draw(im, "RGBA")
     if own:                                                        # the words stay easy to read on any picture
         d.rectangle([0, BANNER_H, w, h], fill=back + (196,))
@@ -915,7 +931,7 @@ def card_png(p: dict, art=None, badges=(), bg: bytes | None = None, star=None, e
     fr = _pix_frame(p.get("frame", "none"))
     if fr is not None:
         im.paste(fr, (0, 0), fr)
-    return _png(im, 260_000 if own else 150_000)
+    return _png(im, 260_000 if own or bn else 150_000)
 
 
 # ── the pictures of the holiday events: one tree, one night sky, and everybody adds to them ──

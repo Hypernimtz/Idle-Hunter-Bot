@@ -24243,7 +24243,7 @@ def _cid_opens_modal(parts: list[str], values: list) -> bool:
         return True
     if a == "tribe" and b == "deposit":
         return True
-    if a == "profile" and b in ("bio", "bgup"):
+    if (a, b) in (("profile", "bio"), ("profile", "bgup"), ("looks", "up")):
         return True
     if a == "gw":
         return True       # the click's own ephemeral answer, or a modal
@@ -24440,7 +24440,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
     # Application commands self-bootstrap in their own callbacks; modal submits
     # are routed by discord.py's modal store. Only component interactions are
     # handled here.
-    if interaction.type == discord.InteractionType.modal_submit and str((interaction.data or {}).get("custom_id", "")).startswith("bgfile:"):
+    if interaction.type == discord.InteractionType.modal_submit and str((interaction.data or {}).get("custom_id", "")).startswith(("bgfile:", "bnfile:")):
         await background_sent(interaction)          # discord.py has no file picker for forms: this one is sent and read by hand
         return
     if interaction.type != discord.InteractionType.component:
@@ -37065,7 +37065,10 @@ async def adm_jump_check() -> int:
     now, sent = time.time(), 0
     for k in [k for k, t in _adm_jump_told.items() if now - t > ADM_JUMP_QUIET]:
         del _adm_jump_told[k]
-    jumps = await backend.admin_read(lambda c: backend.admin_jumps(c, now, ADM_JUMP_WINDOW, {"money": ADM_JUMP_MONEY, "gems": ADM_JUMP_GEMS}))
+    # A prestige or a reset takes the money away and puts the player back to level 1: what they won before it is gone, and it
+    # must not be measured with the small income of the new run.
+    anew = {u: d["_ga_reset"] for u, d in data.items() if d.get("_ga_reset", 0) > now - ADM_JUMP_WINDOW}
+    jumps = await backend.admin_read(lambda c: backend.admin_jumps(c, now, ADM_JUMP_WINDOW, {"money": ADM_JUMP_MONEY, "gems": ADM_JUMP_GEMS}, anew))
     for uid, cur, won, by in jumps or []:
         d = data.get(uid)
         if d is None or d.get("is_tester") or uid in BOT_ADMIN_ID or (uid, cur) in _adm_jump_told:
@@ -37370,7 +37373,8 @@ async def adm_bring_back(stem: str, admin_id: str, why: str) -> str:
     if not os.path.exists(path):                                # pressed twice: the other one did it
         return f"{emoji('warning')} That copy is gone."
     data[uid] = {**backend.migrate_user_dict(b["user"]), "tribe": None}
-    data[uid].pop("bg", None)                                   # the picture itself is not in the copy
+    data[uid].pop("bg", None)                                   # the pictures themselves are not in the copy
+    data[uid].pop("bn", None)
     init_user(uid)
     async with user_transaction(uid):
         mark_user_dirty(uid)
@@ -37510,7 +37514,7 @@ async def _adm_component(interaction: discord.Interaction, parts: list[str], val
 
 _ADMIN_SECTIONS[1:1] = [("today", "chart_with_upwards_trend", "How it goes", "Players, money, errors and speed today"),
                         ("switches", "wrench", "Switches", "Switch a broken system off, and on again")]
-_ADMIN_SECTIONS.append(("pictures", "palette", "Pictures to check", "Backgrounds players sent for their profile"))
+_ADMIN_SECTIONS.append(("pictures", "palette", "Pictures to check", "Backgrounds and banners players sent for their profile"))
 _ADMIN_SECTIONS.append(("deleted", "trash", "Deleted players", "Bring one back"))
 _ADMIN_SECTION_LABEL.update(today=f"{emoji('chart_with_upwards_trend')} How it goes", switches=f"{emoji('wrench')} Switches",
                             deleted=f"{emoji('trash')} Deleted players", pictures=f"{emoji('palette')} Pictures to check")
@@ -42174,6 +42178,7 @@ async def share_send(interaction, sid: str) -> None:
 # d["looks"] = {"own": [bought keys of looks.LOOKS], "on": {"banner": key, "style": key, "frame": key}}. Missing = nothing bought.
 # Like every cosmetic it stays through a prestige and a reset (apply_account_reset does not touch it).
 
+OWN_BANNER = "own_banner"        # the banner in the shop that shows the player's own picture, data[uid]["bn"] (like "bg" below)
 PROFILE_PIC_WAIT_S = 2.5         # /profile waits this long for its picture, then it goes out as text
 
 
@@ -42193,6 +42198,8 @@ def look_owned(user_id: str, key: str) -> bool:
 def look_on(user_id: str, kind: str) -> str:
     """What the player wears: always something that exists and is theirs."""
     key = ((data[user_id].get("looks") or {}).get("on") or {}).get(kind, "")
+    if key == OWN_BANNER and not (data[user_id].get("bn") or {}).get("ok"):              # no picture there (yet)
+        return looks.DEFAULT[kind]
     return key if looks.LOOKS.get(key, {}).get("kind") == kind and look_owned(user_id, key) else looks.DEFAULT[kind]
 
 
@@ -42215,7 +42222,9 @@ def _card_facts(user_id: str, name: str, **wear) -> tuple:
     td = tribe_data.get(d.get("tribe") or "") if "tribe" in shown else None
     if td:
         spec.update(tribe=d["tribe"], emblem=_tribe_emblem(td), tribe_color=_tribe_accent(user_id, td))
-    if not wear.get("banner") and (bg := d.get("bg") or {}).get("v") and bg.get("ok"):
+    if own := spec["banner"] == OWN_BANNER and bool((bn := d.get("bn") or {}).get("v") and bn.get("ok")):
+        spec["bn"] = [user_id, bn["v"]]                            # it lies over the background, so both can be seen
+    if (own or not wear.get("banner")) and (bg := d.get("bg") or {}).get("v") and bg.get("ok"):
         spec["bg"] = [user_id, bg["v"]]
     return spec, re.findall(r"<a?:\w+:\d+>", feat)[:8]
 
@@ -42252,16 +42261,16 @@ async def _card_png(user_id: str, name: str, **wear) -> bytes | None:
     face = await _face_of(user_id)
     if face:
         spec["face"] = face
-    bg = None
-    if spec.get("bg") and _pic_id(spec) not in _pics:
-        try:
-            bg = await backend.background_get(*spec["bg"])
-        except Exception:
-            logger.exception("a background could not be read")
-        if bg is None:                                             # then the banner, and not kept as the card with a background
+    bg = bn = None
+    if (spec.get("bg") or spec.get("bn")) and _pic_id(spec) not in _pics:
+        bg, bn = await _own_pictures(spec)
+        if spec.get("bg") and bg is None:                          # then the banner, and not kept as the card with a background
             del spec["bg"]
+        if spec.get("bn") and bn is None:
+            del spec["bn"]
+            spec["banner"] = looks.DEFAULT["banner"]
     marks = _card_marks(spec)                                      # fetched with the badges, drawn in their own places
-    return await _pic_make(spec, lambda s, art, b=(): _card_draw(s, art, b, marks, bg), animal="" if face else spec["animal"], ref=face,
+    return await _pic_make(spec, lambda s, art, b=(): _card_draw(s, art, b, marks, bg, bn), animal="" if face else spec["animal"], ref=face,
                            badges=icons + marks)
 
 
@@ -42270,15 +42279,29 @@ def _card_marks(spec: dict) -> list:
     return [*(re.findall(r"<a?:\w+:\d+>", emoji("prestige"))[:1] if spec["prestige"] else []), *re.findall(r"<a?:\w+:\d+>", spec.get("emblem", ""))[:1]]
 
 
-def _card_draw(spec: dict, art, icons, marks: list, bg: bytes | None) -> bytes:
+async def _own_pictures(spec: dict) -> tuple:
+    """(background, banner): the player's own pictures this card shows, None where there is none."""
+    got = []
+    for kind in ("bg", "bn"):
+        try:
+            got.append(await backend.background_get(*spec[kind], kind) if spec.get(kind) else None)
+        except Exception:
+            logger.exception("a player's own picture could not be read")
+            got.append(None)
+    return tuple(got)
+
+
+def _card_draw(spec: dict, art, icons, marks: list, bg: bytes | None, bn: bytes | None = None) -> bytes:
     pics = {r: _pic_art[r] for r in marks if r in _pic_art}
     emblem = pics.get(spec.get("emblem"))
     star = next((v for r, v in pics.items() if r != spec.get("emblem")), None)
-    return looks.card_png(spec, art, [i for i in icons if not any(i is v for v in pics.values())], bg, star, emblem)
+    return looks.card_png(spec, art, [i for i in icons if not any(i is v for v in pics.values())], bg, star, emblem, bn)
 
 
-# ── A background of your own ──
-# The button in the Profile Editor opens a form with a file picker. The picture is cut to the size of the card and saved as a
+# ── A background and a banner of your own ──
+# "bg" the background (free, from the Profile Editor) and "bn" the banner (bought once in the look shop) work the same way, each
+# with its own field in data[uid] and its own table. "no" in "bg" stands for both.
+# The button opens a form with a file picker. The picture is cut to the size of the card (or of its banner) and saved as a
 # small new JPEG (nothing else of the file is kept). data[uid]["bg"]: v = the version (time), ok = the team said yes, n and day =
 # how many were sent today, no = may not send any more. Nobody but the player and the team sees a picture before the yes.
 
@@ -42296,12 +42319,23 @@ def background_words(user_id: str) -> str:
     return "your own picture is on your card." if bg.get("ok") else "the team looks at your picture first. Then it shows on your card."
 
 
-async def background_ask(interaction, user_id: str) -> None:
+_OWN_PICS = {"bg": "background", "bn": "banner"}
+
+
+def _own_pic_no(user_id: str, kind: str) -> str:
+    """Why this player can't send a picture now, or ""."""
     if (data[user_id].get("bg") or {}).get("no"):
-        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} The team has turned backgrounds off for you.", 0xE74C3C)
+        return "The team has turned your own pictures off for you."
+    return "Buy this banner first, then you can send your picture." if kind == "bn" and not look_owned(user_id, OWN_BANNER) else ""
+
+
+async def background_ask(interaction, user_id: str, kind: str = "bg") -> None:
+    if why := _own_pic_no(user_id, kind):
+        await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} {why}", 0xE74C3C)
         return
-    await _raw(interaction, {"type": 9, "data": {"custom_id": f"bgfile:{user_id}", "title": "Your background", "components": [
-        {"type": 18, "label": "Picture", "description": "PNG, JPG or WEBP, up to 8 MB. Wide pictures fit best. The team checks it first.",
+    fit = "Wide pictures fit best." if kind == "bg" else "Very wide ones fit best (800 x 190)."
+    await _raw(interaction, {"type": 9, "data": {"custom_id": f"{kind}file:{user_id}", "title": f"Your {_OWN_PICS[kind]}", "components": [
+        {"type": 18, "label": "Picture", "description": f"PNG, JPG or WEBP, up to 8 MB. {fit} The team checks it first.",
          "component": {"type": 19, "custom_id": "file", "min_values": 1, "max_values": 1, "required": True}}]}})
 
 
@@ -42325,15 +42359,17 @@ async def _bg_download(url: str) -> bytes | None:
 async def background_sent(interaction) -> None:
     """The form with the picture came back."""
     uid, form = str(interaction.user.id), interaction.data or {}
-    if form.get("custom_id") != f"bgfile:{uid}" or _already_handled(interaction.id):
+    kind = str(form.get("custom_id"))[:2]
+    if form.get("custom_id") != f"{kind}file:{uid}" or kind not in _OWN_PICS or _already_handled(interaction.id):
         return
+    word = _OWN_PICS[kind]
     await interaction.response.defer()
     if not await _modal_gate(interaction, uid):
         return
     no = functools.partial(send_ephemeral_v2, interaction)
-    bg, today = data[uid].get("bg") or {}, datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    if bg.get("no"):
-        await no(f"{emoji('cross_mark')} You can't change your background now.")
+    bg, today = data[uid].get(kind) or {}, datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if why := _own_pic_no(uid, kind):
+        await no(f"{emoji('cross_mark')} {why}")
         return
     if bg.get("day") == today and bg.get("n", 0) >= BG_PER_DAY and uid not in BOT_ADMIN_ID:
         await no(f"{emoji('hourglass')} You can send {BG_PER_DAY} pictures a day. Try again tomorrow.")
@@ -42348,116 +42384,131 @@ async def background_sent(interaction) -> None:
         try:
             async with _bg_lock:
                 raw = await _bg_download(str(file.get("url", "")))
-                jpeg = await asyncio.to_thread(looks.fit_background, raw) if raw else None
+                jpeg = await asyncio.to_thread(looks.fit_background, raw, looks.CARD_H if kind == "bg" else looks.BANNER_H) if raw else None
         except Exception:
-            logger.warning("a background could not be loaded", exc_info=True)
+            logger.warning("a player's own picture could not be loaded", exc_info=True)
     if jpeg is None:
         await no(f"{emoji('cross_mark')} That file can't be used. Send a PNG, JPG or WEBP picture of up to 8 MB, at least 100 pixels wide and high.")
         return
     extra = []
     async with multi_user_transaction(uid, extra=extra):
-        bg = data[uid].get("bg") or {}
-        if bg.get("no"):
+        bg = data[uid].get(kind) or {}
+        if _own_pic_no(uid, kind):
             return
         v = max(int(time.time()), bg.get("v", 0) + 1)
-        extra.append(backend.background_upsert_sql(uid, v, jpeg))
-        data[uid]["bg"] = {"v": v, "ok": False, "day": today, "n": (bg.get("n", 0) if bg.get("day") == today else 0) + 1}
+        extra.append(backend.background_upsert_sql(uid, v, jpeg, kind))
+        data[uid][kind] = {"v": v, "ok": False, "day": today, "n": (bg.get("n", 0) if bg.get("day") == today else 0) + 1}
         mark_user_dirty(uid)
-    _tm_spawn(status_post("A picture to check", "A player sent a background for their profile. Look at it in `/admin`, **Pictures to check**.",
+    _tm_spawn(status_post("A picture to check", f"A player sent a {word} for their profile. Look at it in `/admin`, **Pictures to check**.",
                          0x3498DB, key="background", min_gap=1800))
-    await profile_show(interaction, uid, interaction.user.display_name, editor=True)
+    if kind == "bg":
+        await profile_show(interaction, uid, interaction.user.display_name, editor=True)
+    else:
+        await looks_show(interaction, uid, "banner", OWN_BANNER)
     spec, icons = _card_facts(uid, interaction.user.display_name)
     try:                                                           # how it will look, for the player only
         spec["face"] = await _face_of(uid)
         art = _pic_art.get(spec["face"]) or _ex_sprites.get(spec["animal"])
-        png = await asyncio.to_thread(_card_draw, spec, art, [_pic_art[b] for b in icons if b in _pic_art], _card_marks(spec), jpeg)
+        bg, bn = await _own_pictures(spec)
+        bg, bn = (jpeg, bn) if kind == "bg" else (bg, jpeg)
+        png = await asyncio.to_thread(_card_draw, spec, art, [_pic_art[b] for b in icons if b in _pic_art], _card_marks(spec), bg, bn)
         await _send_png_panel(interaction, [{"type": 17, "accent_color": _accent(uid), "spoiler": False, "components": [
-            {"type": 10, "content": f"### {emoji('palette')} Your background\nThis is how your card will look. Only you see this. The team looks at the picture "
+            {"type": 10, "content": f"### {emoji('palette')} Your {word}\nThis is how your card will look. Only you see this. The team looks at the picture "
                                     "first, then everybody can see it. You get a message."},
-            _pic_gallery("background.png", "Your card with your own background")]}], png, "background.png", new=True, ephemeral=True)
+            _pic_gallery("background.png", f"Your card with your own {word}")]}], png, "background.png", new=True, ephemeral=True)
     except Exception:
-        logger.exception("the preview of a background failed")
+        logger.exception("the preview of a player's own picture failed")
         await send_ephemeral_v2(interaction, f"{emoji('check_mark')} Your picture is saved. The team looks at it first. You get a message.", 0x2ECC71)
 
 
-async def background_drop(user_id: str, version: int = 0, block: bool | None = None, say: str = "") -> bool:
-    """Take the background away (only this version, when one is given). `block`: may not (True) or may again (False) send one."""
+async def background_drop(user_id: str, version: int = 0, block: bool | None = None, say: str = "", kind: str = "bg") -> bool:
+    """Take the background (or the banner) away (only this version, when one is given). `block`: may not (True) or may again (False) send one."""
     extra = []
     async with multi_user_transaction(user_id, extra=extra):
-        bg = data[user_id].get("bg") or {}
+        bg = data[user_id].get(kind) or {}
         if version and bg.get("v") != version:
             return False
-        extra.append(backend.background_delete_sql(user_id))
-        keep = {k: bg[k] for k in ("day", "n", "no") if k in bg}
+        extra.append(backend.background_delete_sql(user_id, kind))
+        data[user_id][kind] = {k: bg[k] for k in ("day", "n", "no") if k in bg}
         if block is not None:
-            keep["no"] = block
-        data[user_id]["bg"] = keep
+            data[user_id].setdefault("bg", {})["no"] = block
         if say:
             notify_player(user_id, say)
         mark_user_dirty(user_id)
     return True
 
 
-async def background_yes(user_id: str, version: int) -> bool:
+async def background_yes(user_id: str, version: int, kind: str = "bg") -> bool:
     async with user_transaction(user_id):
-        bg = data[user_id].get("bg") or {}
+        bg = data[user_id].get(kind) or {}
         if bg.get("v") != version or bg.get("ok"):
             return False
         bg["ok"] = True
-        notify_player(user_id, f"{emoji('palette')} Your background is now on your `/profile` card.")
+        if kind == "bn":
+            data[user_id].setdefault("looks", {}).setdefault("on", {})["banner"] = OWN_BANNER
+        notify_player(user_id, f"{emoji('palette')} Your {_OWN_PICS[kind]} is now on your `/profile` card.")
         mark_user_dirty(user_id)
     return True
 
 
 def backgrounds_waiting() -> list:
-    return sorted((u for u, d in data.items() if (bg := d.get("bg") or {}).get("v") and not bg.get("ok")), key=lambda u: data[u]["bg"]["v"])
+    """[(player, "bg" or "bn")], the longest waiting first."""
+    return sorted(((u, k) for u, d in data.items() for k in _OWN_PICS if (bg := d.get(k) or {}).get("v") and not bg.get("ok")),
+                  key=lambda w: data[w[0]][w[1]]["v"])
 
 
-async def show_background(interaction, admin_id: str, uid: str = "", note: str = "") -> None:
-    """The team's screen: the picture of `uid`, or else the one that waits longest."""
+async def show_background(interaction, admin_id: str, uid: str = "", note: str = "", kind: str = "bg") -> None:
+    """The team's screen: the picture (background or banner) of `uid`, or else the one that waits longest."""
     a, wait = admin_id, backgrounds_waiting()
-    uid = uid if uid in data else wait[0] if wait else ""
+    uid, kind = (uid, kind) if uid in data else wait[0] if wait else ("", "bg")
+    word, other = _OWN_PICS[kind], "bn" if kind == "bg" else "bg"
     home = _admin_btn("◀ Overview", f"admin:home:{a}")
     head = f"## {emoji('palette')} Pictures to check\n" + (f"{note}\n\n" if note else "")
     if not uid:
         await smart_update_v2(interaction, _adm_panel(head + "No picture is waiting.", [_admin_row(home)]))
         return
-    bg = data[uid].get("bg") or {}
+    bg, never = data[uid].get(kind) or {}, (data[uid].get("bg") or {}).get("no")
     v = bg.get("v", 0)
-    jpeg = await backend.background_get(uid, v) if v else None
-    state = "has no background" if not v else "is on their card" if bg.get("ok") else "is waiting for you"
-    body = (head + f"**{get_username(uid)}** (`{uid}`)\nThe picture {state}." if v else head + f"**{get_username(uid)}** (`{uid}`) {state}.")
-    body += (" They may not send any more." if bg.get("no") else "") + f"\n\n-# {len(wait)} waiting. Say no to anything rude, sexual or violent, to photos of people, and to ads."
-    rows = [_admin_row(*([_admin_btn("Yes", f"admin:bg:yes-{uid}-{v}:{a}", 3, "check_mark")] if v and not bg.get("ok") and jpeg else []),
-                       *([_admin_btn("Take it away" if bg.get("ok") else "No", f"admin:bg:no-{uid}-{v}:{a}", 4, "cross_mark")] if v else []),
-                       _admin_btn("Let them send again" if bg.get("no") else "Never again", f"admin:bg:{'allow' if bg.get('no') else 'never'}-{uid}-{v}:{a}", 2)),
-            _admin_row(_admin_btn("Next one", f"admin:bg:next--0:{a}", 1), _admin_btn("Player", f"insp:user:{uid}:{a}"), home)]
+    jpeg = await backend.background_get(uid, v, kind) if v else None
+    state = f"has no {word} of their own" if not v else "is on their card" if bg.get("ok") else "is waiting for you"
+    body = (head + f"**{get_username(uid)}** (`{uid}`)\nThe picture for the {word} {state}." if v else head + f"**{get_username(uid)}** (`{uid}`) {state}.")
+    body += (" They may not send any more." if never else "") + f"\n\n-# {len(wait)} waiting. Say no to anything rude, sexual or violent, to photos of people, and to ads."
+    rows = [_admin_row(*([_admin_btn("Yes", f"admin:bg:yes-{uid}-{v}-{kind}:{a}", 3, "check_mark")] if v and not bg.get("ok") and jpeg else []),
+                       *([_admin_btn("Take it away" if bg.get("ok") else "No", f"admin:bg:no-{uid}-{v}-{kind}:{a}", 4, "cross_mark")] if v else []),
+                       _admin_btn("Let them send again" if never else "Never again", f"admin:bg:{'allow' if never else 'never'}-{uid}-{v}-{kind}:{a}", 2)),
+            _admin_row(_admin_btn("Next one", f"admin:bg:next--0:{a}", 1),
+                       *([_admin_btn(f"Their {_OWN_PICS[other]}", f"admin:bg:see-{uid}-0-{other}:{a}")] if (data[uid].get(other) or {}).get("v") else []),
+                       _admin_btn("Player", f"insp:user:{uid}:{a}"), home)]
     comps = _adm_panel(body, rows)
     if jpeg:
-        comps[0]["components"].insert(1, _pic_gallery("background.jpg", "The background"))
+        comps[0]["components"].insert(1, _pic_gallery("background.jpg", f"The {word}"))
         await _send_png_panel(interaction, comps, jpeg, "background.jpg", new=False)
     else:
         await smart_update_v2(interaction, comps)
 
 
 async def background_admin(interaction, arg: str, a: str) -> None:
-    """admin:bg:<what>-<player>-<version>"""
-    what, uid, v = (arg.split("-") + ["", "0"])[:3]
+    """admin:bg:<what>-<player>-<version>-<bg or bn>"""
+    what, uid, v, kind = (arg.split("-") + ["", "0", "bg"][max(0, arg.count("-")):])[:4]
+    kind = kind if kind in _OWN_PICS else "bg"
     v, note = int(v) if v.isdigit() else 0, ""
     if what in ("yes", "no", "never", "allow") and uid in data:
-        gone = f"{emoji('palette')} The team took your background away. Pictures must be friendly, without photos of people or ads."
+        gone = f"{emoji('palette')} The team took your {_OWN_PICS[kind]} away. Pictures must be friendly, without photos of people or ads."
         if what == "yes":
-            ok = await background_yes(uid, v)
+            ok = await background_yes(uid, v, kind)
         elif what == "allow":
-            ok = await background_drop(uid, v, False)
+            async with user_transaction(uid):
+                data[uid].setdefault("bg", {})["no"] = False
+                mark_user_dirty(uid)
+            ok = True
         else:
-            ok = await background_drop(uid, v, True if what == "never" else None, gone if v else "")
+            ok = await background_drop(uid, v, True if what == "never" else None, gone if v else "", kind)
         if ok:
-            admin_audit(a, f"background_{what}", uid)
+            admin_audit(a, f"{_OWN_PICS[kind]}_{what}", uid)
         note = (f"{emoji('check_mark')} Done: **{get_username(uid)}**, " + {"yes": "yes", "no": "picture gone", "never": "picture gone, no more pictures",
                 "allow": "may send again"}[what] + ".") if ok else f"{emoji('warning')} That picture changed in the meantime. Look again."
         uid = "" if ok and what in ("yes", "no") else uid
-    await show_background(interaction, a, uid if what != "next" else "", note)
+    await show_background(interaction, a, uid if what != "next" else "", note, kind)
 
 
 async def profile_show(interaction, user_id: str, name: str, viewer_id: str | None = None, *, new: bool = False, editor: bool = False) -> None:
@@ -42487,7 +42538,8 @@ async def profile_show(interaction, user_id: str, name: str, viewer_id: str | No
 # ── the look shop ("Banners and cards") ──
 # From /shop and /profile. Everything has a fixed price or a fixed goal: nothing random, nothing to trade, no time limits.
 # To add something: one line in looks.LOOKS (looks.py explains how a banner can be your own PNG file).
-# Buttons: looks:open:<kind>, looks:pick:<kind> (menu), looks:buy:<key>, looks:wear:<key>, each with the owner's ID at the end.
+# Buttons: looks:open:<kind>, looks:pick:<kind> (menu), looks:buy:<key>, looks:wear:<key>, looks:up:own_banner (send a picture),
+# looks:drop:own_banner (delete it), each with the owner's ID at the end.
 
 _LOOK_KINDS = {"banner": ("Banners", "banner"), "style": ("Card colors", "card color"), "frame": ("Frames", "frame")}
 _LOOK_EARN = {"region": "Find every animal of one region.", "myth": "Beat a Mythical creature.",
@@ -42511,7 +42563,14 @@ def build_looks_components(user_id: str, kind: str = "banner", key: str = "", no
     it, mine = looks.LOOKS[key], look_owned(user_id, key)
     have = d["gems"] if it.get("gems") else d["money"]
     cost = it.get("gems") or it.get("price") or 0
-    if key == on:
+    own = key == OWN_BANNER
+    bn = (d.get("bn") or {}) if own else {}
+    blocked = _own_pic_no(user_id, "bg") if own else ""
+    if own and mine:
+        state = blocked or ("Send a picture. It shows on your card when the team said yes." if not bn.get("v") else
+                            "The team looks at your picture first. You get a message." if not bn.get("ok") else
+                            "You use this now." if key == on else "Your picture is ready.")
+    elif key == on:
         state = "You use this now."
     elif mine:
         state = "It is yours."
@@ -42521,14 +42580,19 @@ def build_looks_components(user_id: str, kind: str = "banner", key: str = "", no
         left = cost - have
         state = f"Price: **{_look_price(key, False)}**" + (
             "" if left <= 0 else f"\n-# You need {f'{left:,} more gems' if it.get('gems') else f'◈ {left:,} more'}.")
-    if mine and key == on and key != looks.DEFAULT[kind]:
+        if own:
+            state += f"\n-# You pay once. Then you send your picture, and you can change it up to {BG_PER_DAY} times a day. The team looks at every picture first: " \
+                     "nothing rude, no photos of people, no ads."
+    if own and mine and not bn.get("ok"):
+        go = None
+    elif mine and key == on and key != looks.DEFAULT[kind]:
         go = _mbtn("Take off", f"looks:wear:{looks.DEFAULT[kind]}:{user_id}", "cross_mark", 2)
     elif mine:
         go = _mbtn("In use" if key == on else "Use it", f"looks:wear:{key}:{user_id}", "check_mark", 3, key == on)
     elif it.get("earn"):
         go = _mbtn("Not yet", f"looks:wear:{key}:{user_id}", "cross_mark", 2, True)
     else:
-        go = _mbtn(f"Buy for {_look_price(key)}", f"looks:buy:{key}:{user_id}", "gem" if it.get("gems") else "shop", 3, cost > have)
+        go = _mbtn(f"Buy for {_look_price(key)}", f"looks:buy:{key}:{user_id}", "gem" if it.get("gems") else "shop", 3, cost > have or bool(blocked))
     options = [{"label": v["name"], "value": k, "default": k == key,
                 "description": "In use" if k == on else "Yours" if look_owned(user_id, k) else
                                _clip(_LOOK_EARN[v["earn"]], 100) if v.get("earn") else _look_price(k)}
@@ -42540,11 +42604,13 @@ def build_looks_components(user_id: str, kind: str = "banner", key: str = "", no
         *([_pic_gallery("looks.png", f"Your card with {it['name']}")] if picture else []),
         {"type": 10, "content": f"**{it['name']}** ({_LOOK_KINDS[kind][1]})\n{state}"
                                 + ("\n-# Your own background covers the banner. Take it off in `/profile editor:True` to see a banner."
-                                   if kind == "banner" and (d.get("bg") or {}).get("ok") else "")
+                                   if kind == "banner" and not own and (d.get("bg") or {}).get("ok") else "")
                                 + ("" if setting_on(user_id, "pictures") else "\n-# Your pictures are off. Turn on **Pictures** in `/settings`.")},
         {"type": 1, "components": [{"type": 3, "custom_id": f"looks:pick:{kind}:{user_id}", "placeholder": "Pick one to try it on",
                                     "min_values": 1, "max_values": 1, "options": options}]},
-        {"type": 1, "components": [go, _mbtn("Profile", f"nav:profile:{user_id}", "profile"), _mbtn("Shop", f"nav:shop:{user_id}", "shop"),
+        *([{"type": 1, "components": [_mbtn("New picture" if bn.get("v") else "Send a picture", f"looks:up:{key}:{user_id}", "palette", 2 if bn.get("v") else 3, bool(blocked)),
+                                      *([_mbtn("Delete picture", f"looks:drop:{key}:{user_id}", "trash", 2)] if bn.get("v") else [])]}] if own and mine else []),
+        {"type": 1, "components": [*([go] if go else []), _mbtn("Profile", f"nav:profile:{user_id}", "profile"), _mbtn("Shop", f"nav:shop:{user_id}", "shop"),
                                    _mbtn("Menu", f"nav:menu:{user_id}", "home")]},
         {"type": 14, "divider": True, "spacing": 1},
         {"type": 1, "components": [_mbtn(label, f"looks:open:{k}:{user_id}", "", 1 if k == kind else 2) for k, (label, _w) in _LOOK_KINDS.items()]},
@@ -42576,14 +42642,19 @@ async def look_buy(user_id: str, key: str) -> str:
             return "It is yours already."
         if it.get("earn"):
             return f"{emoji('cross_mark')} You can't buy this one. {_LOOK_EARN[it['earn']]}"
+        if key == OWN_BANNER and (why := _own_pic_no(user_id, "bg")):
+            return f"{emoji('cross_mark')} {why}"
         paid = (spend_gems(user_id, it["gems"], "look shop", key) if it.get("gems") else spend_money(user_id, it["price"], "look shop", key))
         if not paid:
             return f"{emoji('cross_mark')} You don't have {_look_price(key, False)}."
         mine = d.setdefault("looks", {})
         mine.setdefault("own", []).append(key)
-        mine.setdefault("on", {})[it["kind"]] = key
+        if key != OWN_BANNER:                                      # that one goes on with the team's yes to the first picture
+            mine.setdefault("on", {})[it["kind"]] = key
         mark_user_dirty(user_id)
     analytics(user_id, "look_bought", look=key)
+    if key == OWN_BANNER:
+        return f"{emoji('check_mark')} It is yours. Now press **Send a picture**."
     return f"{emoji('check_mark')} **{it['name']}** is yours, and you use it now."
 
 
@@ -42602,6 +42673,13 @@ async def looks_press(interaction, user_id: str, action: str, arg: str, values: 
         await send_ephemeral_v2(interaction, "This shop is closed right now.")
         return
     note = ""
+    if action == "up":
+        await background_ask(interaction, user_id, "bn")
+        return
+    if action == "drop":
+        await background_drop(user_id, kind="bn")
+        action, arg, note = "pick", "banner", f"{emoji('check_mark')} Your picture is deleted. You can send a new one."
+        values = [OWN_BANNER]
     if action in ("buy", "wear"):
         note = await (look_buy if action == "buy" else look_wear)(user_id, arg)
         kind, key = looks.LOOKS.get(arg, {}).get("kind", "banner"), arg

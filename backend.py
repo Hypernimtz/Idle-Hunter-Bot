@@ -369,6 +369,14 @@ async def init_schema():
             jpeg        BLOB NOT NULL
         )
     """)
+    # The same for the pictures players sent for the banner at the top of the card.
+    await _pool.execute("""
+        CREATE TABLE IF NOT EXISTS card_banners (
+            user_id     TEXT PRIMARY KEY,
+            version     INTEGER NOT NULL,
+            jpeg        BLOB NOT NULL
+        )
+    """)
 
     # Create indexes
     await _pool.execute("CREATE INDEX IF NOT EXISTS idx_users_level ON users(level DESC)")
@@ -619,21 +627,23 @@ async def crowns_delete(guild_ids) -> None:
     await _pool.executemany("DELETE FROM server_crowns WHERE guild_id = ?", [(g,) for g in guild_ids])
     await _pool.commit()
 
-# ── Backgrounds of the profile card ────────────────────────────
-async def background_get(user_id: str, version: int) -> bytes | None:
+# ── Players' own pictures on the profile card: "bg" the background, "bn" the banner ──
+_CARD_TABLES = {"bg": "card_backgrounds", "bn": "card_banners"}
+
+async def background_get(user_id: str, version: int, kind: str = "bg") -> bytes | None:
     if _pool is None:
         return None
-    async with _pool.execute("SELECT jpeg FROM card_backgrounds WHERE user_id = ? AND version = ?", (str(user_id), int(version))) as cur:
+    async with _pool.execute(f"SELECT jpeg FROM {_CARD_TABLES[kind]} WHERE user_id = ? AND version = ?", (str(user_id), int(version))) as cur:
         row = await cur.fetchone()
     return bytes(row[0]) if row else None
 
-def background_upsert_sql(user_id: str, version: int, jpeg: bytes) -> tuple:
+def background_upsert_sql(user_id: str, version: int, jpeg: bytes, kind: str = "bg") -> tuple:
     """(sql, params) for a transaction's `extra` list (see multi_user_transaction)."""
-    return ("""INSERT INTO card_backgrounds (user_id, version, jpeg) VALUES (?, ?, ?)
+    return (f"""INSERT INTO {_CARD_TABLES[kind]} (user_id, version, jpeg) VALUES (?, ?, ?)
                ON CONFLICT(user_id) DO UPDATE SET version=excluded.version, jpeg=excluded.jpeg""", (str(user_id), int(version), jpeg))
 
-def background_delete_sql(user_id: str) -> tuple:
-    return ("DELETE FROM card_backgrounds WHERE user_id = ?", (str(user_id),))
+def background_delete_sql(user_id: str, kind: str = "bg") -> tuple:
+    return (f"DELETE FROM {_CARD_TABLES[kind]} WHERE user_id = ?", (str(user_id),))
 
 # ── Item ledger (/inspect) ─────────────────────────────────────
 _item_buffer: list[tuple] = []
@@ -3124,14 +3134,23 @@ def admin_event(conn, user_id: str, ref: str) -> tuple[dict | None, list[dict]]:
     return dict(zip(_ADMIN_ROW, row)), [r for r in near if r["ref"] != ref]
 
 
-def admin_jumps(conn, now: float, secs: float, least: dict[str, int]) -> list[tuple[str, str, int, list[tuple[str, int]]]]:
+def admin_jumps(conn, now: float, secs: float, least: dict[str, int], anew: dict[str, float] | None = None) -> list[tuple[str, str, int, list[tuple[str, int]]]]:
     """[(player, currency, won in the last ``secs``, [(source, amount), biggest first])] for everybody over ``least``. A source
-    counts as a whole (the first word: "slots", "market", "gift"), so bets and what they win are one number."""
+    counts as a whole (the first word: "slots", "market", "gift"), so bets and what they win are one number.
+    anew = {player: when they lost their money to a prestige or a reset}: money from before that does not count."""
     who: dict[tuple[str, str], dict[str, int]] = {}
     for cur in least:
-        for uid, source, total in conn.execute(
-                "SELECT user_id, source, SUM(delta) FROM economy_log WHERE currency = ? AND created_at >= ? "
-                "AND source NOT LIKE 'admin%' GROUP BY user_id, source", (cur, _utc(now - secs))):
+        ask = "SELECT user_id, source, SUM(delta) FROM economy_log WHERE currency = ? AND created_at >= ? AND source NOT LIKE 'admin%'"
+        late = (anew or {}) if cur == "money" else {}
+        rows = [r for r in conn.execute(ask + " GROUP BY user_id, source", (cur, _utc(now - secs))) if r[0] not in late]
+        for uid, at in late.items():
+            # rows are written in batches, in order: what stands after the wipe's own row belongs to the new run. Without that row
+            # (no money to wipe, or not written yet) the clock decides, with time for a last batch of the old run.
+            wipe = conn.execute("SELECT MAX(id) FROM economy_log WHERE user_id = ? AND currency = ? AND source = 'reset wipe' AND created_at >= ?",
+                                (uid, cur, _utc(at - 1))).fetchone()[0]
+            rows += conn.execute(ask + " AND user_id = ? AND id > ? GROUP BY user_id, source",
+                                 (cur, _utc(at if wipe else at + 120), uid, wipe or 0))
+        for uid, source, total in rows:
             word = source.replace(":", " ").replace("_", " ").split(" ")[0]
             by = who.setdefault((uid, cur), {})
             by[word] = by.get(word, 0) + total
@@ -3211,6 +3230,7 @@ async def forget_user(user_id: str, gone: str = "") -> None:
             for sql, args in (
                     ("DELETE FROM users WHERE user_id = ?", (uid,)),
                     ("DELETE FROM card_backgrounds WHERE user_id = ?", (uid,)),
+                    ("DELETE FROM card_banners WHERE user_id = ?", (uid,)),
                     ("DELETE FROM item_log WHERE user_id = ?", (uid,)),
                     ("DELETE FROM analytics_events WHERE user_id = ?", (uid,)),
                     ("DELETE FROM guild_contributions WHERE user_id = ?", (uid,)),
