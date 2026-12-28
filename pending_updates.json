@@ -494,5 +494,10 @@
     "key": "2026-12-explore-easier",
     "title": "Explore Mode: animals are easier to catch",
     "message": "• In **Explore Mode** more of your shots hit, above all from far away. Before, about 1 in 3 missed.\n• Animals run from you less often, and they stop sooner to catch their breath.\n• An animal is worth the same as before. Only the Dragon Cannon, Cosmic RPG and Nuke Launcher pay 15% less for each one there, because they gained the most."
+  },
+  {
+    "key": "2026-12-footprints",
+    "title": "Explore Mode: see where you walked",
+    "message": "• When one press walks 2 or 3 tiles, the map now shows your **footprints** on them and the card says how many. No tile is skipped.\n• New switch **Long walks** in `/settings`: turn it off and every press is one tile."
   }
 ]

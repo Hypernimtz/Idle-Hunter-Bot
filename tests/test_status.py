@@ -89,6 +89,43 @@ def test_online_notice_reports_what_is_connected_and_the_downtime():
     assert "Back after" not in _text()                                              # a normal boot says nothing about downtime
 
 
+def _role_pinged(body):
+    role = str(app.STAFF_PING_ROLE_ID)
+    return body["allowed_mentions"] == {"roles": [role]} and body["components"][0] == {"type": 10, "content": f"<@&{role}>"}
+
+
+def test_what_waits_for_the_team_pings_the_staff_role_and_nobody_else():
+    _reset()
+    uid = "909"
+    app.init_user(uid)
+    try:
+        run(app._post_report(uid, "Sam", "It broke", "hi @everyone <@&1>", None))
+        run(app._post_report(uid, "Sam", "They cheat", "text", ("5", "Max")))
+        run(app._post_suggestion(uid, "Sam", "More bears", "please"))
+        app.data[uid]["ban"] = {"reason": "x", "expires_ts": 0, "appeals_used": 0, "appeals_max": 2}
+        real, app.send_ephemeral_v2 = app.send_ephemeral_v2, _nothing
+        try:
+            run(_appeal(uid))
+        finally:
+            app.send_ephemeral_v2 = real
+        assert [c for c, _b in SENT] == [app.REPORTS_CHANNEL_ID, app.REPORTS_CHANNEL_ID, app.SUGGESTION_CHANNEL_ID, app.BAN_APPEAL_CHANNEL_ID]
+        assert all(_role_pinged(b) and b["flags"] == app.V2_FLAGS and b["components"][1]["type"] == 17 for _c, b in SENT)
+        SENT.clear()
+        assert run(app.status_post("A picture to check", "text", 1, ping=True)) and _role_pinged(SENT[0][1])
+    finally:
+        app.data.pop(uid, None)
+
+
+async def _appeal(uid):
+    form = app.BanAppealModal(uid)                 # (a form can only be made while the bot's loop runs)
+    form.reason_input = SimpleNamespace(value="sorry")
+    await form.on_submit(SimpleNamespace(response=SimpleNamespace(is_done=lambda: True)))
+
+
+async def _nothing(*a, **k):
+    return None
+
+
 def test_ordinary_boots_and_shutdowns_are_silent_by_default():
     _reset()
     app.STATUS_NOTIFY_BOOT = False

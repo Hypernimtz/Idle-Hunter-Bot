@@ -364,6 +364,16 @@ SUGGESTION_CHANNEL_ID = 1503581602234765322
 BAN_APPEAL_CHANNEL_ID = 1503975028570718298
 REPORTS_CHANNEL_ID    = 1503975073797771284
 LOTTERY_CHANNEL_ID    = 1505064052391673958
+STAFF_PING_ROLE_ID    = 1510262791901282334     # pinged when something waits for the team (0 = nobody)
+
+
+def staff_ping(components: list) -> dict:
+    """The body of a message the team has to act on: the role's ping on top, then the card. Only this role can be pinged by
+    it, whatever a player wrote. (Editing the message later leaves the ping out, and an edit never pings again.)"""
+    if not STAFF_PING_ROLE_ID:
+        return {"flags": V2_FLAGS, "components": components, "allowed_mentions": {"parse": []}}
+    return {"flags": V2_FLAGS, "components": [{"type": 10, "content": f"<@&{STAFF_PING_ROLE_ID}>"}, *components],
+            "allowed_mentions": {"roles": [str(STAFF_PING_ROLE_ID)]}}
 
 # ─────────────────────────────────────────────
 # FEATURE FLAGS  ·  Idle Hunter V2 rollout
@@ -11392,6 +11402,7 @@ def explore_move(user_id: str, sub: str) -> dict:
     return {"kind": "moved"}
 
 
+EXPLORE_WALK_TELL  = 5           # the first few long walks also say that /settings can switch them off
 EXPLORE_WALK_TILES = 3           # one arrow press walks up to this many tiles while nothing is going on around you
 _EX_DIR_WORDS = {"n": ("▲", "up"), "s": ("▼", "down"), "w": ("◀", "left"), "e": ("▶", "right")}      # as on the arrow buttons
 
@@ -11434,8 +11445,27 @@ def explore_walk(user_id: str, sub: str) -> dict:
     heavy footfalls, golden footprints), when an animal comes into sight, when something to look at comes onto the map, and in
     front of a rock, the edge or bad ground. With an animal in sight already, a press is one step. Mutates."""
     st = _ex_state(user_id)
-    if not FEATURE_EXPLORE_WALK or sub not in _EX_DIRS or _ex_near(st):
+    st.pop("path", None)
+    st.pop("walked", None)
+    if sub not in _EX_DIRS:
         return explore_move(user_id, sub)
+    (sx, sy), (dx, dy) = (st["x"], st["y"]), _EX_DIRS[sub]
+    p = _ex_prop(st, sx + dx, sy + dy)
+    out, walks = _ex_walk(user_id, st, sub)
+    n = (st["x"] - sx) * dx + (st["y"] - sy) * dy
+    if n >= 2 and not (p and p["eff"] == "teleport"):          # more than one tile (a walk, or a slide on ice): the picture shows the way
+        st["path"] = [[sx + dx * i, sy + dy * i] for i in range(n)]
+        if walks > 1:
+            d = data[user_id]
+            st["walked"] = [n, d.get("walk_told", 0) < EXPLORE_WALK_TELL]      # the last part: also say where to switch it off
+            d["walk_told"] = min(EXPLORE_WALK_TELL, d.get("walk_told", 0) + 1)
+    return out
+
+
+def _ex_walk(user_id: str, st: dict, sub: str) -> tuple[dict, int]:
+    """(outcome, steps taken by this press)"""
+    if not FEATURE_EXPLORE_WALK or not setting_on(user_id, "long_walks") or _ex_near(st):
+        return explore_move(user_id, sub), 1
     lines: list[str] = []
     for i in range(EXPLORE_WALK_TILES):
         known, alarms = _ex_sights(st), _ex_alarms(st)
@@ -11447,7 +11477,7 @@ def explore_walk(user_id: str, sub: str) -> dict:
                 or not _ex_walk_on(st, _EX_DIRS[sub])):
             break
     st["msg"] = "\n".join(lines)
-    return out
+    return out, i + 1
 
 
 def _ex_good_ground(st: dict, x: int, y: int) -> bool:
@@ -11724,11 +11754,12 @@ def _ex_snapshot(user_id: str) -> dict:
     moves = [(px + dx - cx, py + dy - cy) for dx, dy in _EX_DIRS.values()
              if _ex_walkable(st, px + dx, py + dy) and (px + dx - cx, py + dy - cy) not in shown]
     hits = [(x - cx, y - cy) for x, y in _ex_hit_tiles(st, tool, tgt) if 0 <= x - cx < n and 0 <= y - cy < n]
+    path = [(x - cx, y - cy) for x, y in st.get("path") or () if 0 <= x - cx < n and 0 <= y - cy < n]
     fx = st.get("fox")
     fox = (fx["x"] - cx, fx["y"] - cy) if fx and 0 <= fx["x"] - cx < n and 0 <= fx["y"] - cy < n else None
     return {"seed": st["seed"], "biome": st["biome"], "cx": cx, "cy": cy, "hx": px - cx, "hy": py - cy,
             "animals": animals, "clues": clues, "cells": cells, "chests": chests, "edges": edges, "moves": moves,
-            "hits": hits, "fox": fox, "props": props, "weather": _ex_weather(st)["key"], "wstep": st.get("steps", 0),
+            "hits": hits, "path": path, "fox": fox, "props": props, "weather": _ex_weather(st)["key"], "wstep": st.get("steps", 0),
             "sight": _ex_sight(st)}
 
 
@@ -12310,6 +12341,16 @@ def _ex_render(snap: dict) -> bytes:
     for hx_, hy_ in snap["hits"]:
         d.rectangle([hx_ * T, hy_ * T, hx_ * T + T - 1, hy_ * T + T - 1], fill=(255, 120, 40, 70),
                     outline=(255, 150, 60, 200), width=2)
+    # 2b — the way you came with this press, when it was more than one tile: a left and a right footprint on each
+    way = snap.get("path") or []
+    for px_, py_ in way:
+        side = py_ == snap["hy"]                       # walked left or right: the prints lie along the row
+        for i, s in enumerate((-1, 1)):
+            along, across = (.3 if i == 0 else .68) * T, .5 * T + s * T * .11
+            fx0, fy0 = (px_ * T + along, py_ * T + across + T * .2) if side else (px_ * T + across, py_ * T + along)
+            w_, h_ = (T * .1, T * .06) if side else (T * .06, T * .1)
+            d.ellipse([fx0 - w_ - 2, fy0 - h_ - 2, fx0 + w_ + 2, fy0 + h_ + 2], fill=(12, 14, 20, 190))
+            d.ellipse([fx0 - w_, fy0 - h_, fx0 + w_, fy0 + h_], fill=(255, 255, 255, 235))
     # 3 — animals (small, feet on the tile's baseline; bigger animals a little larger)
     for a in snap["animals"]:
         tx, ty = a["tx"], a["ty"]
@@ -12898,6 +12939,9 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
     claim = quest_claim_line(user_id)
     if claim:
         around.append(f"-# {claim}")
+    if st.get("walked"):
+        n_, tell = st["walked"]
+        foot += f"\n-# {emoji('footprints')} You walked {n_} tiles." + (" For one tile per press, turn off **Long walks** in `/settings`." if tell else "")
     blk = _ex_blocked_dirs(st)
     why = "" if over else _ex_blocked_line(st, blk)
     if why:
@@ -13024,8 +13068,8 @@ def build_explore_info_components(user_id: str, image: bool = True) -> list:
                                 "- **Bushes** hide animals until you stand next to them. Walk onto bags, berries, camps and chests to use them.\n"
                                 "- **Circle on the ground**: more white dots, more rare.\n"
                                 "- **Red sign**: it attacks you.\n"
-                                + (f"- **Arrows**: you walk up to 3 tiles and stop when something comes. Near an animal, one press is one step.\n"
-                                   if FEATURE_EXPLORE_WALK else "") +
+                                + (f"- **Arrows**: you walk up to 3 tiles and stop when something comes. Near an animal, one press is one step. (**Long walks** in `/settings`)\n"
+                                   if FEATURE_EXPLORE_WALK and setting_on(user_id, "long_walks") else "") +
                                 "- **Cactus** and hot rock hurt a little. You can't cross water.\n"
                                 "-# Weather changes your aim or view a little, never what a catch pays."},
     ]
@@ -18857,6 +18901,7 @@ _DM_SETTINGS = ("daily_dm", "vote_dm", "leaderboard_dm")      # settings that li
 # Every on/off setting: (group, key, icon, name, one plain sentence)
 SETTINGS = [
     ("Hunting", "explore_mode", "explore", "Explore Mode (beta)", "Hunt by walking a small map and aiming your own shots. Pays up to 2x."),
+    ("Hunting", "long_walks", "footprints", "Long walks", "On the Explore map, one press walks up to 3 tiles when no animal is in sight."),
     ("Hunting", "auto_open_crates", "crate_sample", "Open crates right away", "Crates you find while hunting open by themselves."),
     ("Hunting", "hunt_new_message", "bow", "New message per hunt", "The Hunt button posts a new message and keeps the old one."),
     ("Hunting", "no_helpers", "shield", "Fight alone", "Friends can't point at moves in your Mythical fights."),
@@ -18873,7 +18918,7 @@ def setting_on(user_id: str, key: str) -> bool:
     d = data[user_id]
     if key in _DM_SETTINGS:
         return bool(d.get("notif", {}).get(key, False))
-    return bool(d.get(key, key in ("tips_enabled", "pictures")))
+    return bool(d.get(key, key in ("tips_enabled", "pictures", "long_walks")))
 
 
 def set_setting(user_id: str, key: str, on: bool) -> None:
@@ -25447,6 +25492,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await smart_update_v2(interaction, build_menu_components(owner_id, interaction.user.display_name))
             return
         async with user_transaction(owner_id):
+            for k in ("path", "walked"):                       # the footprints belong to the press that made them
+                (data[owner_id].get("explore") or {}).pop(k, None)
             if sub == "fire":
                 out = explore_fire(owner_id)
             elif sub == "target":
@@ -28715,9 +28762,7 @@ class BanAppealModal(_V2Modal, title="Submit a Ban Appeal"):
         try:
             route = Route("POST", "/channels/{channel_id}/messages",
                           channel_id=BAN_APPEAL_CHANNEL_ID)
-            sent = await bot.http.request(route, json={
-                "flags": V2_FLAGS,
-                "components": [{"type": 17, "accent_color": 0x3498DB, "spoiler": False,
+            sent = await bot.http.request(route, json=staff_ping([{"type": 17, "accent_color": 0x3498DB, "spoiler": False,
                     "components": [
                         {"type": 10, "content":
                             f"### 📋 Ban Appeal\n"
@@ -28734,9 +28779,7 @@ class BanAppealModal(_V2Modal, title="Submit a Ban Appeal"):
                             {"type": 2, "style": 4, "label": "Reject", "emoji": emoji_partial('cross_mark'),
                              "custom_id": f"appeal:reject:{self.user_id}:{appeal_id}"},
                         ]},
-                    ]}],
-                "allowed_mentions": {"parse": []},
-            })
+                    ]}]))
             _appeal_store[appeal_id]["channel_msg_id"] = sent.get("id")
         except Exception as e:
             print("Appeal channel send error:", e)
@@ -28903,8 +28946,7 @@ async def _post_suggestion(user_id: str, display_name: str, title: str, text: st
     }
     sent = await bot.http.request(
         Route("POST", "/channels/{channel_id}/messages", channel_id=SUGGESTION_CHANNEL_ID),
-        json={"flags": V2_FLAGS, "components": _clean_components(_suggestion_msg_components(entry, user_id, msg_id)),
-              "allowed_mentions": {"parse": []}})
+        json=staff_ping(_clean_components(_suggestion_msg_components(entry, user_id, msg_id))))
     entry["channel_msg_id"] = sent.get("id")
     _suggestion_store[msg_id] = entry
 
@@ -28926,8 +28968,7 @@ async def _post_report(user_id: str, user_name: str, title: str, text: str, targ
         color = 0xE67E22
     sent = await bot.http.request(
         Route("POST", "/channels/{channel_id}/messages", channel_id=REPORTS_CHANNEL_ID),
-        json={"flags": V2_FLAGS,
-              "components": _clean_components([{"type": 17, "accent_color": color, "spoiler": False, "components": [
+        json=staff_ping(_clean_components([{"type": 17, "accent_color": color, "spoiler": False, "components": [
                   {"type": 10, "content": content},
                   {"type": 14, "divider": True, "spacing": 1},
                   {"type": 1, "components": [
@@ -28935,8 +28976,7 @@ async def _post_report(user_id: str, user_name: str, title: str, text: str, targ
                        "custom_id": f"report_btn:also_seen:{user_id}:{msg_id}"},
                       {"type": 2, "style": 3, "label": "Resolved", "emoji": emoji_partial('check_mark'),
                        "custom_id": f"report_btn:resolved:{user_id}:{msg_id}"},
-                  ]}]}]),
-              "allowed_mentions": {"parse": []}})
+                  ]}]}])))
     _report_store[msg_id] = {"user_id": user_id, "text": text, "content": content, "color": color,
                              "channel_msg_id": sent.get("id"), "seen": set()}
 
@@ -34731,8 +34771,9 @@ async def _status_channel_id() -> int | None:
         _owner_dm_cache[owner] = dm.id
     return _owner_dm_cache[owner]
 
-async def status_post(title: str, body: str, color: int, *, key: str = "", min_gap: float = 15) -> bool:
-    """Send one status message. Never raises (a notifier must not take the bot down)."""
+async def status_post(title: str, body: str, color: int, *, key: str = "", min_gap: float = 15, ping: bool = False) -> bool:
+    """Send one status message. Never raises (a notifier must not take the bot down). `ping`: the team has to look at it (in a DM
+    to the owner there is nobody to ping)."""
     if not STATUS_NOTIFY:
         return False
     now = time.time()
@@ -34742,11 +34783,10 @@ async def status_post(title: str, body: str, color: int, *, key: str = "", min_g
         channel_id = await _status_channel_id()
         if not channel_id:
             return False
+        card = [{"type": 17, "accent_color": color, "spoiler": False, "components": [{"type": 10, "content": f"### {title}\n{body}"[:3900]}]}]
         await bot.http.request(
             Route("POST", "/channels/{channel_id}/messages", channel_id=channel_id),
-            json={"flags": V2_FLAGS, "allowed_mentions": {"parse": []},
-                  "components": [{"type": 17, "accent_color": color, "spoiler": False, "components": [
-                      {"type": 10, "content": f"### {title}\n{body}"[:3900]}]}]})
+            json=staff_ping(card) if ping and STATUS_CHANNEL_ID else {"flags": V2_FLAGS, "allowed_mentions": {"parse": []}, "components": card})
         if key:
             _status_last[key] = now
         return True
@@ -37088,7 +37128,7 @@ async def adm_jump_check() -> int:
         if await status_post(f"{emoji('warning')} A lot of {cur} at once",
                              f"**{get_username(uid)}** (`{uid}`, level {d.get('level', 1):,}) got {icon} **{won:,}** in the last hour.{extra}\n"
                              f"From: {', '.join(f'{s} {icon} {_short_num(n)}' for s, n in by[:4])}\n"
-                             f"-# It may be fine. To look: `/inspect`, find `{uid}`, What happened.", 0xF1C40F):
+                             f"-# It may be fine. To look: `/inspect`, find `{uid}`, What happened.", 0xF1C40F, ping=True):
             _adm_jump_told[(uid, cur)] = now
             sent += 1
     return sent
@@ -42405,7 +42445,7 @@ async def background_sent(interaction) -> None:
         data[uid][kind] = {"v": v, "ok": False, "day": today, "n": (bg.get("n", 0) if bg.get("day") == today else 0) + 1}
         mark_user_dirty(uid)
     _tm_spawn(status_post("A picture to check", f"A player sent a {word} for their profile. Look at it in `/admin`, **Pictures to check**.",
-                         0x3498DB, key="background", min_gap=1800))
+                         0x3498DB, key="background", min_gap=1800, ping=True))
     if kind == "bg":
         await profile_show(interaction, uid, interaction.user.display_name, editor=True)
     else:

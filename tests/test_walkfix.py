@@ -120,6 +120,38 @@ def test_the_switch_brings_single_steps_back():
         app.FEATURE_EXPLORE_WALK = True
 
 
+def test_the_picture_and_the_card_show_the_tiles_a_press_walked():
+    with _world():
+        d, st = _field()
+        app.explore_walk(U, "e")
+        assert st["path"] == [[6, 6], [7, 6], [8, 6]] and st["walked"][0] == 3
+        snap = app._ex_snapshot(U)
+        assert snap["path"] == [(x - snap["cx"], 6 - snap["cy"]) for x in (6, 7, 8)]
+        assert app._ex_render(snap) != app._ex_render({**snap, "path": []})       # the footprints are on the picture
+        card = json.dumps(app.build_explore_components(U), ensure_ascii=False)
+        assert "You walked 3 tiles" in card and "Long walks" in card
+        app.explore_walk(U, "w")                                                  # back the same way
+        assert st["x"] == 6 and st["path"] == [[9, 6], [8, 6], [7, 6]]
+        d["walk_told"] = app.EXPLORE_WALK_TELL
+        app.explore_walk(U, "e")
+        card = json.dumps(app.build_explore_components(U), ensure_ascii=False)
+        assert "You walked 3 tiles" in card and "Long walks" not in card          # the hint ends after a few times
+        te._calm(st, dx=3, dy=3)
+        app.explore_walk(U, "e")
+        assert "path" not in st and "walked" not in st                            # one step needs no footprints
+
+
+def test_the_setting_long_walks_off_is_one_tile_per_press():
+    with _world():
+        d, st = _field()
+        assert app.setting_on(U, "long_walks")                                    # on until somebody turns it off
+        app.set_setting(U, "long_walks", False)
+        for x in (7, 8, 9):
+            app.explore_walk(U, "e")
+            assert st["x"] == x and "path" not in st
+        assert "Long walks" not in json.dumps(app.build_explore_info_components(U, image=False))
+
+
 def test_the_arrow_button_walks():
     with _world():
         d, st = _field()
