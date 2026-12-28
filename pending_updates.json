@@ -489,5 +489,10 @@
     "key": "2026-12-own-banner",
     "title": "Your own picture as banner",
     "message": "• `/shop`, **Banners and cards**: buy **Your own picture** for ◈ 50,000,000 and upload the banner at the top of your profile card. You pay once and can change the picture for free.\n• It lies over your background, so you can have both. The team looks at every picture first."
+  },
+  {
+    "key": "2026-12-explore-easier",
+    "title": "Explore Mode: animals are easier to catch",
+    "message": "• In **Explore Mode** more of your shots hit, above all from far away. Before, about 1 in 3 missed.\n• Animals run from you less often, and they stop sooner to catch their breath.\n• An animal is worth the same as before. Only the Dragon Cannon, Cosmic RPG and Nuke Launcher pay 15% less for each one there, because they gained the most."
   }
 ]

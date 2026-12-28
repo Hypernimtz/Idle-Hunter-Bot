@@ -1385,6 +1385,8 @@ def explore_pay(user_id: str, tool_name: str, hits: int = 1) -> tuple[float, flo
          * (1 + EXPLORE_MULTI_GAIN * (hits - 1)) / hits)
     if tool_range(tool_name) >= EXPLORE_VIEW:              # it reaches every animal in the picture: far more shots a minute
         m *= EXPLORE_FAR_PAY
+    if get_tool_tier(tool_name) >= EXPLORE_TOP_TIER:       # wide shots AND far reach: they gained the most from easier catching
+        m *= EXPLORE_TOP_PAY
     return EXPLORE_MONEY_MULT * m, EXPLORE_REWARD_MULT * m
 
 
@@ -10241,7 +10243,7 @@ EXPLORE_LAVA_PERMILLE     = 12     # volcanic highlands only: sparse
 EXPLORE_WATER_PERMILLE    = {"sunken_coast": 25, "village": 10}
 EXPLORE_BIG_PERMILLE      = 28     # share of 2x2 blocks that hold one big prop (a volcano, a big tree...)
 EXPLORE_LAVA_HP           = 5
-EXPLORE_FLEE_RUN      = 3     # an animal runs this many steps in a row, then...
+EXPLORE_FLEE_RUN      = 2     # an animal runs this many steps in a row, then...
 EXPLORE_REST_STEPS    = 2     # ...stops for this many (grazing / sniffing the air): your chance to close in
 EXPLORE_GROUP_CHANCE  = 0.15  # a new animal arrives with a mate right beside it
 EXPLORE_GOLD_CHANCE   = 0.06  # an animal that leaves golden footprints: a better chance of a Perfect Catch
@@ -10255,10 +10257,11 @@ EXPLORE_FIRST_DIST    = (2, 3)   # ...and on a player's very first expedition it
 EXPLORE_MONEY_MULT    = 7     # the money multiplier (XP has its own, next line)
 EXPLORE_REWARD_MULT   = 6.5   # XP multiplier per catch in Explore, PER POINT of the tool's multi_catch. Classic Hunt pays
                               # multi_catch animals per click; Explore pays one shot at a time and needs attention, so it pays
-                              # about 2x what the same minutes of Classic Hunt pay (measured with tests/sim_explore_walk.py: an
+                              # about 2x what the same minutes of Classic Hunt pay at a normal 3 seconds a press (measured with tests/sim_explore_walk.py: an
                               # Explore minute yields 5 to 8 catches, a Classic minute ~17 x multi_catch). They were 16 and 14 while
                               # one press was one tile and the animals stood far apart (~2.8 catches a minute): same pay a minute.
 EXPLORE_FAR_PAY       = 0.75  # a tool that reaches EXPLORE_VIEW tiles shoots about a third more often than the others
+EXPLORE_TOP_TIER, EXPLORE_TOP_PAY = 19, 0.85      # Dragon Cannon, Cosmic RPG, Nuke Launcher: about 2.5x Quick Hunt at 3 seconds a press
 EXPLORE_FIGHT_X       = 1.25  # a fight won in Explore pays this much more than a plain catch of the same animal (money and XP)
 EXPLORE_MULTI_GAIN    = 0.5   # a shot that covers several animals pays each a bit less, but the shot as a whole more:
                               # total = one catch's pay x (1 + this x (animals hit - 1))
@@ -10266,7 +10269,9 @@ EXPLORE_CHEST_TIERS   = ("common", "uncommon", "rare", "epic")        # drawn wi
 EXPLORE_CHEST_WEIGHTS = (62, 26, 10, 2)
 EXPLORE_CHEST_LOOT_X  = (1.0, 1.25, 1.5, 2.0)                       # loot multiplier per tier (still small, still capped)
 EXPLORE_ATTACK_COOLDOWN = 2   # a predator that has just struck backs off for this many steps
-EXPLORE_SHOT_FALLOFF  = 0.12  # hit chance lost per tile of distance beyond the first
+EXPLORE_SHOT_FALLOFF  = 0.06  # hit chance lost per tile of distance beyond the first
+EXPLORE_AIM_BONUS     = 0.05  # every tool aims this much better on the map than in a fight (about 8 of 10 shots hit)
+EXPLORE_SPOOK = {"skittish": (3, 0.54), "defensive": (3, 0.3), "passive": (2, 0.18)}      # (tiles, chance per step) that an animal runs from you
 
 _EX_DIRS   = {"n": (0, -1), "s": (0, 1), "w": (-1, 0), "e": (1, 0)}
 _EX_QUIET  = ("bump", "blocked", "none", "cooldown", "over")     # outcomes that change nothing: answered privately
@@ -10669,7 +10674,7 @@ def _ex_hit_tiles(st: dict, tool: str, target: dict | None) -> set:
 
 def _ex_hit_chance(tool: str, dist: int, bonus: float = 0.0) -> float:
     """`bonus` is what the weather adds (it is usually a small penalty)."""
-    return max(0.35, min(0.95, tool_combat_accuracy(tool) - EXPLORE_SHOT_FALLOFF * (dist - 1) + bonus))
+    return max(0.35, min(0.95, tool_combat_accuracy(tool) + EXPLORE_AIM_BONUS - EXPLORE_SHOT_FALLOFF * (dist - 1) + bonus))
 
 
 def _ex_spend_ammo(user_id: str, n: int) -> None:
@@ -10876,7 +10881,7 @@ def _ex_advance(user_id: str, st: dict) -> list[str]:
         resting = a.get("rest", 0) > 0
         if resting:
             a["rest"] -= 1
-        spooky = {"skittish": (3, 0.9), "defensive": (3, 0.5), "passive": (2, 0.3)}.get(beh)
+        spooky = EXPLORE_SPOOK.get(beh)
         fleeing = a.get("mood") == "flee" or bool(
             spooky and d0 <= spooky[0] and random.random() < min(0.97, spooky[1] * wx.get("flee", 1.0)))
         if fleeing:

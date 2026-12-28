@@ -2246,6 +2246,17 @@ def test_there_is_no_generic_tree_any_more():
 
 
 
+def test_animals_are_easier_to_catch_and_the_strongest_tools_pay_a_little_less_each():
+    assert round(app._ex_hit_chance("Shortbow", 1), 2) == .90 and round(app._ex_hit_chance("Longbow", 3), 2) == .78      # it was 85% and 61%
+    assert app.EXPLORE_FLEE_RUN == 2 and app.EXPLORE_SPOOK["skittish"][1] < .6 and app.EXPLORE_SPOOK["passive"][1] < .2
+    d = _fresh()
+    d["vehicle"] = "None"
+    per = lambda t: app.explore_pay(U, t)[0] / (app.EXPLORE_MONEY_MULT * gd.TOOLS[t]["multi_catch"])
+    for t in ("Dragon Cannon", "Cosmic RPG", "Nuke Launcher"):
+        assert abs(per(t) - app.EXPLORE_FAR_PAY * .85) < 1e-9, t
+    assert per("Longbow") == app.EXPLORE_FAR_PAY and per("Mythic Net") == per("Spear") == 1
+
+
 def test_explore_pays_about_twice_classic_per_minute_through_a_per_tool_multiplier():
     assert app.EXPLORE_MONEY_MULT == 7 and app.EXPLORE_REWARD_MULT == 6.5 and app.EXPLORE_FAR_PAY == .75 and app.EXPLORE_MULTI_GAIN == 0.5     # money, XP
     d = _fresh()                                      # a vehicle only speeds up Quick Hunt, so Explore pays that much more with one
@@ -2411,7 +2422,7 @@ def test_weather_nudges_explore_but_never_pay():
         far = _calm(st, dx=3)
         near = _calm(st, name=gd.BIOME_ANIMALS["village"][1], dx=1)
         with sky("clear"):
-            assert app._ex_seen(st, far) and app._ex_hit_chance("Bare Hands", 1, app._ex_weather(st).get("hit", 0)) == 0.85
+            assert app._ex_seen(st, far) and app._ex_hit_chance("Bare Hands", 1, app._ex_weather(st).get("hit", 0)) == 0.90
         with sky("fog"):
             assert not app._ex_seen(st, far) and app._ex_seen(st, near)                 # fog hides what is beyond 2 tiles
             far["clue"] = 0
@@ -2420,7 +2431,7 @@ def test_weather_nudges_explore_but_never_pay():
         with sky("sandstorm"):
             assert app._ex_seen(st, far) and app._ex_sight(st) == 3
         with sky("storm"):
-            assert app._ex_hit_chance("Bare Hands", 1, app._ex_weather(st)["hit"]) < 0.85
+            assert app._ex_hit_chance("Bare Hands", 1, app._ex_weather(st)["hit"]) < 0.90
         with sky("rain"):
             assert app._ex_weather(st)["flee"] < 1
         with sky("snow"):
