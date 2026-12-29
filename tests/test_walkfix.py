@@ -235,6 +235,14 @@ def _catch_pay(animal, tool):
 
 
 def test_a_won_explore_fight_pays_a_quarter_more_than_the_catch():
+    real, app.theme_key = app.theme_key, lambda *a: "explorer"                     # Tuesday's +10% XP only moves the rounding
+    try:
+        _won_fight_pay()
+    finally:
+        app.theme_key = real
+
+
+def _won_fight_pay():
     for tool in ("Bare Hands", "Spear", "Longbow", "Cosmic RPG"):
         animal = max(gd.BIOME_ANIMALS["village"], key=lambda a: gd.ANIMAL_DATA[a]["value"])
         money, xp = _catch_pay(animal, tool)

@@ -499,5 +499,22 @@
     "key": "2026-12-footprints",
     "title": "Explore Mode: see where you walked",
     "message": "• When one press walks 2 or 3 tiles, the map now shows your **footprints** on them and the card says how many. No tile is skipped.\n• New switch **Long walks** in `/settings`: turn it off and every press is one tile."
+  },
+  {
+    "key": "2026-12-tips-everywhere",
+    "title": "You see what changed, right where it changed",
+    "message": "• Did you miss something in the update log? Now a short private card tells you what is new the first time you use a changed command. It also comes when you press a button on that screen, and in **Explore Mode**.\n• You see each card once, and only you can see it.\n• **Explore Mode**, in case you missed it: one press walks up to 3 tiles. That is not a bug. Turn off **Long walks** in `/settings` and every press is one tile.",
+    "tips_until": "2027-01-31",
+    "tips": {
+      "explore": "• **One press walks up to 3 tiles** when no animal is in sight. The footprints show your way, no tile is skipped. Want one tile per press? Turn off **Long walks** in `/settings`.\n• More of your shots hit, and animals run away less often.\n• The **white circle** shows your target.\n• The Dragon Cannon, Cosmic RPG and Nuke Launcher pay 15% less for each catch on the map.",
+      "hunt": "• Special catches come with a **picture**. You can turn that off with **Pictures** in `/settings`.\n• In a fight, the card shows what the creature does next. Not sure what to press? **Defend** is the safe pick.",
+      "use": "• A crate pays by the level you had when you **got** it. Keeping crates for later does not make them worth more.\n• Gems come out of Rare and better crates less often than before. The money is higher.",
+      "shop": "• **Your own picture** as a banner on your profile: in **Banners and cards**.\n• **Tune** your best tools for up to 10% more money. That is the **+3** you see behind a tool's name.\n• The gem tools need the **Gravity Trap** first, or level 450. You keep every tool you own.",
+      "market": "• Every item has a highest price now. An old listing above it can only be canceled.\n• A crate from a stronger hunter pays you by **your** level. The bot tells you before you buy.",
+      "gamble": "• Do you bet half of your money or more? The bot asks once if you are sure. After a yes it does not ask again for 10 minutes.",
+      "leaderboard": "• It opens on **your server** now. Press **Global** to see everybody.",
+      "prestige": "• Each prestige costs 100M more than the last one.\n• It also ends your lottery tickets, market listings and scratch card. Your health upgrades and tuned tools stay.",
+      "camp": "• You can only collect when you are not traveling.\n• A friend can **Stop by** at your camp. Then your hunters bring one hour of animals at once."
+    }
   }
 ]

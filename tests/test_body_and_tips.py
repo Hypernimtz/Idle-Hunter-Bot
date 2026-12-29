@@ -195,11 +195,92 @@ def test_the_file_has_tips_for_real_commands():
     try:
         tips = app.load_command_tips()
         names = {c.name for c in app.bot.tree.get_commands()}
-        assert tips and set(tips) <= names and all(t["key"] and len(t["text"]) < 900 for t in tips.values())
+        assert tips and set(tips) <= names | {"explore"} and all(t["key"] and len(t["text"]) < 900 for l in tips.values() for t in l)
+        assert "Long walks" in tips["explore"][-1]["text"]
         app.today_utc = lambda: "2030-01-01"
         assert app.load_command_tips() == {}                                              # old news is no news
     finally:
         app.today_utc, app.PENDING_UPDATES_FILE = real, file
+
+
+def test_every_new_update_tells_the_players_where_it_changed():
+    """Many hunters never read the update log. So every entry needs "tips" for the commands it changes, or says why not."""
+    file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pending_updates.json")
+    with open(file, encoding="utf-8") as f:
+        entries = json.load(f)
+    keys = [e["key"] for e in entries]
+    assert len(set(keys)) == len(keys)
+    names = {c.name for c in app.bot.tree.get_commands()} | {"explore"}
+    for e in entries[keys.index("2026-12-tips-everywhere"):]:
+        assert e.get("no_tips") or (e.get("tips") and e.get("tips_until")), f"{e['key']}: add tips + tips_until, or no_tips with the reason"
+        assert set(e.get("tips") or ()) <= names, e["key"]
+
+
+def test_buttons_count_as_their_command():
+    d = fresh()
+    d["explore_mode"] = False
+
+    def used(cid):
+        it = _slash("")
+        it.type, it.data = app.discord.InteractionType.component, {"custom_id": cid}
+        return app._used_command(it, U)
+    names = {c.name for c in app.bot.tree.get_commands()}
+    assert set(app._TIP_COMMAND.values()) <= names
+    assert used(f"hunt:again:{U}") == "hunt" and used(f"nav:shop_tools:{U}") == "shop" and used(f"nav:idle:{U}") == "camp"
+    assert used(f"crate:open:{U}") == "use" and used(f"lb:scope:{U}") == "leaderboard" and used(f"ev3:open:{U}") == "events"
+    assert used(f"explore:up:{U}") == "explore"
+    assert used("shop:open:999999999999999999") == ""                                     # somebody else's card
+    d["explore_mode"] = True
+    assert used(f"hunt:again:{U}") == "explore" and app._used_command(_slash("hunt"), U) == "explore"
+
+
+def test_admins_get_the_private_cards_too():
+    fresh()
+    seen = []
+
+    async def notices(it, uid):
+        seen.append(uid)
+    real, app._notices = app._notices, notices
+    loaded, app._data_loaded_ok = app._data_loaded_ok, True
+    app.BOT_ADMIN_ID.append(U)
+    try:
+        it = tr.FakeInteraction(U, f"shop:home:{U}")
+        it.user = NS(id=int(U), name="Tester", display_name="Tester", display_avatar=None, avatar=None)
+        assert run(app._common_init(it, auto_defer=False)) == U and seen == [U]
+    finally:
+        app.BOT_ADMIN_ID.remove(U)
+        app._notices, app._data_loaded_ok = real, loaded
+
+
+def test_explore_tells_about_long_walks_on_the_map():
+    d = fresh()
+    d["explore_mode"], d["tips_seen"] = True, {}
+    sent = []
+
+    async def followup(it, comps, *, ephemeral=False, **k):
+        sent.append((json.dumps(comps, ensure_ascii=False), ephemeral))
+    real, keep = app.send_v2_followup, dict(app._command_tips)
+    app.send_v2_followup = followup
+    app._command_tips.clear()
+    app._command_tips["explore"] = [{"key": k, "title": "T", "text": f"text {k}"} for k in ("a", "b", "c", "d")]
+    it = _slash("")
+    it.type, it.data = app.discord.InteractionType.component, {"custom_id": f"explore:up:{U}"}
+    try:
+        d["explore_record"] = {}
+        run(app.maybe_notify_command_tip(it, U))
+        assert not sent and d["tips_seen"] == {"explore": "d"}                              # the first time on the map: nothing changed for them
+        d["explore_record"], d["tips_seen"] = {"Rabbit": 3}, {"explore": "a"}
+        run(app.maybe_notify_command_tip(it, U))
+        run(app.maybe_notify_command_tip(it, U))
+        assert len(sent) == 1 and sent[0][1] is True and "Explore Mode was updated" in sent[0][0]
+        assert "text a" not in sent[0][0] and all(f"text {k}" in sent[0][0] for k in "bcd")   # everything since the last one they saw
+        d["tips_seen"] = {"explore": "an old one"}
+        run(app.maybe_notify_command_tip(it, U))
+        assert "text a" not in sent[1][0] and "text d" in sent[1][0]                        # never more than the 3 newest
+    finally:
+        app.send_v2_followup = real
+        app._command_tips.clear()
+        app._command_tips.update(keep)
 
 
 def test_a_tip_comes_once_and_only_for_its_command():
@@ -211,19 +292,19 @@ def test_a_tip_comes_once_and_only_for_its_command():
     real, keep = app.send_v2_followup, dict(app._command_tips)
     app.send_v2_followup = followup
     app._command_tips.clear()
-    app._command_tips["profile"] = {"key": "k1", "title": "T", "text": "New things here."}
+    app._command_tips["profile"] = [{"key": "k1", "title": "T", "text": "New things here."}]
     try:
         run(app.maybe_notify_command_tip(_slash("balance"), U))
         assert not sent
         run(app.maybe_notify_command_tip(_slash("profile"), U))
         run(app.maybe_notify_command_tip(_slash("profile"), U))
         assert len(sent) == 1 and sent[0][1] is True and "`/profile` was updated" in sent[0][0] and "New things here." in sent[0][0]
-        app._command_tips["profile"] = {"key": "k2", "title": "T", "text": "Even newer."}
+        app._command_tips["profile"] = [{"key": "k2", "title": "T", "text": "Even newer."}]
         it = _slash("")
         it.type, it.data = app.discord.InteractionType.component, {"custom_id": f"nav:profile:{U}"}
         run(app.maybe_notify_command_tip(it, U))                                          # the menu button opens the same screen
         assert len(sent) == 2 and d["tips_seen"] == {"profile": "k2"}
-        app._command_tips["shop"] = {"key": "k3", "title": "T", "text": "x"}
+        app._command_tips["shop"] = [{"key": "k3", "title": "T", "text": "x"}]
         d["level"], d["stats"]["lifetime_hunts"], d["prestige"] = 2, 3, 0
         run(app.maybe_notify_command_tip(_slash("shop"), U))
         assert len(sent) == 2 and d["tips_seen"]["shop"] == "k3"                            # everything is new for a new player

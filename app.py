@@ -23365,6 +23365,7 @@ async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = T
         await update_user_servers(user_id, interaction.guild)
         await _maybe_defer()
         await _admin_maintenance_nudge(interaction, user_id)
+        await _start_notices(interaction, user_id, raw_cid)      # admins play too: they see the same private cards
         track_play_time(user_id)
         return user_id
 
@@ -23412,15 +23413,20 @@ async def _common_init(interaction: discord.Interaction, *, auto_defer: bool = T
         )
         return None
 
-    if not _tm_quiet(interaction, user_id, raw_cid):      # nothing pops up over a team hunt: these wait for the next press after it
-        if interaction.type == discord.InteractionType.application_command and interaction.response.is_done() and not raw_cid:
-            t = asyncio.create_task(_notices_after(interaction, user_id))
-            _notice_tasks.add(t)
-            t.add_done_callback(_notice_tasks.discard)
-        else:
-            await _notices(interaction, user_id)
+    await _start_notices(interaction, user_id, raw_cid)
     track_play_time(user_id)
     return user_id
+
+
+async def _start_notices(interaction: discord.Interaction, user_id: str, raw_cid: str) -> None:
+    if _tm_quiet(interaction, user_id, raw_cid):          # nothing pops up over a team hunt: these wait for the next press after it
+        return
+    if interaction.type == discord.InteractionType.application_command and interaction.response.is_done() and not raw_cid:
+        t = asyncio.create_task(_notices_after(interaction, user_id))
+        _notice_tasks.add(t)
+        t.add_done_callback(_notice_tasks.discard)
+    else:
+        await _notices(interaction, user_id)
 
 
 # The first message after "thinking" is as public as the "thinking" was, whatever its own flags say. So the private notices of a
@@ -23474,15 +23480,23 @@ async def _notices_after(interaction: discord.Interaction, user_id: str) -> None
 
 
 # ── "THIS WAS UPDATED" TIPS ──  The first time a player uses a command after it changed, a private card says what is new, once.
-# They come from pending_updates.json: an entry may have "tips": {"profile": "what is new", ...} and "tips_until": "2027-01-27".
-# The newest entry with a tip for a command counts. d["tips_seen"] = {command: key of the update}. New players get none: for them
-# everything is new.
-_command_tips: dict[str, dict] = {}          # command -> {"key", "title", "text"}
+# They come from pending_updates.json: every entry has "tips": {"profile": "what is new", ...} and "tips_until": "2027-01-27" (or
+# "no_tips": "why nobody needs one"; a test checks it). "explore" is the map of Explore Mode. Most hunters press buttons and never type
+# a command, so a button counts as the command its screen belongs to. d["tips_seen"] = {command: key of the newest tip they saw}; all
+# the tips after that one come together. New players get none: for them everything is new.
+_command_tips: dict[str, list] = {}          # command -> [{"key", "title", "text"}, ...], oldest first
+TIPS_AT_ONCE = 3
+_TIP_COMMAND = {                             # first word of a button's id -> its command, where the two are not the same word
+    "idle": "camp", "crew": "camp", "exped": "tribe", "tribeinfo": "tribe", "tfind": "tribe", "sgoal": "tribe", "looks": "shop",
+    "crate": "use", "ev3": "events", "event": "events", "scratch": "vote", "lb": "leaderboard", "wquests": "quests", "biome": "world",
+    "travel": "world", "mtrail": "world", "allregions": "world", "collection": "guide", "info": "guide", "inv": "inventory",
+    "invall": "inventory", "tools": "equip", "qammo": "equip", "ach": "progression", "badge": "progression", "title": "progression",
+}
 FEATURE_UPDATE_TIPS = _flag("FEATURE_UPDATE_TIPS")
 
 
 def load_command_tips() -> dict:
-    """{command: the newest tip about it that is still fresh}."""
+    """{command: the tips about it that are still fresh, oldest first}."""
     try:
         with open(PENDING_UPDATES_FILE, "r", encoding="utf-8") as f:
             entries = json.load(f)
@@ -23492,30 +23506,46 @@ def load_command_tips() -> dict:
     for e in entries if isinstance(entries, list) else []:
         for cmd, text in (e.get("tips") or {}).items():
             if str(e.get("tips_until", "")) >= today:
-                tips[cmd] = {"key": str(e.get("key", "")), "title": str(e.get("title", "")), "text": str(text)[:900]}
+                tips.setdefault(cmd, []).append({"key": str(e.get("key", "")), "title": str(e.get("title", "")), "text": str(text)[:900]})
     return tips
 
 
-def _used_command(interaction) -> str:
-    """The command this press belongs to: /profile, or a menu button that opens the same screen. "" for everything else."""
+def _used_command(interaction, user_id: str) -> str:
+    """The command this press belongs to: /profile, or any button on that screen. Hunting with Explore Mode on is "explore".
+    "" for a button on somebody else's card."""
     if getattr(interaction, "type", None) == discord.InteractionType.application_command:
-        return (getattr(getattr(interaction, "command", None), "qualified_name", "") or "").split(" ")[0]
-    p = str((getattr(interaction, "data", None) or {}).get("custom_id", "")).split(":")
-    return p[1].split("_")[0] if p[0] == "nav" and len(p) > 2 else ""
+        cmd = (getattr(getattr(interaction, "command", None), "qualified_name", "") or "").split(" ")[0]
+    else:
+        p = str((getattr(interaction, "data", None) or {}).get("custom_id", "")).split(":")
+        if p[-1].isdigit() and len(p[-1]) > 14 and p[-1] != user_id:
+            return ""
+        cmd = p[1].split("_")[0] if p[0] == "nav" and len(p) > 2 else p[0]
+        cmd = _TIP_COMMAND.get(cmd, cmd)
+    return "explore" if cmd == "hunt" and explore_enabled(user_id) else cmd
+
+
+def _new_tips(user_id: str, cmd: str) -> list:
+    """The tips about this command that came after the last one this player saw."""
+    tips, seen = _command_tips.get(cmd) or [], (data[user_id].get("tips_seen") or {}).get(cmd)
+    keys = [t["key"] for t in tips]
+    return tips[keys.index(seen) + 1:] if seen in keys else tips
 
 
 async def maybe_notify_command_tip(interaction: discord.Interaction, user_id: str) -> None:
-    d, cmd = data.get(user_id), _used_command(interaction)
-    tip = _command_tips.get(cmd)
-    if not (FEATURE_UPDATE_TIPS and tip and d) or not interaction.response.is_done() or (d.get("tips_seen") or {}).get(cmd) == tip["key"]:
+    d, cmd = data.get(user_id), _used_command(interaction, user_id)
+    if not (FEATURE_UPDATE_TIPS and d and cmd in _command_tips) or not interaction.response.is_done():
         return
-    d.setdefault("tips_seen", {})[cmd] = tip["key"]
+    tips = _new_tips(user_id, cmd)
+    if not tips:
+        return
+    d.setdefault("tips_seen", {})[cmd] = tips[-1]["key"]
     mark_user_dirty(user_id)
-    if is_beginner(user_id) or onboarding_active(user_id):
-        return
+    if is_beginner(user_id) or onboarding_active(user_id) or (cmd == "explore" and not d.get("explore_record")):
+        return                                               # nothing changed for somebody who sees it for the first time
+    name, text = "Explore Mode" if cmd == "explore" else f"`/{cmd}`", "\n".join(t["text"] for t in tips[-TIPS_AT_ONCE:])
     try:
         await send_v2_followup(interaction, [{"type": 17, "accent_color": 0x3498DB, "spoiler": False, "components": [
-            {"type": 10, "content": f"### {emoji('sparkles')} `/{cmd}` was updated\n{tip['text']}\n-# You see this once. All news: `/updates`."}]}],
+            {"type": 10, "content": f"### {emoji('sparkles')} {name} was updated\n{text}\n-# You see this once. All news: `/updates`."}]}],
             ephemeral=True)
     except Exception:
         pass
@@ -23529,7 +23559,8 @@ async def maybe_notify_event_start(interaction: discord.Interaction, user_id: st
     if not ev or ev.get("key") == ADMIN_404_KEY or not interaction.response.is_done():
         return
     d = data.get(user_id)
-    if d and _used_command(interaction) == "events" and d.get("_event_seen") != ev["started_ts"]:
+    theme = str((getattr(interaction, "data", None) or {}).get("custom_id", "")).startswith("ev3:")      # maybe only today's theme
+    if d and not theme and _used_command(interaction, user_id) == "events" and d.get("_event_seen") != ev["started_ts"]:
         d["_event_seen"] = ev["started_ts"]              # they are looking at it already
         mark_user_dirty(user_id)
         return
