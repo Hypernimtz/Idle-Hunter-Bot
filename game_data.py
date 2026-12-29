@@ -4654,7 +4654,25 @@ BADGES = {
     "myth_hunter":      {"label": "Myth Hunter",         "abbr": "MH", "stat": "myths_killed",     "gold": 25,        "plat": 250,       "icon": "myth_hunter",
                          "tracks": "Mythical creatures slain",
                          "blurb": "Put down enough cryptids that Bigfoot now hunts YOU for sport."},
+    "money_maker":      {"label": "Money Maker",         "abbr": "MM", "stat": "total_money_earned", "gold": 10_000_000_000, "plat": 100_000_000_000, "icon": "money_maker",
+                         "tracks": "All the money you ever earned. It stays after a prestige",
+                         "blurb": "The bank asked you for a loan."},
+    "master_trapper":   {"label": "Master Trapper",      "abbr": "MT", "stat": "rare_caught",      "gold": 50_000,    "plat": 100_000,   "icon": "master_trapper",
+                         "tracks": "Rare or better animals caught, in Quick Hunt, Explore, Team Hunt and camp",
+                         "blurb": "Rare animals are only rare because you keep catching them."},
+    "loyal_voter":      {"label": "Loyal Voter",         "abbr": "VO", "stat": "votes",            "gold": 100,       "plat": 500,       "icon": "voter",
+                         "tracks": "Votes claimed in /vote",
+                         "blurb": "Votes more often than most countries."},
+    "idea_giver":       {"label": "Idea Giver",          "abbr": "IG", "stat": "ideas_liked",      "gold": 3,         "plat": 10,        "icon": "idea_giver",
+                         "tracks": "Ideas from /suggest that the team agreed with",
+                         "blurb": "Half of this game is your fault."},
 }
+# Pictures the bot uploads itself (assets/emojis, see app.upload_own_emojis). Until Discord has them: a plain medal.
+for _b in ("myth_hunter", "money_maker", "master_trapper", "voter", "idea_giver"):
+    EMOJI.setdefault(f"badge_{_b}_gold", "🥇")
+    EMOJI.setdefault(f"badge_{_b}_plat", "🏆")
+EMOJI.update({k: EMOJI.get(k, v) for k, v in {"badge_tribe_bronze": "🥉", "badge_tribe_gold": "🥇", "badge_tribe_plat": "🏆",
+                                             "badge_field_researcher": "🔎", "badge_playerxover9000": "👑"}.items()})
 
 # The five gambling badges that Game Master is built from.
 GAMBLING_BADGES = ("bj_dealer", "cf_tosser", "rl_spinner", "slots_machine", "rps_npc")
@@ -4673,6 +4691,14 @@ SPECIAL_BADGES = {
                       "blurb": "Broke the game on purpose so you don't have to."},
     "bug_hunter":    {"label": "Bug Hunter",    "abbr": "BH", "emoji": "badge_bug_hunter",
                       "blurb": "Found the bugs the QA testers missed."},
+    "field_researcher": {"label": "Field Researcher", "abbr": "FR", "emoji": "badge_field_researcher",
+                         "blurb": "Helped to build the game: tests, bug reports and ideas."},
+    "playerxover9000":  {"label": "Playerxover9000", "abbr": "9K", "emoji": "badge_playerxover9000",
+                         "blurb": "One of a kind. It was made for one hunter."},
+    # Follows from the player's own tribe (app.tribe_badge_tier): nobody hands it out, and it goes when they leave.
+    "tribe_member":     {"label": "Tribe Member", "abbr": "TRB", "emoji": "badge_tribe_bronze",
+                         "tiers": ("badge_tribe_bronze", "badge_tribe_gold", "badge_tribe_plat"),
+                         "blurb": "Never hunts alone."},
     # ── Event cosmetic badges (earned by playing global events, not admin-granted) ──
     "event_fox":     {"label": "Outfoxed",      "abbr": "FOX", "emoji": "badge_event_fox",
                       "blurb": "Ran the Thieving Fox down without losing the trail once."},
@@ -4694,11 +4720,17 @@ for _bk, (_lbl, _abbr, _glyph, _blurb) in _ED.EVENT_BADGES.items():
     SPECIAL_BADGES[_bk] = {"label": _lbl, "abbr": _abbr, "emoji": f"badge_{_bk}", "blurb": _blurb}
     EMOJI.setdefault(f"badge_{_bk}", _glyph)
 
+# The tribe badge: (name, tribe level, days in this tribe, tribe XP earned for it). One member earns at most about 275 XP a day.
+TRIBE_BADGE = (("Bronze", 1, 7, 500), ("Gold", 10, 30, 5_000), ("Platinum", 20, 90, 20_000))
+
+
 def badge_emoji(badge_key: str, tier: int) -> str:
     """Custom emoji for a badge tier — tier 1 = gold, 2 = platinum. '' if unset.
-    Special (admin-granted) badges have no tiers and resolve to a single emoji."""
+    Special badges have one emoji; only the tribe badge has three (1 = bronze, 2 = gold, 3 = platinum)."""
     if badge_key in SPECIAL_BADGES:
-        return EMOJI.get(SPECIAL_BADGES[badge_key]["emoji"], "")
+        sb = SPECIAL_BADGES[badge_key]
+        names = sb.get("tiers") or (sb["emoji"],)
+        return EMOJI.get(names[min(len(names), max(1, tier)) - 1], "")
     icon = BADGES.get(badge_key, {}).get("icon", badge_key)
     return EMOJI.get(f"badge_{icon}_{'plat' if tier >= 2 else 'gold'}", "")
 

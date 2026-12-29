@@ -11,6 +11,7 @@ on:
       - "**.py"
       - "requirements.txt"
       - "pending_updates.json"
+      - "art.b64"
       - ".github/workflows/deploy.yml"
   workflow_dispatch:
 
@@ -122,7 +123,7 @@ jobs:
 
       - name: Upload source files
         run: |
-          for f in app.py backend.py game_data.py event_data.py event_scenes.py looks.py leaderboard_push.py pending_updates.json requirements.txt; do
+          for f in app.py backend.py game_data.py event_data.py event_scenes.py looks.py leaderboard_push.py pending_updates.json requirements.txt art.b64; do
             path="${TARGET_DIR%/}/$f"
             echo "Uploading $f -> $path"
             curl -sS $CURL_RETRY --fail-with-body -X POST \

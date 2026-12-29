@@ -7,9 +7,11 @@ track is hidden.
 Runs without pytest:  python tests/test_achievements_badges.py
 """
 import asyncio
+import json
 import os
 import sys
 import tempfile
+import time
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -216,6 +218,117 @@ def test_season_laps_after_level_50_give_stars_and_titles_but_nothing_else():
         assert d["season_stars"][S["badge"]] == 3
     finally:
         app.season_phase = old
+
+
+def _tribe(level=1, days=0, xp=0):
+    tt._reset()
+    d = tt._mk_user(U, tribe="Pack")
+    app.tribe_data["Pack"] = {"roles": {"leader": "9", "officer": [], "members": [U], "recruits": []}, "level": level, "xp": 0,
+                              "member_since": {U: int(time.time() - days * 86400 - 60)}, "contrib_lifetime": {U: xp}}
+    return d
+
+
+def test_the_tribe_badge_has_three_steps_and_ends_with_the_membership():
+    for level, days, xp, tier in ((5, 6, 900, 0), (1, 7, 499, 0), (1, 7, 500, 1), (9, 30, 5_000, 1), (10, 30, 5_000, 2), (20, 90, 19_999, 2), (20, 90, 20_000, 3)):
+        d = _tribe(level, days, xp)
+        assert app.tribe_badge_tier(U) == tier, (level, days, xp)
+        assert bool(app._tribe_badge_next(U)) == (tier < 3)
+        assert ("tribe_member" in app._earned_badge_keys(U)) == bool(tier)
+        assert any("Tribe Member" in r for r in app._badge_rows(U))
+        assert len({gd.badge_emoji("tribe_member", i) for i in (1, 2, 3)}) == 3
+    _check()
+    assert d["tribe_badge_told"] == 3 and d["featured_badge"] == "tribe_member"
+    text = json.dumps(app.build_badges_components(U), ensure_ascii=False)
+    assert "Platinum" in text and "Tribe Member" in text
+    app._info_render_badge("tribe_member"), app._tribe_badge_next(U)
+    app.tribe_data["Pack"]["roles"]["members"] = []
+    d["tribe"] = None
+    assert app.tribe_badge_tier(U) == 0 and "tribe_member" not in app._earned_badge_keys(U)
+    assert not any("Tribe Member" in r for r in app._badge_rows(U))
+    assert app._admin_validate_text("grant_special", "Tribe Member")                      # nobody can hand it out
+    for name in ("Field Researcher", "playerxover9000", "Playerxover9000"):
+        assert app._admin_validate_text("grant_special", name) is None
+
+
+def test_rare_animals_count_in_both_modes_and_stay_after_a_prestige():
+    tt._reset()
+    d = tt._mk_user(U, level=1000, money=5_000_000_000)
+    rare = next(a for a, i in gd.ANIMAL_DATA.items() if i["rarity"] == "epic")
+    plain = next(a for a, i in gd.ANIMAL_DATA.items() if i["rarity"] == "common")
+    d["record"] = {rare: {"count": 40, "total_earned": 0, "tools": {}, "best": 0}, plain: {"count": 9, "total_earned": 0, "tools": {}, "best": 0}}
+    d["stats"].pop("rare_caught", None)
+    assert app.get_badge_stat(U, "rare_caught") == 40                                      # what they caught before it was counted
+    app.record_catch(U, rare, "Spear", 5)
+    app.record_catch(U, plain, "Spear", 5)
+    tok = app._hunt_mode.set("explore")
+    app.record_catch(U, rare, "Spear", 5)
+    app._hunt_mode.reset(tok)
+    assert app.get_badge_stat(U, "rare_caught") == 42
+    d["stats"].pop("rare_caught")
+    app.apply_account_reset(U, prestige=True)
+    assert not d["record"] and app.get_badge_stat(U, "rare_caught") == 42
+
+
+def test_money_votes_and_ideas_have_a_badge():
+    tt._reset()
+    d = tt._mk_user(U, level=50)
+    d["total_money_earned"], d["stats"]["votes"], d["stats"]["ideas_liked"], d["stats"]["rare_caught"] = 10_000_000_000, 99, 10, 100_000
+    app._vote_grant(U, "dbl")
+    assert d["stats"]["votes"] == 100
+    _check()
+    assert [d["badges"][k]["tier"] for k in ("money_maker", "loyal_voter", "idea_giver", "master_trapper")] == [1, 1, 2, 2]
+    for k in ("money_maker", "loyal_voter", "idea_giver", "master_trapper", "myth_hunter"):
+        assert gd.badge_emoji(k, 1) and gd.badge_emoji(k, 2)
+
+
+def test_old_votes_and_ideas_are_counted_once():
+    tt._reset()
+    d = tt._mk_user(U)
+    d["stats"].pop("votes", None)
+
+    async def counts():
+        return {U: 7, "404": 3}
+    real, app.backend.vote_counts = app.backend.vote_counts, counts
+    app._suggestion_store.update({"s1": {"user_id": U, "verdict": "agree"}, "s2": {"user_id": U, "verdict": "disagree"}, "s3": {"user_id": U}})
+    try:
+        run(app.fill_badge_counts())
+        assert d["stats"]["votes"] == 7 and d["stats"]["ideas_liked"] == 1
+        d["stats"]["votes"] = 8
+        run(app.fill_badge_counts())
+        assert d["stats"]["votes"] == 8
+    finally:
+        app.backend.vote_counts = real
+        for k in ("s1", "s2", "s3"):
+            app._suggestion_store.pop(k, None)
+    assert isinstance(run(app.backend.vote_counts()), dict)                                # the real question to the database works
+
+
+def test_the_bot_uploads_its_missing_pictures_itself():
+    art = app.looks.own_art("emojis")
+    assert len(art) == 15 and all(k in gd.EMOJI and len(v) < 256_000 for k, v in art.items())
+    made = []
+
+    class Bot:
+        async def create_application_emoji(self, *, name, image):
+            if name == "badge_voter_plat":
+                raise RuntimeError("no")
+            made.append(name)
+            return type("E", (), {"id": 900000000000000000 + len(made), "__str__": lambda s: f"<:{name}:{s.id}>"})()
+    real, app.bot, keep = app.bot, Bot(), dict(gd.EMOJI)
+    try:
+        n = run(app.upload_own_emojis({"badge_tribe_gold"}))
+        assert n == 13 == len(made) and "badge_tribe_gold" not in made
+        assert gd.badge_emoji("money_maker", 1).startswith("<:badge_money_maker_gold:") and gd.badge_emoji("voter", 2) != ""
+    finally:
+        app.bot = real
+        gd.EMOJI.clear(), gd.EMOJI.update(keep)
+
+
+def test_the_art_file_holds_what_is_in_assets():
+    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
+    files = {f"{d}/{f}": open(os.path.join(folder, d, f), "rb").read() for d in ("emojis", "banners") for f in os.listdir(os.path.join(folder, d))
+             if f.endswith(".png")}
+    assert files and app.looks._art_pack() == files, "run python tools/make_art.py"
 
 
 def _all_tests():

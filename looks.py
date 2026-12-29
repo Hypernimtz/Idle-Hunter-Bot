@@ -8,9 +8,10 @@ HOW TO ADD A BANNER FROM YOUR OWN PICTURE
      you made or may use. Small letters, digits and _ in the name.
   2. Add ONE line to LOOKS below, for example
          "my_banner": dict(kind="banner", name="My Banner", price=5_000_000, file="my_banner.png"),
-  3. Commit both files. The Raspberry Pi gets them with the next update (it pulls the whole repository).
+  3. Run  python tools/make_art.py  and commit everything. That packs all pictures into art.b64, the one file the panel gets.
   A file that is missing or broken is no problem: the banner is then drawn as the plain meadow.
 """
+import base64
 import functools
 import io
 import math
@@ -18,6 +19,7 @@ import os
 import random
 import threading
 import unicodedata
+import zipfile
 
 try:
     from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -25,7 +27,25 @@ try:
 except Exception:                      # no Pillow: the bot shows text instead of pictures
     OK = False
 
-BANNER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "banners")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+@functools.lru_cache(maxsize=1)
+def _art_pack() -> dict:
+    """{"emojis/x.png": bytes, ...} from art.b64: all of assets/ in one text file (tools/make_art.py), because the hosting panel
+    gets single files and no folders. {} when it is missing or broken."""
+    try:
+        with open(os.path.join(_HERE, "art.b64"), "rb") as f:
+            with zipfile.ZipFile(io.BytesIO(base64.b64decode(f.read()))) as z:
+                return {n: z.read(n) for n in z.namelist()}
+    except Exception as e:
+        print("art.b64 can't be read:", e)
+        return {}
+
+
+def own_art(folder: str) -> dict:
+    """{name without .png: bytes} of the owner's pictures in this folder of assets/."""
+    return {n[len(folder) + 1:-4]: b for n, b in _art_pack().items() if n.startswith(folder + "/") and n.endswith(".png")}
 
 # ─────────────────────────────────────────────
 # THE LOOK SHOP: one table
@@ -56,6 +76,7 @@ LOOKS = {
     "old_map":      dict(kind="banner", name="Old Map", art="map", earn="region"),
     "red_eyes":     dict(kind="banner", name="Eyes in the Dark", art="eyes", earn="myth"),
     "royal":        dict(kind="banner", name="Royal Red", art="royal", earn="crown"),
+    "champion":     dict(kind="banner", name="Mythical Champion", file="mythic_champion.png", earn="mythall"),
     "xmas_night":   dict(kind="banner", name="Christmas Night", art="xmas", earn="xmas"),
     "new_year":     dict(kind="banner", name="New Year's Sky", art="fireworks", earn="newyear"),
 
@@ -484,7 +505,7 @@ def banner(key: str, w: int, h: int):
     it = LOOKS.get(key) or LOOKS["meadow"]
     if it.get("file"):
         try:
-            with Image.open(os.path.join(BANNER_DIR, os.path.basename(it["file"]))) as src:
+            with Image.open(io.BytesIO(own_art("banners")[it["file"][:-4]])) as src:
                 if src.width * src.height > 4_000_000:
                     raise ValueError("too big")
                 src = src.convert("RGB")

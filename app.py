@@ -81,7 +81,7 @@ from game_data import (
     # Commands
     COMMAND_ID,
     # Badges
-    BADGES, badge_emoji, SPECIAL_BADGES, badge_meta,
+    BADGES, badge_emoji, SPECIAL_BADGES, badge_meta, TRIBE_BADGE,
     # Achievements
     ACHIEVEMENTS, ACHIEVEMENT_TITLES, achievement_amount,
     # Helpers
@@ -6130,6 +6130,44 @@ def _own_named_emojis(guilds) -> dict[str, str]:
             if g.id == _STAFF_GUILD_ID or str(getattr(g, "owner_id", "")) in {str(a) for a in BOT_ADMIN_ID} for e in g.emojis}
 
 
+async def upload_own_emojis(have: set) -> int:
+    """The owner's pictures in assets/emojis that Discord doesn't have yet become emojis of the bot, named like the file, and are used
+    at once. ``have``: the names that exist. To change a picture later, delete the old emoji in the Developer Portal first."""
+    done = 0
+    for name, png in sorted(looks.own_art("emojis").items()):
+        if name in have:
+            continue
+        try:
+            e = await bot.create_application_emoji(name=name, image=png)
+        except Exception as err:
+            print(f"🎨 Emoji {name} could not be uploaded: {err}")
+            continue
+        _usable_emoji_ids.add(str(e.id))
+        _uploaded_art[name] = str(e)
+        adopt_named_emojis({name: str(e)})
+        done += 1
+    if done:
+        print(f"🎨 Uploaded {done} new emoji.")
+    return done
+
+
+async def fill_badge_counts() -> None:
+    """Once: the votes and the liked ideas from before they were counted, from what the bot still remembers."""
+    try:
+        if not any("votes" in d.get("stats", {}) for d in data.values()):
+            for uid, n in (await backend.vote_counts()).items():
+                if uid in data and "votes" not in data[uid].setdefault("stats", {}):
+                    data[uid]["stats"]["votes"] = n
+                    mark_user_dirty(uid)
+        if not any("ideas_liked" in d.get("stats", {}) for d in data.values()):
+            for uid, n in Counter(e.get("user_id") for e in _suggestion_store.values() if e.get("verdict") == "agree").items():
+                if uid in data:
+                    data[uid].setdefault("stats", {})["ideas_liked"] = n
+                    mark_user_dirty(uid)
+    except Exception:
+        logger.exception("old votes and ideas could not be counted")
+
+
 def _tribe_emblem(td: dict) -> str:
     """The tribe's emblem glyph ('' if none) — shown before its name."""
     return TRIBE_EMBLEMS.get(td.get("emblem", ""), {}).get("emoji", "")
@@ -7024,6 +7062,8 @@ def get_badge_stat(user_id: str, stat: str) -> int | float:
     if stat == "animals_caught":  return lifetime_caught(user_id)      # a lifetime badge: survives prestige
     if stat == "prestige":        return d.get("prestige", 0)
     if stat == "level":           return d.get("level", 1)
+    if stat == "total_money_earned": return d.get("total_money_earned", 0)
+    if stat == "rare_caught":     return rare_caught(user_id)
     if stat == "ammo_variety":
         return 1 if (s.get("ammo_variety_done") or set(AMMO_VARIETY_TYPES) <= set(s.get("ammo_types_used", []))) else 0
     if stat == "game_master":
@@ -7920,6 +7960,19 @@ def lifetime_caught(user_id: str) -> int:
     d = data.get(user_id, {})
     return max(int(d.get("stats", {}).get("lifetime_caught", 0) or 0), int(d.get("total_caught", 0) or 0))
 
+def rare_caught(user_id: str) -> int:
+    """Rare or better animals of the whole account. Counted since December 29, 2026; whoever has no counter yet starts with the
+    records of the run they are in."""
+    d = data.get(user_id, {})
+    n = d.get("stats", {}).get("rare_caught")
+    if n is not None:
+        return n
+    return sum(e.get("count", 0) for a, e in (d.get("record") or {}).items() if ANIMAL_DATA.get(a, {}).get("rarity") in _RARE_UP)
+
+
+_RARE_UP = ("rare", "epic", "legendary", "mythic")
+
+
 def bump_caught(user_id: str, n: int = 1) -> None:
     """One more catch: advances both the current-run count and the lifetime count."""
     d = data[user_id]
@@ -7953,6 +8006,8 @@ def _repair_record_bests(user_id: str) -> int:
 
 def record_catch(user_id: str, animal: str, tool: str, value: int, best: int | None = None):
     """`best` is what counts toward the personal best when it isn't the money earned (a won fight pays a multiple)."""
+    good = rare_caught(user_id)                              # read BEFORE the record moves
+    data[user_id].setdefault("stats", {})["rare_caught"] = good + (ANIMAL_DATA.get(animal, {}).get("rarity") in _RARE_UP)
     record = data[user_id].setdefault("record", {})
     if animal not in record:
         record[animal] = {"count": 0, "total_earned": 0, "tools": {}, "best": 0}
@@ -16129,10 +16184,35 @@ def ui_status_btn(on: bool) -> tuple[str, dict]:
 # BADGE HELPERS
 # ─────────────────────────────────────────────
 
+def _tribe_badge_facts(user_id: str) -> tuple | None:
+    """(tribe level, full days in this tribe, tribe XP earned for it), None without a tribe."""
+    td = tribe_data.get(data.get(user_id, {}).get("tribe") or "")
+    if not td or user_id not in _tribe_current_members(td):
+        return None
+    since = td.get("member_since", {}).get(user_id)
+    return (int(td.get("level", 1)), int((time.time() - since) // 86400) if since else 0, int(td.get("contrib_lifetime", {}).get(user_id, 0)))
+
+
+def tribe_badge_tier(user_id: str) -> int:
+    """0 none, 1 bronze, 2 gold, 3 platinum. Always looked up: it belongs to the member and ends with the membership."""
+    facts = _tribe_badge_facts(user_id)
+    return 0 if facts is None else sum(all(have >= need for have, need in zip(facts, step[1:])) for step in TRIBE_BADGE)
+
+
+def _tribe_badge_next(user_id: str) -> str:
+    """What is missing for the next step of the tribe badge, "" with platinum or without a tribe."""
+    facts, tier = _tribe_badge_facts(user_id), tribe_badge_tier(user_id)
+    if facts is None or tier >= len(TRIBE_BADGE):
+        return ""
+    name, *need = TRIBE_BADGE[tier]
+    words = ("tribe level {:,} of {:,}", "day {:,} of {:,} in this tribe", "{:,} of {:,} tribe XP from you")
+    return f"{name}: " + " · ".join(w.format(h, n) for w, h, n in zip(words, facts, need) if h < n)
+
+
 def _special_badge_keys(user_id: str) -> list[str]:
-    """Admin-granted special badge keys the player holds, in SPECIAL_BADGES order."""
+    """The special badges the player holds, in SPECIAL_BADGES order."""
     held = data.get(user_id, {}).get("special_badges", [])
-    return [k for k in SPECIAL_BADGES if k in held]
+    return [k for k in SPECIAL_BADGES if (tribe_badge_tier(user_id) if k == "tribe_member" else k in held)]
 
 def get_badge_display(user_id: str) -> str:
     parts = []
@@ -16143,11 +16223,13 @@ def get_badge_display(user_id: str) -> str:
         ico = badge_emoji(badge_key, tier)
         parts.append(ico if ico else f"`{bdef['abbr']}{'🏆' if tier == 2 else '🥇'}`")
     for badge_key in _special_badge_keys(user_id):
-        ico = badge_emoji(badge_key, 1)
+        ico = badge_emoji(badge_key, _badge_tier(user_id, badge_key))
         parts.append((ico if ico else f"`{SPECIAL_BADGES[badge_key]['abbr']}★`") + season_badge_stars(user_id, badge_key))
     return " ".join(parts) if parts else ""
 
 def _badge_tier(user_id: str, badge_key: str) -> int:
+    if badge_key == "tribe_member":
+        return tribe_badge_tier(user_id)
     if badge_key in SPECIAL_BADGES:
         return 1 if badge_key in data.get(user_id, {}).get("special_badges", []) else 0
     return data.get(user_id, {}).get("badges", {}).get(badge_key, {}).get("tier", 0)
@@ -16334,7 +16416,12 @@ def _badge_rows(user_id: str) -> list[str]:
                      f"-# {b.get('tracks', '')}\n-# {bar} {_short_num(cur)}/{_short_num(goal)} for {_BADGE_TIER_NAME[tier + 1]}"))
     fav = f" {emoji('gold_star')}"
     special = [f"{badge_emoji(k, 1) or emoji('gold_star')} **{SPECIAL_BADGES[k]['label']}** · special{fav if k == featured else ''}\n-# {SPECIAL_BADGES[k]['blurb']}"
-               for k in _special_badge_keys(user_id)]
+               for k in _special_badge_keys(user_id) if k != "tribe_member"]
+    if _tribe_badge_facts(user_id) is not None:                    # everybody in a tribe sees how it goes on
+        tier, more = tribe_badge_tier(user_id), _tribe_badge_next(user_id)
+        finished.insert(0, f"{badge_emoji('tribe_member', tier) if tier else emoji('lock')} **{SPECIAL_BADGES['tribe_member']['label']}**"
+                        + (f" · {TRIBE_BADGE[tier - 1][0]}" if tier else "") + (fav if featured == "tribe_member" else "")
+                        + "\n-# For members of a tribe" + (f"\n-# {more}" if more else ", complete"))
     return [r for _pct, r in sorted(todo, key=lambda x: -x[0])] + finished + special
 
 
@@ -16353,7 +16440,7 @@ def build_badges_components(user_id: str) -> list:
         for k in earned:
             tier = _badge_tier(user_id, k)
             o = {"label": badge_meta(k).get("label", k)[:100], "value": k, "default": k == featured,
-                 "description": "Special" if k in SPECIAL_BADGES else _BADGE_TIER_NAME.get(min(2, max(1, tier)))}
+                 "description": TRIBE_BADGE[tier - 1][0] if k == "tribe_member" else "Special" if k in SPECIAL_BADGES else _BADGE_TIER_NAME.get(min(2, max(1, tier)))}
             em = emoji_partial(badge_emoji(k, tier))
             if em:
                 o["emoji"] = em
@@ -16781,7 +16868,7 @@ def _profile_badge_line(user_id: str) -> str:
     parts = get_badge_display(user_id).split(" ") if get_badge_display(user_id) else []
     feat = data[user_id].get("featured_badge")
     if feat and len(parts) > _PROFILE_BADGES_SHOWN:
-        tier = 1 if feat in SPECIAL_BADGES else data[user_id].get("badges", {}).get(feat, {}).get("tier", 0)
+        tier = _badge_tier(user_id, feat)
         ico = badge_emoji(feat, tier) if tier else ""
         if ico in parts:
             parts.insert(0, parts.pop(parts.index(ico)))
@@ -19681,6 +19768,7 @@ def _vote_grant(user_id: str, site: str) -> dict | None:
         ci[crate] = ci.get(crate, 0) + n
     for item, n in pay["items"].items():
         add_item(user_id, item, n)
+    d.setdefault("stats", {})["votes"] = d["stats"].get("votes", 0) + 1
     vd = d.get("vote_day") or {}
     d["vote_day"] = {"tag": today_utc(), "n": (vd.get("n", 0) if vd.get("tag") == today_utc() else 0) + 1}
     d[cd_key] = time.time() + VOTE_COOLDOWN_HOURS * 3600
@@ -20033,6 +20121,7 @@ def apply_account_reset(user_id: str, prestige: bool = False) -> int:
     _old_money = int(d.get("money", 0))
     _old_gems  = int(d.get("gems", 0))
     _new_gems  = _old_gems if prestige else min(_old_gems, RESET_GEM_CAP)
+    d.setdefault("stats", {})["rare_caught"] = rare_caught(user_id)      # the records go, the count stays
     if _old_money > 0:
         log_economy_event(user_id, "reset wipe", -_old_money, 0)
     if _old_gems > _new_gems:
@@ -23127,6 +23216,14 @@ async def check_achievements_and_badges(interaction: discord.Interaction, user_i
                 notifs.append((f"{emoji('trophy')} Platinum Badge Earned!",
                     f"**{label}** {emoji('trophy')} Platinum", 0xE8E8E8))
 
+
+    tribe_tier = tribe_badge_tier(user_id)
+    if tribe_tier > d.get("tribe_badge_told", 0):
+        d["tribe_badge_told"] = tribe_tier
+        if not d.get("featured_badge"):
+            d["featured_badge"] = "tribe_member"
+        notifs.append((f"{badge_emoji('tribe_member', tribe_tier)} Tribe Badge Earned!",
+                       f"**{SPECIAL_BADGES['tribe_member']['label']}** · {TRIBE_BADGE[tribe_tier - 1][0]}\n-# You have it as long as you are in the tribe.", 0xF1C40F))
 
     # Several at once (a big sale, an old account): one message with a line each, not a wall of them
     if len(notifs) > 1:
@@ -29173,6 +29270,10 @@ class SuggestionReplyModal(_V2Modal, title="Reply to Suggester"):
 
         # Lock the suggestion: strike it through, disable the vote buttons.
         if entry is not None:
+            if self.vote_action == "agree" and not entry.get("answered") and self.submitter_id in data:
+                async with user_transaction(self.submitter_id):                     # for the badge Idea Giver
+                    st = data[self.submitter_id].setdefault("stats", {})
+                    st["ideas_liked"] = st.get("ideas_liked", 0) + 1
             entry["answered"]    = True
             entry["verdict"]     = self.vote_action
             entry["answered_by"] = str(interaction.user.id)
@@ -30869,10 +30970,11 @@ async def _tribe_leave(user_id: str, tribe_name: str, new_leader: str | None = N
         elif tribe_role_of(new_leader, tribe_name) in (None, "leader"):
             return False, f"{emoji('cross_mark')} That player isn't in your tribe any more. Choose someone else."
         else:
+            since = td.get("member_since", {}).get(new_leader, int(time.time()))      # still the same member: the days stay
             _tribe_remove_member(td, new_leader, note="was promoted to leader in")
             _tribe_remove_member(td, user_id, note="stepped down and left")
             td["roles"]["leader"]         = new_leader
-            td["member_since"][new_leader] = int(time.time())
+            td["member_since"][new_leader] = since
             msg += f" <@{new_leader}> is the leader now."
         data[user_id]["tribe"]         = None
         data[user_id]["tribe_left_ts"] = time.time()
@@ -32124,6 +32226,13 @@ def _info_myth_lore(key: str) -> str:
 
 
 def _info_render_badge(key: str):
+    if key == "tribe_member":
+        sb = SPECIAL_BADGES[key]
+        return (f"# {badge_emoji(key, 1)} {sb['label']}", f"-# {sb['blurb']}", "\n".join([
+            "For every member of a tribe who does their part. You have it as long as you are in the tribe.",
+            *(f"{badge_emoji(key, i)} **{name}**: " + (f"tribe level {lvl}, " if lvl > 1 else "") + f"{days} days in the tribe, {xp:,} tribe XP from you"
+              for i, (name, lvl, days, xp) in enumerate(TRIBE_BADGE, 1)),
+            "-# Hunts, `/daily` and quests give tribe XP."]), _emoji_cdn_url(badge_emoji(key, 1)))
     if key in SPECIAL_BADGES:
         sb  = SPECIAL_BADGES[key]
         ico = badge_emoji(key, 1) or "★"
@@ -32303,9 +32412,12 @@ def _info_yours(user_id: str, cat: str, key: str) -> str:
         return f"{emoji('check_mark')} Beaten **{k:,}** time{'s' if k != 1 else ''} · trophies: {t:,}" if k else "You haven't beaten it yet"
     if cat == "badges":
         tier = _badge_tier(user_id, key)
+        if key == "tribe_member":
+            more = _tribe_badge_next(user_id)
+            return (f"{emoji('check_mark')} You have {TRIBE_BADGE[tier - 1][0]}" if tier else "Not earned yet") + (f"\n-# {more}" if more else "")
         if key in SPECIAL_BADGES:
             return f"{emoji('check_mark')} You have it" if tier else "You don't have it"
-        have = d.get("stats", {}).get(BADGES[key]["stat"], 0)
+        have = get_badge_stat(user_id, BADGES[key]["stat"])
         have = f"**{have:,}** so far" if isinstance(have, int) else ""
         return " · ".join(x for x in ((f"{emoji('check_mark')} You have {'Platinum' if tier > 1 else 'Gold'}" if tier else "Not earned yet"), have) if x)
     if cat == "gear":
@@ -35720,7 +35832,7 @@ def _amount_summary(op: str, target: str, val: int) -> str:
 
 
 _RARITY_POOL = {r: r for r in RARITY_KEYS}
-_SPECIAL_BADGE_POOL = {k: SPECIAL_BADGES[k]["label"] for k in SPECIAL_BADGES}
+_SPECIAL_BADGE_POOL = {k: SPECIAL_BADGES[k]["label"] for k in SPECIAL_BADGES if k != "tribe_member"}      # that one can't be given
 _ADMIN_TEXT_POOL = {
     "grant_tool":  TOOLS,
     "set_vehicle": VEHICLES,
@@ -35774,9 +35886,9 @@ def _admin_validate_text(op: str, value: str) -> str | None:
     if op == "set_vehicle" and value.lower() in ("none", "-", "remove", "clear"):
         return None
     if op in ("grant_special", "revoke_special"):
-        if _canon_special_badge(value) in SPECIAL_BADGES:
+        if _canon_special_badge(value) in _SPECIAL_BADGE_POOL:
             return None
-        names = ", ".join(sb["label"] for sb in SPECIAL_BADGES.values())
+        names = ", ".join(_SPECIAL_BADGE_POOL.values())
         return f"{emoji('cross_mark')} Unknown special badge `{value}`. One of: {names}."
     pool = _ADMIN_TEXT_POOL.get(op)
     if pool and not any(k.lower() == value.lower() for k in pool):
@@ -41809,6 +41921,7 @@ async def on_ready():
             for _ae in await bot.fetch_application_emojis():
                 _usable_emoji_ids.add(str(_ae.id))
                 _named_emojis[_ae.name] = str(_ae)
+            asyncio.ensure_future(upload_own_emojis(set(_named_emojis)))
         except Exception:
             pass
         # Registry keys still on a unicode placeholder switch to an uploaded emoji
@@ -41888,6 +42001,8 @@ async def on_ready():
     if not _username_sweep_started:
         _username_sweep_started = True
         bot.loop.create_task(_username_backfill_sweep())
+
+    asyncio.ensure_future(fill_badge_counts())
 
     # Changelog entries shipped with this deploy (idempotent — keyed, so a reconnect
     # or restart never posts the same one twice).
@@ -42267,7 +42382,8 @@ def look_owned(user_id: str, key: str) -> bool:
         return True
     earn = it.get("earn")
     return (bool(d.get("region_decor")) if earn == "region" else len(_myths_discovered(user_id)) >= 1 if earn == "myth" else
-            len(_myths_discovered(user_id)) >= 5 if earn == "myth5" else (d.get("crowns") or {}).get("n", 0) > 0 if earn == "crown" else
+            len(_myths_discovered(user_id)) >= 5 if earn == "myth5" else
+            len(_myths_discovered(user_id)) >= len(MYTHIC_CREATURES) if earn == "mythall" else (d.get("crowns") or {}).get("n", 0) > 0 if earn == "crown" else
             {"xmas": "snow_globe", "newyear": "golden_rocket"}.get(earn) in d.get("keepsakes", ()))
 
 
@@ -42619,7 +42735,7 @@ async def profile_show(interaction, user_id: str, name: str, viewer_id: str | No
 
 _LOOK_KINDS = {"banner": ("Banners", "banner"), "style": ("Card colors", "card color"), "frame": ("Frames", "frame")}
 _LOOK_EARN = {"region": "Find every animal of one region.", "myth": "Beat a Mythical creature.",
-              "myth5": "Beat 5 different Mythical creatures.", "crown": "Win a crown: catch the rarest animal of the day in a region.",
+              "myth5": "Beat 5 different Mythical creatures.", "mythall": f"Beat all {len(MYTHIC_CREATURES)} Mythical creatures.", "crown": "Win a crown: catch the rarest animal of the day in a region.",
               "xmas": "Get all 60 cookies of the Christmas event.", "newyear": "Get all 60 sparks of the New Year event.",
               "off": "It is not sold any more."}
 

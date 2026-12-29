@@ -516,5 +516,16 @@
       "prestige": "• Each prestige costs 100M more than the last one.\n• It also ends your lottery tickets, market listings and scratch card. Your health upgrades and tuned tools stay.",
       "camp": "• You can only collect when you are not traveling.\n• A friend can **Stop by** at your camp. Then your hunters bring one hour of animals at once."
     }
+  },
+  {
+    "key": "2026-12-new-badges",
+    "title": "New badges",
+    "message": "• 🎖️ **5 new badges** in `/progression`, each with its own picture:\n• **Money Maker**: earn ◈ 10B in total, ◈ 100B for platinum. It counts everything you ever earned.\n• **Master Trapper**: catch 50,000 Rare or better animals, 100,000 for platinum. Quick Hunt and Explore both count.\n• **Loyal Voter**: 100 votes, 500 for platinum.\n• **Idea Giver**: 3 ideas from `/suggest` that the team agreed with, 10 for platinum.\n• **Tribe Member**: bronze, gold and platinum for everybody in a tribe who does their part. Bronze needs 7 days in the tribe and 500 tribe XP from you.\n• **Myth Hunter** has its own picture now.\n• New banner **Mythical Champion** in `/shop`: beat all 34 Mythicals to wear it.",
+    "tips_until": "2027-01-31",
+    "tips": {
+      "progression": "• **5 new badges** under Badges: Money Maker, Master Trapper, Loyal Voter, Idea Giver and Tribe Member.\n• What you did before counts too: money, Rare animals of this run, and the votes we still have on record.",
+      "tribe": "• New **Tribe Member** badge in bronze, gold and platinum. Bronze needs 7 days in the tribe and 500 tribe XP from you. See `/progression`, Badges.",
+      "suggest": "• When the team agrees with 3 of your ideas, you get the **Idea Giver** badge."
+    }
   }
 ]

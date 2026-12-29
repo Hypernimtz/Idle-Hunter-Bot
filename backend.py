@@ -1009,6 +1009,15 @@ async def economy_summary(currency: str = "money", top_n: int = 5,
 
 ECONOMY_LOG_DAYS = 90                      # how long single money / gem events are kept
 
+async def vote_counts() -> dict[str, int]:
+    """{player: votes paid out} as far as the money log goes back."""
+    if _pool is None:
+        return {}
+    async with _pool.execute("SELECT user_id, COUNT(*) FROM economy_log WHERE currency = 'money' AND source = 'vote' AND delta > 0 "
+                             "GROUP BY user_id") as cur:
+        return {str(u): int(n) for u, n in await cur.fetchall()}
+
+
 async def _backup_covers_trim(cutoff: str) -> bool:
     """True once a readable backup from today holds every row the trim is about to delete (made now if need be)."""
     where = "SELECT COUNT(*) FROM economy_log WHERE created_at < ?"

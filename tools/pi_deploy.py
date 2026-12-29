@@ -37,9 +37,9 @@ DATA = Path(os.getenv("DEPLOY_DATA", "") or (Path.home() / "idle-hunter-data"))
 
 # Keep in step with the upload list in .github/workflows/deploy.yml (tests/test_pi_deploy.py checks it).
 FILES = ("app.py", "backend.py", "game_data.py", "event_data.py", "event_scenes.py", "looks.py",
-         "leaderboard_push.py", "pending_updates.json", "requirements.txt")
+         "leaderboard_push.py", "pending_updates.json", "requirements.txt", "art.b64")
 # A commit touching one of these starts the tests on GitHub.
-TRIGGERS = ("*.py", "requirements.txt", "pending_updates.json", ".github/workflows/deploy.yml")
+TRIGGERS = ("*.py", "requirements.txt", "pending_updates.json", "art.b64", ".github/workflows/deploy.yml")
 STATE_FILES = ("runtime_state.json", "config.json", "lottery.json")    # live data besides the database
 SERVICE = "idle-hunter"             # the bot's systemd service when this Pi runs it
 BACKUP_EVERY_S = 6 * 3600

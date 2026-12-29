@@ -398,7 +398,6 @@ def test_the_shop_screen():
 
 def test_every_look_draws_small_and_an_own_picture_works():
     from PIL import Image
-    import tempfile
     took = []
     for key, it in looks.LOOKS.items():
         t = time.process_time()
@@ -408,16 +407,16 @@ def test_every_look_draws_small_and_an_own_picture_works():
         assert size(png) == (800, 460) and len(png) < 150_000, (key, len(png))
     print(f"       profile card: {sorted(took)[len(took) // 2] * 1000:.0f} ms, the slowest look {max(took) * 1000:.0f} ms")
     assert max(took) < .5
-    folder = tempfile.mkdtemp()
-    old, looks.BANNER_DIR = looks.BANNER_DIR, folder
+    buf = io.BytesIO()
+    Image.new("RGB", (1600, 300), (200, 30, 40)).save(buf, "PNG")
+    old, looks.own_art = looks.own_art, lambda folder: {"mine": buf.getvalue()}
     try:
-        Image.new("RGB", (1600, 300), (200, 30, 40)).save(os.path.join(folder, "mine.png"))
         looks.LOOKS["mine"] = dict(kind="banner", name="Mine", price=1, file="mine.png")
         looks.LOOKS["gone"] = dict(kind="banner", name="Gone", price=1, file="../../token.png")
         assert looks.banner("mine", 800, 190).getpixel((400, 90)) == (200, 30, 40)
         assert looks.banner("gone", 800, 190).size == (800, 190)                         # missing: the plain meadow
     finally:
-        looks.BANNER_DIR = old
+        looks.own_art = old
         looks.LOOKS.pop("mine", None), looks.LOOKS.pop("gone", None)
         looks.banner.cache_clear()
 
