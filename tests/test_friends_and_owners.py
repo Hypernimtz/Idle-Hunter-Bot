@@ -435,6 +435,49 @@ def test_leaderboard_opens_on_your_server_and_says_what_passes_the_next_player()
     assert "Global Leaderboard" in _blob(app.open_leaderboard(A, outside))
 
 
+def test_the_server_list_works_where_only_the_player_has_the_bot():
+    """Discord names nobody but the bot itself there, so the list is made of the people who hunted in that server."""
+    app._LB_CACHE.clear()
+    for u, lv in ((A, 5), (B, 8), (C, 50)):
+        _user(u, level=lv, username=f"name{u}")
+    only_bot = types.SimpleNamespace(id=97003, name=None, members=[types.SimpleNamespace(id=1)], chunked=False)
+    page = _blob(app.build_leaderboard_v2_components(A, only_bot, "hunter", "server"))
+    assert "Nobody hunted in this server yet" in page and "This server Leaderboard" in page
+    assert "Nobody" in _blob(app.build_leaderboard_v2_components(A, only_bot, "tribe", "server"))
+    app._LB_CACHE.clear()
+    was = app._ix_guild.set("97003")
+    try:
+        app.crew_note(A), app.crew_note(B)
+    finally:
+        app._ix_guild.reset(was)
+    page = _blob(app.open_leaderboard(A, only_bot))
+    assert "This server Leaderboard" in page and f"name{A}" in page and f"name{B}" in page and f"name{C}" not in page
+    app.crew_load()                                                                       # and still after a restart
+    assert app.lb_people(only_bot) == {"1", A, B}
+
+
+def test_members_that_are_missing_are_asked_for_and_a_slow_discord_does_no_harm():
+    class G:
+        id, name, chunked, members, asked = 97004, "Big", False, [], 0
+
+        async def chunk(self):
+            G.asked += 1
+            G.members = [types.SimpleNamespace(id=int(C))]
+            if G.asked > 1:
+                raise RuntimeError("slow")
+    _user(C, level=3, username=f"name{C}")
+    real, app.bot.get_guild = app.bot.get_guild, lambda i: G() if i == 97004 else None
+    try:
+        app._LB_CACHE[("h", "server", 97004, "Level", "all", "all")] = (app.time.monotonic(), [])
+        run(app.lb_load_members(G()))
+        assert f"name{C}" in _blob(app.open_leaderboard(C, G())) and G.asked == 1
+        run(app.lb_load_members(G()))
+        assert G.asked == 2
+    finally:
+        app.bot.get_guild = real
+    run(app.lb_load_members(None))
+
+
 # ── C5: the screen for server owners ──────────────────────────
 def test_owner_screen_opens_from_help_and_from_the_welcome_card():
     _user(A)

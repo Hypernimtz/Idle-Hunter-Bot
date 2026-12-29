@@ -4936,7 +4936,7 @@ def v2_color(user_id: str) -> discord.Color:
     return COLORS.get(c, discord.Color.default())
 
 def _accent(user_id: str) -> int:
-    return int(v2_color(user_id)) or 0x2ECC71
+    return int(v2_color(user_id)) or 0x2B2D31                # "Colorless" = as dark as Discord itself
 
 # ─────────────────────────────────────────────
 # TEMP BOOSTS
@@ -15989,8 +15989,8 @@ def camps_server() -> str:
 
 
 def crew_note(user_id: str) -> None:
-    """This player hunted here."""
-    gid, now = camps_server(), int(time.time())
+    """This player hunted here. Also in a server that only has the player's own copy of the bot: its top list needs it."""
+    gid, now = _ix_guild.get(), int(time.time())
     if not gid or user_id not in data:
         return
     seen = data[user_id].get("_crew") or {}
@@ -22969,8 +22969,29 @@ def _lb_rebase_daily(tag: str) -> int:
 def get_server_user_ids(guild) -> list:
     if guild is None:
         return list(data.keys())
-    member_ids = {str(m.id) for m in guild.members}
-    return [uid for uid in data if uid in member_ids]
+    here = lb_people(guild)
+    return [uid for uid in data if uid in here]
+
+
+def lb_people(guild) -> set:
+    """Who belongs to this server, for its top lists: its members, and everybody who hunted here and didn't leave. Discord's
+    member list alone isn't enough: with only a player's own copy of the bot it names nobody but the bot, and after a
+    restart it takes a while until it is complete."""
+    gid = str(getattr(guild, "id", "") or "")
+    return ({str(m.id) for m in getattr(guild, "members", None) or ()}
+            | {uid for uid in _crew.get(gid, {}) if _in_server(gid, uid)})
+
+
+async def lb_load_members(guild) -> None:
+    """Ask Discord for the members it didn't send yet, for a few seconds at most."""
+    if guild is None or getattr(guild, "chunked", True) or not bot.get_guild(guild.id):
+        return
+    try:
+        await asyncio.wait_for(guild.chunk(), 4)
+        for k in [k for k in _LB_CACHE if guild.id in k]:
+            _LB_CACHE.pop(k, None)
+    except Exception as e:                                   # the list still has everybody who hunted here
+        logger.warning("members of a server did not load: %s", type(e).__name__)
 
 def _lb_eligible(uid: str) -> bool:
     """False for TESTER accounts — they are maxed for testing and must not appear
@@ -23002,7 +23023,7 @@ def _lb_name(name: str) -> str:
 
 def lb_scope_for(user_id: str, guild) -> str:
     """In a server, /leaderboard opens on that server: friends are more fun to beat than strangers. Global when Discord
-    doesn't tell us who is in it (a private chat, or a server that only has the player's own copy of the app)."""
+    doesn't tell us who is in it (a private chat), or when the player isn't on the server's list yet."""
     return "server" if guild is not None and user_id in get_server_user_ids(guild) else "global"
 
 
@@ -23030,8 +23051,8 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
                                      scope: str = "global", stat: str = "Level",
                                      page: int = 0, period: str = "all") -> list:
     PS     = 10
-    if not getattr(guild, "members", None):      # a private chat, or a server that only has the player's own copy of the app:
-        guild, scope = None, "global"            # Discord doesn't say who is in it
+    if guild is None:                            # a private chat
+        scope = "global"
     medals = {0: f"{emoji('first_place_medal')}", 1: f"{emoji('second_place_medal')}", 2: f"{emoji('third_place_medal')}"}
     current_only = mode == "hunter" and stat in LB_CURRENT_ONLY
     if current_only:
@@ -23061,17 +23082,18 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
             lines.append(f"{medals.get(pos, f'**#{pos+1}**')} `{_lb_name(get_username(uid))}`{fb} — {val_str}{you}")
         vpos   = next((i for i, u in enumerate(ranked) if u == user_id), None)
         footer = lb_place_line(user_id, ranked, vpos, stat, val_fn)
-        scope_label  = _clip(guild.name, 40) if scope == "server" and guild else "Global"
+        scope_label  = _guild_name(guild) if scope == "server" and guild else "Global"
         period_label = "Current" if current_only else LB_PERIOD_LABELS.get(period, "All-Time")
         content = (
             f"### {emoji('leaderboard')} {scope_label} Leaderboard — {stat} ({period_label})\n\n"
-            + ("\n".join(lines) or "Nobody is on this list yet.")
+            + ("\n".join(lines) or ("Nobody hunted in this server yet. Use `/hunt` here and you are the first!" if scope == "server" else "Nobody is on this list yet."))
             + f"\n\n{footer}\n-# Page {page+1:,}/{max(1,(total+PS-1)//PS):,}"
+            + (" · Friends missing? They show up after their next hunt here." if scope == "server" and not getattr(guild, "chunked", True) else "")
         )
     else:
         def _rank_tribes():
             if scope == "server" and guild:
-                mids = {str(m.id) for m in guild.members}
+                mids = lb_people(guild)
                 vt   = [t for t, td in tribe_data.items()
                         if td["roles"]["leader"] in mids or
                         any(u in mids for u in td["roles"]["officer"] + td["roles"]["members"]
@@ -23095,7 +23117,7 @@ def build_leaderboard_v2_components(user_id: str, guild, mode: str = "hunter",
             lines.append(f"{medals.get(pos, f'**#{pos+1}**')} {_emb + ' ' if _emb else ''}**{_lb_name(tname)}** — Lv. {lv:,} · {cnt:,} member{'' if cnt == 1 else 's'}{you}")
         vpos   = next((i for i, t in enumerate(ranked) if t == vtribe), None)
         footer = f"-# Your tribe's rank: **#{vpos+1:,}**" if vpos is not None else "-# You're not in a tribe on this list."
-        scope_label = _clip(guild.name, 40) if scope == "server" and guild else "Global"
+        scope_label = _guild_name(guild) if scope == "server" and guild else "Global"
         content = (
             f"### {emoji('leaderboard')} {scope_label} Tribe Leaderboard\n\n"
             + ("\n".join(lines) or "Nobody is on this list yet.")
@@ -26543,7 +26565,8 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
         if not color_key or color_key not in COLORS:
             await send_ephemeral_v2(interaction, "Invalid color.", 0xE74C3C)
             return
-        data[owner_id]["color"] = color_key
+        async with user_transaction(owner_id):               # saved at once: it was lost with a restart before
+            data[owner_id]["color"] = color_key
         
         await smart_update_v2(interaction, build_color_panel_components(owner_id))
         return
@@ -28520,6 +28543,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             state["page"] = 0
         elif action == "scope":
             state["scope"] = "global" if state["scope"] == "server" else "server"
+            await lb_load_members(interaction.guild)
             state["page"]  = 0
         elif action == "prev":
             state["page"] = max(0, state["page"] - 1)
@@ -32017,6 +32041,7 @@ async def _mete(error): print("Market expiry task error:", error)
 async def leaderboard_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction)
     if not user_id: return
+    await lb_load_members(interaction.guild)
     await send_v2_followup(interaction, open_leaderboard(user_id, interaction.guild))
     await check_everything(interaction, user_id)
 

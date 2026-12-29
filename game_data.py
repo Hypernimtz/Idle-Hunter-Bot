@@ -4490,7 +4490,7 @@ COLOR_LABELS = {
     "orange":      "Orange",
     "purple":      "Purple",
     "dark blue":   "Dark Blue",
-    "rainbow":     "Rainbow",
+    "rainbow":     "Pink",
     "platinum":    "Platinum",
     "colorless":   "Colorless",
 }

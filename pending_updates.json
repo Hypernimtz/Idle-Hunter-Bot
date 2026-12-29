@@ -575,11 +575,12 @@
   },
   {
     "key": "2026-12-color-back",
-    "title": "/color is back",
-    "message": "• `/color` is its own command again. Pick the color of the stripe next to your screens. The button in `/settings` still works too.",
+    "title": "/color is back, server leaderboard fixed",
+    "message": "• `/color` is its own command again. Pick the color of the stripe next to your screens. The button in `/settings` still works too.\n• Your color stays now. Before, it could jump back to green after an update.\n• The color that looked pink but was called Rainbow is called **Pink** now, and **Colorless** isn't green anymore.\n• The **Server** list in `/leaderboard` was empty in some servers. Now everybody who hunts in a server is on its list.",
     "tips_until": "2027-01-31",
     "tips": {
-      "settings": "• `/color` is its own command again. The **Color** button here opens the same screen."
+      "settings": "• `/color` is its own command again. The **Color** button here opens the same screen.",
+      "leaderboard": "• The **Server** list works in every server now. Everybody who hunts here is on it."
     }
   }
 ]

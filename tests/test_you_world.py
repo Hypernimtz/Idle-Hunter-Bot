@@ -393,6 +393,27 @@ def test_settings_is_one_screen_and_a_double_click_flips_once():
         assert click(U, cid)[0], cid
 
 
+def test_a_picked_color_is_saved_and_every_screen_uses_it():
+    tr._reset()
+    d = new()
+    saved, real = [], app.user_transaction
+
+    def spy(uid, *a, **k):
+        saved.append(uid)
+        return real(uid, *a, **k)
+    app.user_transaction = spy
+    try:
+        click(U, f"hunter_color_select:{U}", ["rainbow"])
+    finally:
+        app.user_transaction = real
+    assert d["color"] == "rainbow" and U in saved
+    for build in (app.build_settings_components, app.build_color_panel_components, app.build_equip_components):
+        assert build(U)[0]["accent_color"] == 0xFFB9FF
+    assert "Pink" in fits(app.build_color_panel_components(U))
+    d["color"] = "colorless"
+    assert app.build_settings_components(U)[0]["accent_color"] not in (0, 0x2ECC71)
+
+
 def test_color_lives_in_settings():
     tr._reset()
     d = new()

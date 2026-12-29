@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_races as tr            # noqa: E402
 import test_growth as tg           # noqa: E402
 import app                         # noqa: E402
+app.DRAGON_EGG_MYTH_CHANCE = 0     # these tests count the messages in the inbox
 import backend                     # noqa: E402
 
 run = tr.run
