@@ -194,13 +194,16 @@ def test_the_wanted_clues_use_the_names_of_the_world_map():
             assert app.BIOME_REGION[b]["region"].removeprefix("The ") in txt, b
 
 
-def test_the_top_list_of_a_server_the_bot_is_not_in_is_the_global_one():
+def test_the_top_list_of_a_server_the_bot_is_not_in_starts_global_and_has_a_server_list_too():
     _setup()
 
     class Shell:                    # what Discord gives when only the player's own copy of the app is there
         id, name, members = 5, "", []
-    p = app.build_leaderboard_v2_components(A, Shell(), scope="server")
-    assert app.get_username(B) in text(p) and [c for c in tc.walk(p) if c.get("label") == "Server"][0].get("disabled")
+    app._LB_CACHE.clear()
+    app._crew.pop("5", None)
+    p = app.open_leaderboard(A, Shell())                                                 # nobody hunted there yet: the global list
+    assert app.get_username(B) in text(p) and not [c for c in tc.walk(p) if c.get("label") == "Server"][0].get("disabled")
+    assert "Nobody hunted in this server yet" in text(app.build_leaderboard_v2_components(A, Shell(), scope="server"))
 
 
 if __name__ == "__main__":
