@@ -797,11 +797,14 @@ def test_the_shop_shows_four_tools_or_items_per_page_and_pages_stop_at_both_ends
     got = names("items")
     press("item_prev")
     assert names("items") == got                                                   # already on the first page
-    for _ in range(9):
+    for _ in range((len(everything) - 1) // app.SHOP_PER_PAGE):
         press("item_next")
-    got += names("items")
+        got += names("items")
+    press("item_next")
+    assert names("items") == got[-len(names("items")):]                            # and no page after the last one
     assert got == everything                                                       # nothing is lost, and the last page is the end
-    press("item_prev")
+    for _ in range(9):
+        press("item_prev")
     assert names("items") == everything[:app.SHOP_PER_PAGE]
     assert all(len(app._SHOP_ITEM_SHORT[n]) <= 50 for n in everything)
     app._tool_shop_page[U] = 0

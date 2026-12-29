@@ -550,5 +550,16 @@
       "use": "• Do you own a **D100**? Roll it here, once every 12 hours.",
       "prestige": "• There is a second way to a Prestige now: a **100** with the **D100** from `/shop`. The chance is small, 1 in 200 rolls."
     }
+  },
+  {
+    "key": "2026-12-new-items",
+    "title": "12 new items",
+    "message": "• **In `/shop`:** Old Compass (your next trip takes half as long), Bear Trap (the next dangerous animal starts with 30% less health), Grappling Hook (15 more steps in Explore) and Red Potion (heals 200 HP).\n• **In packed crates:** Seed Bag (1 more animal for 10 Quick Hunts), Old Lantern (more Perfect Catches), Golden Apple (+50% XP) and Skeleton Key (2 more items in your next crate).\n• **From fights:** Beast Skull keeps dangerous animals away. An Emerald Ring or a Ruby Amulet sells for money.\n• **From Mythicals:** sometimes they guard a **Dragon Egg**. Keep it warm for 24 hours and see what it leaves you.\n• The Regen Tonic has its own picture now.",
+    "tips_until": "2027-01-31",
+    "tips": {
+      "shop": "• New in the shop: **Old Compass**, **Bear Trap** and **Grappling Hook** under Items, **Red Potion** under Healing.",
+      "use": "• 12 new items! Find them in the shop, in packed crates, in fights and with Mythicals. Pick one here to read what it does.",
+      "explore": "• Out of steps? A **Grappling Hook** from `/shop` gives you 15 more. Use it with `/use`."
+    }
   }
 ]

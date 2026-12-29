@@ -298,6 +298,93 @@ def test_war_horn_tribe_temp_boost_feeds_get_total_boosts():
     assert boosts["luck"] >= app.WAR_HORN_LUCK
 
 
+def test_the_items_of_december_do_what_they_say():
+    import json
+    import random
+    run(_ensure_db())
+    _reset()
+    uid = "990"
+    d = _mk_user(uid, level=60, tool="Longbow", owned_tools=["Longbow"])
+    d["stats"]["lifetime_hunts"] = 500
+    said = []
+
+    async def say(text, color):
+        said.append(text)
+
+    def use(name):
+        d["items"][name] = 1
+        run(app._use_generic_item_and_show(None, uid, name, say))
+        return app.item_count(uid, name) == 0                                     # used up?
+
+    # Old Compass: half the time, once
+    dest = next(b for b, lv in reversed(game_data.BIOME_LEVELS) if lv <= 60 and app.travel_time_min(d["biome"], b) > 3)
+    d["first_trip_used"] = True
+    full = app.trip_minutes(uid, dest)
+    assert use("Old Compass") and not use("Old Compass") and app.trip_minutes(uid, dest) == (full + 1) // 2
+    assert app.start_travel(uid, dest)["mins"] == (full + 1) // 2 and app.trip_minutes(uid, dest) == full
+    d["travel"] = None
+    # Bear Trap: 30% less health, once
+    animal, random_was = next(a for a in game_data.BIOME_ANIMALS["forest"] if app.animal_combat_stats(a, "forest")["hp"] >= 20), app.random.random
+    roll, app._animal_encounter_roll = app._animal_encounter_roll, lambda *a: ""
+    app.random.random = lambda: .999
+    try:
+        app.start_animal_encounter(uid, animal, "forest")
+        plain, d["fight"] = d["fight"]["mhp"], None
+        assert use("Bear Trap")
+        app.start_animal_encounter(uid, animal, "forest")
+        assert d["fight"]["mhp"] == int(plain * .7) and "Bear Trap" in d["fight"]["log"][0]
+        app.build_animal_fight_components(uid)
+        d["fight"] = None
+        app.start_animal_encounter(uid, animal, "forest")
+        assert d["fight"]["mhp"] == plain
+        d["fight"] = None
+    finally:
+        app._animal_encounter_roll, app.random.random = roll, random_was
+    # Seed Bag: one more animal for ten Quick Hunts. Beast Skull: nobody attacks meanwhile
+    chance, app.animal_encounter_chance = app.animal_encounter_chance, lambda a: 1
+    myth, app.MYTH_ENCOUNTER_BASE, app.MYTH_ENCOUNTER_LUCK = (app.MYTH_ENCOUNTER_BASE, app.MYTH_ENCOUNTER_LUCK), 0, 0
+    try:
+        assert use("Beast Skull") and use("Seed Bag")
+        got = []
+        ammo = game_data.get_ammo_for_tool("Longbow")[0]
+        for _ in range(12):
+            d.update(hunt_cd=0, ammo_inv={ammo: 50}, equipped_ammo=ammo, _hunt_times=[], hunts_since_fight=99)
+            d["verify"] = {"needed": False, "time": 10 ** 9, "code": "ABCD"}
+            got.append(len(app.run_hunt(uid)["catches"]))
+            assert not d.get("fight")
+        assert got == [3] * 10 + [2] * 2, got                                       # the Longbow catches 2
+    finally:
+        app.animal_encounter_chance, (app.MYTH_ENCOUNTER_BASE, app.MYTH_ENCOUNTER_LUCK) = chance, myth
+    # the others
+    assert use("Old Lantern") and app.item_buff_active(uid, "old_lantern") and not use("Old Lantern")
+    assert use("Golden Apple") and app.get_active_temp_boosts(uid)["xp"] == 50
+    d["explore"] = {"steps": 5}
+    assert not use("Grappling Hook")
+    d["explore"]["steps"] = 80
+    assert use("Grappling Hook") and d["explore"]["steps"] == 65
+    d["explore"] = None
+    assert use("Skeleton Key") and sum(n for _, n in app._crate_pack(uid, "Common Crate")) == 2 and not d.get("_skeleton_key")
+    money = d["money"]
+    assert use("Ruby Amulet") and d["money"] >= money + 11 * game_data.crate_value_scale(60)
+    # Dragon Egg: a day later, on the next hunt
+    crates = sum(d["crate_inv"].values())
+    assert use("Dragon Egg") and not use("Dragon Egg") and "Dragon Egg hatches" in json.dumps(app.build_use_components(uid))
+    app.egg_tick(uid)
+    assert sum(d["crate_inv"].values()) == crates
+    d["egg_ts"] = time.time() - 1
+    app.egg_tick(uid)
+    app.egg_tick(uid)
+    assert 1 <= sum(d["crate_inv"].values()) - crates <= 2 and "hatched" in d["inbox"][-1]["t"] and "egg_ts" not in d
+    assert game_data.HEALING_ITEMS["Red Potion"]["heal"] == 200
+
+
+def test_every_new_item_can_be_found_somewhere():
+    found = {*app.ITEM_GOLD_SHOP, *game_data.ITEM_GEM_SHOP, *game_data.ITEM_TRIBE_SHOP, *game_data.CRAFT_ITEM_RECIPES, *game_data.DANGER_WIN_FINDS,
+             *(n for _, pool in game_data.CRATE_PACKED.values() for n in pool), "D100", "Scratch Pad", "Signal Flare", "Danger Whistle"}
+    assert not set(game_data.ITEMS) - found
+    assert not set(game_data.ITEMS) - set(app._ITEM_SOURCE_LINES)
+
+
 def test_info_category_includes_items():
     assert "items" in app._INFO_CATEGORIES
     entries = dict(app._info_entries("items"))

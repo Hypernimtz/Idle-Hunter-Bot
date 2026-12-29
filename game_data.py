@@ -629,6 +629,18 @@ EMOJI = {
     "haul_wagon":       "🛒",
     "scratch_pad":      "🎫",
     "d100":             "🔮",
+    "red_potion":       "❤️",
+    "old_compass":      "🧭",
+    "bear_trap":        "🪤",
+    "grappling_hook":   "🪝",
+    "seed_bag":         "🌾",
+    "golden_apple":     "🍏",
+    "old_lantern":      "🏮",
+    "beast_skull":      "🦴",
+    "skeleton_key":     "🗝️",
+    "dragon_egg":       "🥚",
+    "emerald_ring":     "💍",
+    "ruby_amulet":      "📿",
     "bandage":          "🩹",
     "first_aid_kit":    "🧰",
     "regen_tonic":      "🧪",
@@ -3829,9 +3841,11 @@ FIRST_CRATE_OWN_PRIZE = ("Epic Crate", "Legendary Crate", "Mythic Crate")
 # Every later crate gives its one prize as before. Some are PACKED: items on top (never gems, titles or permanent boosts, never
 # an item that is sold for gems). (chance, pool); a pool is {item: weight}.
 CRATE_PACK_ITEMS = 2
-_PACK_A = {"Scent Lure": 3, "Bandage": 3, "Smoke Bomb": 2, "Camp Rations": 2, "Ammo Pouch": 2, "Fresh Tracks": 1}
-_PACK_B = {"Rare Bait": 3, "First Aid Kit": 3, "Weather Vane": 2, "Iron Plating": 2, "Hunter's Stim": 2, "Fresh Tracks": 2}
-_PACK_C = {"Bloodhound Scent": 3, "Lucky Hammer": 2, "Field Medkit": 2, "Fresh Tracks": 3}
+_PACK_A = {"Scent Lure": 3, "Bandage": 3, "Smoke Bomb": 2, "Camp Rations": 2, "Ammo Pouch": 2, "Fresh Tracks": 1, "Seed Bag": 2}
+_PACK_B = {"Rare Bait": 3, "First Aid Kit": 3, "Weather Vane": 2, "Iron Plating": 2, "Hunter's Stim": 2, "Fresh Tracks": 2,
+           "Seed Bag": 2, "Old Lantern": 2, "Beast Skull": 1, "Emerald Ring": 1}
+_PACK_C = {"Bloodhound Scent": 3, "Lucky Hammer": 2, "Field Medkit": 2, "Fresh Tracks": 3,
+           "Golden Apple": 2, "Skeleton Key": 2, "Old Lantern": 2, "Ruby Amulet": 1, "Dragon Egg": 1}
 CRATE_PACKED = {
     "Common Crate": (0.06, _PACK_A), "Uncommon Crate": (0.08, _PACK_A), "Rare Crate": (0.10, _PACK_B),
     "Epic Crate": (0.12, _PACK_B), "Legendary Crate": (0.25, _PACK_C), "Mythic Crate": (1.0, _PACK_C),
@@ -6018,6 +6032,7 @@ HEALING_ITEMS = {
     "First Aid Kit": {"heal": 60,  "price_x": 3.5, "emoji": "🧰"},
     "Field Medkit":  {"heal": 100, "price_x": 6.0, "emoji": "⛑️"},
     "Regen Tonic":   {"heal": 45,  "price_x": 2.5, "emoji": "🧪"},
+    "Red Potion":    {"heal": 200, "price_x": 10.0, "emoji": "❤️"},
 }
 HEALING_ITEMS["Field Medkit"]["emoji"] = EMOJI.get("potion_bottle") or HEALING_ITEMS["Field Medkit"]["emoji"]
 
@@ -6055,10 +6070,11 @@ D100_GOOD = (
     (("crate", ("Rare Crate", 3)), (16, 23, 62, 85)),
     (("crate", ("Epic Crate", 2)), (38, 95)),
     (("crate", ("Legendary Crate", 1)), (21,)),
-    (("item", "Fresh Tracks"), (25, 40)),
+    (("item", "Fresh Tracks"), (25,)),
     (("item", "Lucky Hammer"), (33,)),
-    (("item", "Iron Plating"), (93,)),
-    (("item", "Hunter's Stim"), (56,)),
+    (("item", "Golden Apple"), (40,)),
+    (("item", "Skeleton Key"), (56,)),
+    (("item", "Dragon Egg"), (93,)),
 )
 D100_BAD = (
     (("boost", ("luck", -50, 60)), (14, 24, 36, 55, 79, 81, 84)),
@@ -6138,6 +6154,50 @@ ITEMS = {
         "emoji": "🔮", "tradable": False,
         "description": "Roll it once every 12 hours. A 100 gives you a Prestige, 10 numbers break it. It is loaded.",
     },
+    "Old Compass": {
+        "emoji": "🧭", "tradable": False,
+        "description": "Your next trip takes half as long.",
+    },
+    "Bear Trap": {
+        "emoji": "🪤", "tradable": False,
+        "description": "The next dangerous animal you fight starts with 30% less health.",
+    },
+    "Grappling Hook": {
+        "emoji": "🪝", "tradable": False,
+        "description": "Gives you 15 more steps on your Explore walk.",
+    },
+    "Seed Bag": {
+        "emoji": "🌾", "tradable": True,
+        "description": "Your next 10 Quick Hunts find 1 more animal each.",
+    },
+    "Golden Apple": {
+        "emoji": "🍏", "tradable": True,
+        "description": "+50% XP for 30 minutes.",
+    },
+    "Old Lantern": {
+        "emoji": "🏮", "tradable": True,
+        "description": "+3% chance of a Perfect Catch for 20 minutes.",
+    },
+    "Beast Skull": {
+        "emoji": "🦴", "tradable": True,
+        "description": "No dangerous animal attacks you for 30 minutes.",
+    },
+    "Skeleton Key": {
+        "emoji": "🗝️", "tradable": True,
+        "description": "Your next crate has 2 more items inside.",
+    },
+    "Dragon Egg": {
+        "emoji": "🥚", "tradable": True,
+        "description": "Keep it warm for 24 hours. Then it hatches, and the dragon leaves you crates.",
+    },
+    "Emerald Ring": {
+        "emoji": "💍", "tradable": False,
+        "description": "Somebody lost it long ago. Sell it to a collector for money.",
+    },
+    "Ruby Amulet": {
+        "emoji": "📿", "tradable": False,
+        "description": "Very old and very pretty. Sell it to a collector for a lot of money.",
+    },
     "Iron Plating": {
         "emoji": "🛡️", "tradable": True,
         "description": "Strap it on before a fight — cuts incoming damage for a while, in any danger encounter.",
@@ -6198,6 +6258,21 @@ ITEMS = {
 
 # ── Item effect tuning ───────────────────────────────────────────
 AMMO_POUCH_QTY        = 20
+BEAR_TRAP_PCT         = 30
+GRAPPLING_HOOK_STEPS  = 15
+SEED_BAG_HUNTS        = 10
+GOLDEN_APPLE_XP       = 50
+GOLDEN_APPLE_MINUTES  = 30
+OLD_LANTERN_PP        = 3
+OLD_LANTERN_MINUTES   = 20
+BEAST_SKULL_MINUTES   = 30
+DRAGON_EGG_HOURS      = 24
+DRAGON_EGG_PRIZES     = (("Epic Crate", 2, 6), ("Legendary Crate", 1, 3), ("Mythic Crate", 1, 1))     # (crate, how many, weight)
+DRAGON_EGG_MYTH_CHANCE = 0.10          # per beaten Mythical
+# What a collector pays, in units of crate_value_scale (the value of one animal at the player's level)
+TREASURES             = {"Emerald Ring": (6, 12), "Ruby Amulet": (12, 25)}
+# Found after a won fight with a dangerous animal
+DANGER_WIN_FINDS      = {"Beast Skull": 0.05, "Emerald Ring": 0.05, "Ruby Amulet": 0.02}
 IRON_PLATING_PCT      = 15
 IRON_PLATING_MINUTES  = 30
 HUNTERS_STIM_PCT      = 20
@@ -6318,6 +6393,9 @@ ITEM_GOLD_SHOP = {
     "Ammo Pouch":   {"price_x": 1.0},
     "Camp Rations": {"price_x": 2.0},
     "Gift Box":     {"price_x": 3.0},
+    "Old Compass":  {"price_x": 2.0},
+    "Bear Trap":    {"price_x": 2.0},
+    "Grappling Hook": {"price_x": 2.0},
 }
 # Gem-shop items — flat gem price. Time-savers only, never power (see plan rule 5).
 ITEM_GEM_SHOP = {
@@ -6351,7 +6429,8 @@ ITEM_EMOJI_KEYS = {
     "Scent Lure": "scent_lure", "Fresh Tracks": "fresh_tracks", "Danger Whistle": "danger_whistle", "Rare Bait": "rare_bait",
     "Trail Map": "trail_map", "Weather Vane": "weather_vane", "Forge Coal": "forge_coal",
     "Lucky Hammer": "lucky_hammer", "War Horn": "war_horn", "Haul Wagon": "haul_wagon",
-    "Scratch Pad": "scratch_pad", "D100": "d100",
+    "Scratch Pad": "scratch_pad", "D100": "d100", "Red Potion": "red_potion",
+    "Old Compass": "old_compass", "Bear Trap": "bear_trap", "Grappling Hook": "grappling_hook", "Seed Bag": "seed_bag", "Golden Apple": "golden_apple", "Old Lantern": "old_lantern", "Beast Skull": "beast_skull", "Skeleton Key": "skeleton_key", "Dragon Egg": "dragon_egg", "Emerald Ring": "emerald_ring", "Ruby Amulet": "ruby_amulet",
     "Bandage": "bandage", "First Aid Kit": "first_aid_kit", "Field Medkit": "potion_bottle",
     "Regen Tonic": "regen_tonic",
 }

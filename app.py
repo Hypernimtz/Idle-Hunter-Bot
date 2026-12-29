@@ -119,6 +119,8 @@ from game_data import (
     SIGNAL_FLARE_LUCK, SIGNAL_FLARE_MINUTES, BLOODHOUND_LUCK, BLOODHOUND_MINUTES,
     SCENT_LURE_LUCK, SCENT_LURE_MINUTES, RARE_BAIT_LUCK, RARE_BAIT_MINUTES,
     WEATHER_VANE_XP, WEATHER_VANE_MINUTES, WAR_HORN_LUCK, WAR_HORN_HOURS, HAUL_WAGON_HOURS,
+    BEAR_TRAP_PCT, GRAPPLING_HOOK_STEPS, SEED_BAG_HUNTS, GOLDEN_APPLE_XP, GOLDEN_APPLE_MINUTES, OLD_LANTERN_PP, OLD_LANTERN_MINUTES,
+    BEAST_SKULL_MINUTES, DRAGON_EGG_HOURS, DRAGON_EGG_PRIZES, DRAGON_EGG_MYTH_CHANCE, TREASURES, DANGER_WIN_FINDS,
     SIGNAL_FLARE_TRACK_CHANCE, HUNTERS_STIM_WIN_CHANCE, DANGER_WHISTLE_WIN_CHANCE,
     CAMP_RATIONS_CATCHES, CAMP_RATIONS_STACK_CAP, CAMP_RATIONS_BONUS, CAMP_RATIONS_PER_CATCH,
     CAMP_RATIONS_COLLECT_CAP, CAMP_REST_IDLE_SEC,
@@ -7374,6 +7376,9 @@ _SHOP_ITEM_SHORT = {
     "Haul Wagon":   "A few extra hours of camp animals right away",
     "Trail Map":    "Finishes the trip you're on instantly",
     "Forge Coal":   "Finishes the crystal at the front of your queue",
+    "Old Compass":  "Your next trip takes half as long",
+    "Bear Trap":    f"Next dangerous animal: {BEAR_TRAP_PCT}% less health",
+    "Grappling Hook": f"{GRAPPLING_HOOK_STEPS} more steps on your Explore walk",
     "D100":         "A 100 gives you a Prestige. 10 numbers break it",
 }
 _ach_page:             dict[str, int]  = {}
@@ -8982,6 +8987,8 @@ def first_trip(user_id: str) -> bool:
 def trip_minutes(user_id: str, dest: str) -> int:
     """How long a trip from here to ``dest`` takes this player: what the screens show and start_travel uses."""
     mins = travel_time_min(data[user_id]["biome"], dest)
+    if mins > 0 and data[user_id].get("_compass"):          # Old Compass
+        mins = (mins + 1) // 2
     return min(mins, FIRST_TRIP_MIN) if first_trip(user_id) else mins
 
 
@@ -9016,6 +9023,7 @@ def start_travel(user_id: str, dest: str) -> dict:
     prev   = data[user_id].get("travel")
     rerouting = bool(prev and now < prev.get("arrive_ts", 0))
     if mins > 0:
+        data[user_id].pop("_compass", None)
         red = trophy_effect_value(user_id, "travel_time_pct")   # Kelpie: Dripping Bridle
         if red:
             mins = max(1, round(mins * (1 - red / 100)))
@@ -9390,6 +9398,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
                     "tool_name": tool_name, "ran_out": True}
 
     _trail_tick(user_id)
+    egg_tick(user_id)
     boosts     = get_total_boosts(user_id)
     sell_boost = boosts["sell"]
     xp_boost   = boosts["xp"]
@@ -9511,6 +9520,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
     _rare_p  = min(RARE_CATCH_MAX_WORLD if world_mods["rare_mult"] > 1 else 1.0,
                    rare_catch_chance(luck_boost) * world_mods["rare_mult"]
                    + trophy_effect_value(user_id, "perfect_catch_pp") / 100   # Grindylow: Webbed Claw
+                   + (OLD_LANTERN_PP / 100 if item_buff_active(user_id, "old_lantern") else 0)
                    + _capture_pp(user_id)                                     # capture gear: helps a Perfect Catch quest
                    + perfect_bonus)                                           # Explore: golden footprints                                     # capture gear: helps a Perfect Catch quest
 
@@ -9518,6 +9528,9 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
               else list(_forced) if _forced
               else _capture_lure(user_id, biome, [pick_biome_animal(biome) for _ in range(multi)]))
 
+    if not guided and not _forced and data[user_id].get("_seed_bag", 0) > 0:      # Seed Bag: one more animal
+        rolled.append(pick_biome_animal(biome))
+        data[user_id]["_seed_bag"] -= 1
     if fresh:
         if not _forced:
             rolled[0] = fresh
@@ -9533,7 +9546,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
     gap_ok = data[user_id].get("hunts_since_fight", MIN_ENCOUNTER_HUNTS_GAP) >= MIN_ENCOUNTER_HUNTS_GAP
     if (FEATURE_ANIMAL_COMBAT and not guided and gap_ok and not data[user_id].get("fight")
             and not data[user_id].get("_boss") and not tracking_active(user_id)
-            and not ko_cooldown_left(user_id)):
+            and not ko_cooldown_left(user_id) and not item_buff_active(user_id, "beast_skull")):
         candidates = [a for a in rolled if a != fresh and random.random() < animal_encounter_chance(a)]
         if candidates:
             danger_pick = max(candidates, key=encounter_priority)
@@ -13613,6 +13626,9 @@ def start_animal_encounter(user_id: str, animal: str, biome: str) -> dict:
     h = data[user_id]["health"]
     bonus = _animal_encounter_roll(user_id, stats, biome)
     mhp = max(1, int(stats["hp"] * 0.75)) if bonus == "ambush" else stats["hp"]
+    trapped = bool(data[user_id].pop("_bear_trap", False))
+    if trapped:
+        mhp = max(1, int(mhp * (1 - BEAR_TRAP_PCT / 100)))
     pre_dmg = 0
     if bonus == "shaken" and stats["damage"][1] > 0:
         pre_dmg = random.randint(*stats["damage"])
@@ -13620,7 +13636,7 @@ def start_animal_encounter(user_id: str, animal: str, biome: str) -> dict:
     data[user_id]["fight"] = {
         "kind": "animal", "animal": animal, "biome": biome, "eid": secrets.token_hex(4),
         "mhp": mhp, "mhp_max": stats["hp"], "turn": 1,
-        "log": [], "bonus": bonus, "ts": time.time(),
+        "log": [f"{emoji('bear_trap')} It steps into your Bear Trap: -{BEAR_TRAP_PCT}% health."] if trapped else [], "bonus": bonus, "ts": time.time(),
     }
     _animal_fight_ensure(user_id)
     st = data[user_id].setdefault("stats", {})
@@ -13696,6 +13712,10 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
     if random.random() < DANGER_WHISTLE_WIN_CHANCE:
         add_item(user_id, "Danger Whistle", 1)
         dropped.append("Danger Whistle")
+    for _find, _chance in DANGER_WIN_FINDS.items():
+        if random.random() < _chance:
+            add_item(user_id, _find, 1)
+            dropped.append(_find)
 
     mark_user_dirty(user_id)
     analytics(user_id, "animal_fight_won", animal=name, biome=biome)
@@ -14501,6 +14521,9 @@ def _myth_fight_win(user_id: str, name: str, c: dict, biome: str, b: dict) -> di
     data[user_id]["xp"] += xp_gain
     stats["total_xp_earned"] = stats.get("total_xp_earned", 0) + xp_gain
     level_ups = apply_level_ups(user_id)
+    if random.random() < DRAGON_EGG_MYTH_CHANCE:
+        add_item(user_id, "Dragon Egg", 1)
+        notify_player(user_id, f"{emoji('dragon_egg')} The {name} guarded a **Dragon Egg**! Keep it warm with `/use`.")
     drop = c.get("drop", "")
     trophy_count = 0
     if drop:
@@ -20204,7 +20227,7 @@ def apply_account_reset(user_id: str, prestige: bool = False) -> int:
             "capacity_upgrades": 0,
         },
     })
-    for _flag in ("_lucky_hammer_active", "_danger_whistle_active"):
+    for _flag in ("_lucky_hammer_active", "_danger_whistle_active", "_compass", "_bear_trap", "_seed_bag", "_skeleton_key", "egg_ts"):
         d.pop(_flag, None)
     # Money and goods parked outside the profile belong to the old run too.
     _market_cancel_for_reset(user_id)
@@ -23920,6 +23943,8 @@ def _give_item(user_id: str, name: str, qty: int) -> None:
 def _crate_pack(user_id: str, crate_name: str) -> list:
     """The items on top of a packed crate, [(name, how many), ...]; mostly none. Only what this player can use."""
     chance, pool = CRATE_PACKED.get(crate_name, (0, {}))
+    if pool and data[user_id].pop("_skeleton_key", False):
+        chance = 1
     if random.random() >= chance:
         return []
     idle = data[user_id].get("idle", {})
@@ -32305,6 +32330,18 @@ _ITEM_SOURCE_LINES = {
     "Camp Rations":     "Gold shop · a chance on every Hunting Camp collect that grows with the haul",
     "Gift Box":         "Gold shop",
     "Scratch Pad":      "Vote reward (`/vote`)",
+    "Old Compass":      "Gold shop",
+    "Bear Trap":        "Gold shop",
+    "Grappling Hook":   "Gold shop",
+    "Red Potion":       "Gold shop (Healing tab)",
+    "Seed Bag":         "Packed crates, Common to Epic",
+    "Old Lantern":      "Packed crates, Rare or better",
+    "Beast Skull":      "Winning a danger encounter (~5%) · Packed Rare and Epic Crates",
+    "Emerald Ring":     "Winning a danger encounter (~5%) · Packed Rare and Epic Crates",
+    "Ruby Amulet":      "Winning a danger encounter (~2%) · Packed Legendary and Mythic Crates",
+    "Golden Apple":     "Packed Legendary and Mythic Crates · the D100",
+    "Skeleton Key":     "Packed Legendary and Mythic Crates · the D100",
+    "Dragon Egg":       "Beating a Mythical (~10%) · Packed Legendary and Mythic Crates · the D100",
     "D100":             "Gold shop, for half of what your next Prestige costs",
     "Iron Plating":     "Rare+ Crates · craft 3 Rare Crystals in `/craft`",
     "Hunter's Stim":    "Epic+ Crates · winning a danger encounter (~10%)",
@@ -32686,9 +32723,31 @@ _TEMP_BOOST_ITEMS = {
     "Signal Flare":     ("luck", SIGNAL_FLARE_LUCK, SIGNAL_FLARE_MINUTES, "Flare's up"),
     "Bloodhound Scent": ("luck", BLOODHOUND_LUCK, BLOODHOUND_MINUTES, "The scent is thick"),
     "Scent Lure":       ("luck", SCENT_LURE_LUCK, SCENT_LURE_MINUTES, "Lure's out"),
+    "Golden Apple":     ("xp", GOLDEN_APPLE_XP, GOLDEN_APPLE_MINUTES, "Sweet as gold"),
     "Rare Bait":        ("luck", RARE_BAIT_LUCK, RARE_BAIT_MINUTES, "Baited"),
     "Weather Vane":     ("xp", WEATHER_VANE_XP, WEATHER_VANE_MINUTES, "Wind's read"),
 }
+
+# item -> (the flag that waits in data[uid], what it says)
+_NEXT_TIME_ITEMS = {
+    "Old Compass":  ("_compass", "You know the way now. Your next trip takes **half as long**."),
+    "Bear Trap":    ("_bear_trap", f"The trap is set. The next dangerous animal you fight starts with **{BEAR_TRAP_PCT}% less health**."),
+    "Seed Bag":     ("_seed_bag", f"You spread the seeds. Your next **{SEED_BAG_HUNTS} Quick Hunts** find 1 more animal each."),
+    "Skeleton Key": ("_skeleton_key", "It fits every lock. Your next crate has **2 more items** inside."),
+}
+
+
+def egg_tick(user_id: str) -> None:
+    """A warm Dragon Egg hatches on the first hunt after its time. The player gets a private note about it."""
+    d = data[user_id]
+    if not d.get("egg_ts") or time.time() < d["egg_ts"]:
+        return
+    d.pop("egg_ts")
+    name, n, _w = random.choices(DRAGON_EGG_PRIZES, weights=[p[2] for p in DRAGON_EGG_PRIZES])[0]
+    _apply_reward_simple(user_id, {"type": "crate", "name": name, "qty": n}, "dragon egg")
+    d.setdefault("stats", {})["eggs_hatched"] = d["stats"].get("eggs_hatched", 0) + 1
+    notify_player(user_id, f"{emoji('dragon_egg')} Your Dragon Egg hatched! The little dragon flew away and left you **{n} {name}{'s' if n > 1 else ''}**.")
+
 
 def _pouch_ammo_for(user_id: str) -> str | None:
     """The ammo an Ammo Pouch restocks: the cheapest coin-priced ammo of the equipped ammo's
@@ -32833,6 +32892,46 @@ async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: 
             else:
                 data[user_id]["_danger_whistle_active"] = True
                 msg = f"{it['emoji']} One sharp blow — you'll get the **ambush** in your next danger encounter."
+
+        elif item_name in _NEXT_TIME_ITEMS:                # they wait for the next trip, fight or crate
+            flag, text = _NEXT_TIME_ITEMS[item_name]
+            if data[user_id].get(flag):
+                msg, color, consume = f"{emoji('cross_mark')} One **{item_name}** is waiting already. Use that one up first.", 0xE74C3C, False
+            elif item_name == "Skeleton Key" and not FEATURE_PACKED_CRATES:
+                msg, color, consume = f"{emoji('cross_mark')} This doesn't work right now. You keep it.", 0xE74C3C, False
+            else:
+                data[user_id][flag] = SEED_BAG_HUNTS if item_name == "Seed Bag" else True
+                msg = f"{it['emoji']} {text}"
+
+        elif item_name in ("Old Lantern", "Beast Skull"):
+            key, mins, text = (("old_lantern", OLD_LANTERN_MINUTES, f"The lantern burns: **+{OLD_LANTERN_PP}%** chance of a Perfect Catch")
+                               if item_name == "Old Lantern" else ("beast_skull", BEAST_SKULL_MINUTES, "Dangerous animals keep away from you"))
+            if item_buff_active(user_id, key):
+                msg, color, consume = f"{emoji('cross_mark')} One is working already. It ends <t:{int(data[user_id]['item_buffs'][key])}:R>.", 0xE74C3C, False
+            else:
+                set_item_buff(user_id, key, mins)
+                msg = f"{it['emoji']} {text} for {mins} minutes."
+
+        elif item_name == "Grappling Hook":
+            st = data[user_id].get("explore") or {}
+            if st.get("steps", 0) < GRAPPLING_HOOK_STEPS:
+                msg, color, consume = (f"{emoji('cross_mark')} Save it for later. It gives back {GRAPPLING_HOOK_STEPS} steps, "
+                                       "and you didn't walk that far in Explore yet."), 0xE74C3C, False
+            else:
+                st["steps"] -= GRAPPLING_HOOK_STEPS
+                msg = f"{it['emoji']} You swing ahead. **{GRAPPLING_HOOK_STEPS} more steps** on your Explore walk."
+
+        elif item_name == "Dragon Egg":
+            if data[user_id].get("egg_ts"):
+                msg, color, consume = f"{emoji('cross_mark')} You keep one warm already. It hatches <t:{int(data[user_id]['egg_ts'])}:R>.", 0xE74C3C, False
+            else:
+                data[user_id]["egg_ts"] = time.time() + DRAGON_EGG_HOURS * 3600
+                msg = f"{it['emoji']} You put it next to the fire. It hatches in **{DRAGON_EGG_HOURS} hours**, on your next hunt after that."
+
+        elif item_name in TREASURES:
+            amt = int(random.uniform(*TREASURES[item_name]) * crate_value_scale(data[user_id].get("level", 1)))
+            add_money(user_id, amt, "treasure", item_name)
+            msg = f"{it['emoji']} The collector looks at it for a long time, then pays you **◈ {amt:,}**."
 
         elif item_name == "Trail Map":
             travel = data[user_id].get("travel")
@@ -33198,6 +33297,9 @@ def build_use_components(user_id: str, note: str = "") -> list:
                 "min_values": 1, "max_values": 1, "flows": {}, "options": [
                     {k: v for k, v in (("label", f"{n} ×{c:,}"), ("value", n), ("emoji", emoji_partial(_use_info(n)[1])),
                                        ("description", _clip(_use_info(n)[2], 100))) if v} for n, c in list(have.items())[:25]]}]})
+    if data[user_id].get("egg_ts"):
+        egg = data[user_id]["egg_ts"]
+        lines.append(f"{emoji('dragon_egg')} Your Dragon Egg " + (f"hatches <t:{int(egg)}:R>" if egg > time.time() else "hatches on your next hunt"))
     btns = []
     if pad:
         btns.append({"type": 2, "style": 1, "label": "Finish Scratch Pad", "custom_id": f"scratch:again:{user_id}"})
