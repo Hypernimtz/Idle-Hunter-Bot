@@ -527,5 +527,17 @@
       "tribe": "• New **Tribe Member** badge in bronze, gold and platinum. Bronze needs 7 days in the tribe and 500 tribe XP from you. See `/progression`, Badges.",
       "suggest": "• When the team agrees with 3 of your ideas, you get the **Idea Giver** badge."
     }
+  },
+  {
+    "key": "2026-12-lower-region-xp",
+    "title": "Less XP in lower regions",
+    "message": "• Hunting far below your level gives less XP now. One region below the best one you can hunt in gives 85%, then 65%, 45%, and 25% from the fourth on.\n• The best region is the highest one your level **and** your best tool open. It always gives all of its XP.\n• Money, crates and quests stay the same. New hunters are not touched in their first hunts.\n• The hunt card, the Explore map and `/world` tell you when you get less.",
+    "tips_until": "2027-01-31",
+    "tips": {
+      "hunt": "• **Lower regions give less XP** now: 85% one region below the best one you can hunt in, then 65%, 45% and 25%. Your best region always gives all of it. Money stays the same.",
+      "explore": "• **Lower regions give less XP** now: 85% one region below the best one you can hunt in, then 65%, 45% and 25%. Your best region always gives all of it. Money stays the same.",
+      "world": "• **Lower regions give less XP** now: 85% one region below the best one you can hunt in, then 65%, 45% and 25%. Your best region always gives all of it. Money stays the same.",
+      "camp": "• A camp in a lower region gives less XP now, like hunting there. Move it to your best region to get all of it. Money stays the same."
+    }
   }
 ]

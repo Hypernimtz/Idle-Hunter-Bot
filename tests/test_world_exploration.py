@@ -218,6 +218,41 @@ def _all_tests():
     return sorted(n for n in globals() if n.startswith("test_"))
 
 
+def test_lower_regions_give_less_xp_but_the_same_money():
+    import test_explore as te
+    tool = max((t for t in gd.TOOLS if gd.TOOLS[t]["tier"] < 100), key=lambda t: gd.TOOLS[t]["tier"])
+    d = te._fresh(level=1000, tool=tool, owned_tools=[tool])
+    d["stats"]["lifetime_hunts"] = 5000
+    order = [b for b, _ in gd.BIOME_LEVELS][::-1]
+    assert [app.region_xp_mult(te.U, b) for b in order] == [1.0, .85, .65, .45] + [.25] * (len(order) - 4)
+    assert app.region_xp_mult(te.U, "halloween") == 1.0                                     # not a normal region
+    assert not app.low_region_line(te.U, order[0]) and "85% XP" in app.low_region_line(te.U, order[1])
+    d["biome"] = order[1]
+    assert "85% XP" in str(app.build_world_components(te.U))
+    d["owned_tools"], d["tool"] = ["Spear"], "Spear"                                         # the level is there, the tool is not
+    best = app._tm_best_biome(te.U)
+    assert best != order[0] and app.region_xp_mult(te.U, best) == 1.0
+    d["level"], d["prestige"], d["stats"]["lifetime_hunts"] = 10, 0, 5                       # the first hunts of a new player
+    assert app.region_xp_mult(te.U, "village") == 1.0
+    # one won fight in the best region and in the one below, with the switch on and off
+    d.update(level=1000, owned_tools=[tool], tool=tool)
+    d["stats"]["lifetime_hunts"] = 5000
+    animal = gd.BIOME_ANIMALS[order[1]][0]
+
+    def win():
+        app.refresh_health(te.U)
+        d["fight"] = {"kind": "animal", "animal": animal, "biome": order[1], "eid": "e", "mhp": 1, "mhp_max": 1, "turn": 1, "log": []}
+        o = app._animal_fight_win(te.U, animal, order[1])
+        d["level"] = 1000
+        return o["sell_value"], o["xp"]
+    less, app.FEATURE_LOW_REGION_XP = win(), False
+    try:
+        full = win()
+    finally:
+        app.FEATURE_LOW_REGION_XP = True
+    assert less[0] == full[0] and abs(less[1] / full[1] - .85) < .02
+
+
 if __name__ == "__main__":
     asyncio.set_event_loop(asyncio.new_event_loop())
     run(tt._ensure_db())

@@ -236,9 +236,11 @@ def _catch_pay(animal, tool):
 
 def test_a_won_explore_fight_pays_a_quarter_more_than_the_catch():
     real, app.theme_key = app.theme_key, lambda *a: "explorer"                     # Tuesday's +10% XP only moves the rounding
+    low, app.LOW_REGION_XP = app.LOW_REGION_XP, (1.0,)                              # so does a quarter of the XP in the Village
     try:
         _won_fight_pay()
     finally:
+        app.LOW_REGION_XP = low
         app.theme_key = real
 
 

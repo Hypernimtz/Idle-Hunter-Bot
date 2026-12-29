@@ -196,7 +196,7 @@ def test_the_file_has_tips_for_real_commands():
         tips = app.load_command_tips()
         names = {c.name for c in app.bot.tree.get_commands()}
         assert tips and set(tips) <= names | {"explore"} and all(t["key"] and len(t["text"]) < 900 for l in tips.values() for t in l)
-        assert "Long walks" in tips["explore"][-1]["text"]
+        assert any("Long walks" in t["text"] for t in tips["explore"])
         app.today_utc = lambda: "2030-01-01"
         assert app.load_command_tips() == {}                                              # old news is no news
     finally:

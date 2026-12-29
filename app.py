@@ -1389,6 +1389,26 @@ def explore_vehicle_mult(user_id: str) -> float:
     minute with every vehicle (x1 without one, x1.8 with a Hovercraft)."""
     return (HUNT_COOLDOWN + HUNT_CLICK_SEC) / (min(HUNT_COOLDOWN, hunt_cooldown_s(user_id)) + HUNT_CLICK_SEC)
 
+# XP by how many regions a hunt is below the best one the player can hunt in (level AND best tool). Money is not touched: lower
+# animals are worth less anyway, but some neighbors gave nearly the same XP, so moving on hardly mattered.
+LOW_REGION_XP = (1.0, 0.85, 0.65, 0.45, 0.25)
+_REGION_ORDER = {b: i for i, (b, _lvl) in enumerate(BIOME_LEVELS)}
+FEATURE_LOW_REGION_XP = _flag("FEATURE_LOW_REGION_XP")
+
+
+def region_xp_mult(user_id: str, biome: str) -> float:
+    if not FEATURE_LOW_REGION_XP or biome not in _REGION_ORDER or is_beginner(user_id):
+        return 1.0                                         # event places and the first hunts of a new player: all of it
+    below = _REGION_ORDER[_tm_best_biome(user_id)] - _REGION_ORDER[biome]
+    return LOW_REGION_XP[max(0, min(below, len(LOW_REGION_XP) - 1))]
+
+
+def low_region_line(user_id: str, biome: str) -> str:
+    """"" in the best region, else how much XP there is here and where there is all of it."""
+    x = region_xp_mult(user_id, biome)
+    return "" if x >= 1 else f"Lower region: {x:.0%} XP. All of it in {BIOME_NAMES[_tm_best_biome(user_id)]}."
+
+
 def explore_pay(user_id: str, tool_name: str, hits: int = 1) -> tuple[float, float]:
     """(money, XP) multiplier of ONE animal caught in Explore by a shot that covered `hits` animals."""
     m = (explore_vehicle_mult(user_id) * TOOLS.get(tool_name, {}).get("multi_catch", 1)
@@ -7874,7 +7894,7 @@ def collect_idle_haul(user_id: str) -> dict:
 
     per_animal: dict[str, dict] = {}
     total_val = total_xp = rares = 0
-    _sell_ev, _xp_ev = ev_sell_mult(), ev_xp_mult()
+    _sell_ev, _xp_ev = ev_sell_mult(), ev_xp_mult() * region_xp_mult(user_id, idle_camp_biome(user_id))
     for i, animal in enumerate(haul):
         ration_mult = (1 + CAMP_RATIONS_BONUS) if i < ration_bonus else 1.0
         base_val   = ANIMAL_DATA.get(animal, {}).get("value", 0)
@@ -9485,7 +9505,7 @@ def run_hunt(user_id: str, guided: bool = False, forced_animal: "str | list | No
 
     # Hunting in person out-earns the same animal from the idle camp (ACTIVE_HUNT_*).
     _sell_ev = ev_sell_mult() * world_mods["sell_mult"] * ACTIVE_HUNT_SELL_MULT * tuned_pay(user_id, tool_name)
-    _xp_ev   = ev_xp_mult()   * world_mods["xp_mult"] * theme_xp_mult(user_id) * ACTIVE_HUNT_XP_MULT   # Training Tuesday
+    _xp_ev   = ev_xp_mult()   * world_mods["xp_mult"] * theme_xp_mult(user_id) * ACTIVE_HUNT_XP_MULT * region_xp_mult(user_id, biome)   # Training Tuesday
     _rare_p  = min(RARE_CATCH_MAX_WORLD if world_mods["rare_mult"] > 1 else 1.0,
                    rare_catch_chance(luck_boost) * world_mods["rare_mult"]
                    + trophy_effect_value(user_id, "perfect_catch_pp") / 100   # Grindylow: Webbed Claw
@@ -12968,6 +12988,8 @@ def build_explore_components(user_id: str, image: bool = True) -> list:
     reload_ts = int(d.get("hunt_cd", 0)) if d.get("hunt_cd", 0) > time.time() else 0
     foot = (f"{emoji('hp')} **{hp}/{mx}** · {emoji('explore')} **{steps_left}** steps left"
             + (f" · 🍬 **{d.get('candy_day', {}).get('n', 0) if d.get('candy_day', {}).get('d') == today_utc() else 0}**/{HALLOWEEN_CANDY_DAILY_CAP} today" if realm else ""))
+    if not realm and region_xp_mult(user_id, st["biome"]) < 1:
+        foot += f" · **{region_xp_mult(user_id, st['biome']):.0%}** XP, lower region"
     title = "🎃 Halloween Land" if realm else f"{BIOME_EMOJIS.get(st['biome'], '')} {BIOME_NAMES.get(st['biome'], st['biome'])}"
     blocks: list = [{"type": 10, "content": f"### {title}"}]
     if image:
@@ -13629,7 +13651,7 @@ def _animal_fight_win(user_id: str, name: str, biome: str, *, bonus_mult: float 
         mult    = max(mult, explore_x * hand_x * (1 + healthy_bonus) * bonus_mult)
         xp_mult = max(xp_mult, explore_xp * hand_xp * (1 + healthy_bonus) * bonus_mult)
     sell_value = int(animal_value * (1 + boosts.get("sell", 0) / 100) * mult * ev_sell_mult())
-    xp_earned  = int(animal_xp * (1 + boosts.get("xp", 0) / 100) * xp_mult * ev_xp_mult())
+    xp_earned  = int(animal_xp * (1 + boosts.get("xp", 0) / 100) * xp_mult * ev_xp_mult() * region_xp_mult(user_id, biome))
     d = data[user_id]
     d.setdefault("inv", []).append(name)
     d["_pending_sell"] = (d.get("_pending_sell") or 0) + sell_value
@@ -17186,6 +17208,8 @@ def build_hunt_components(user_id: str, result: dict, onboarding: bool = False) 
     _discovered    = sum(1 for a in _biome_animals if a in d.get("record", {}))
     xp_bar, xp_pct = ui_progress(result["xp"], result["xp_needed"])
     progress_block = f"-# XP {xp_bar} {xp_pct} · {result['biome_name']} collection {_discovered}/{len(_biome_animals)}"
+    if low_region_line(user_id, result["biome"]):
+        progress_block += "\n-# " + low_region_line(user_id, result["biome"])
     if result.get("level_ups"):
         progress_block = f"{level_up_line(user_id, result['level'], result['level_ups'])}\n{progress_block}"
 
@@ -18072,6 +18096,8 @@ def build_world_components(user_id: str, goal_line: str = "") -> list:
         lines.append(f"{emoji('location_pin')} You are in {BIOME_EMOJIS.get(cur, '')} **{BIOME_NAMES.get(cur, cur)}**")
         cond = world_condition_line(cur)
         lines.append(cond or f"-# {biome_location_line(cur)}")
+        if low_region_line(user_id, cur):
+            lines.append(f"-# {low_region_line(user_id, cur)}")
         who = crown_holder_name(cur)
         if who:
             lines.append(f"{emoji('crown')} **{who}** holds it today")
@@ -36611,6 +36637,7 @@ _SW_INFO: dict[str, tuple[str, str, str, str]] = {
     "FEATURE_HOLIDAYS":         ("reward", "Christmas and New Year", "They don't start by themselves. A running event goes on.", ""),
     "FEATURE_EVENT_CARRY":      ("reward", "Story events: choices count later", "A choice has no effect on later scenes.", ""),
     "FEATURE_QUIET_CHAT":       ("screen", "Quiet chat", "Menu, help and settings are public again.", ""),
+    "FEATURE_LOW_REGION_XP":    ("reward", "Less XP in lower regions", "Every region gives all of its XP.", ""),
     "FEATURE_UPDATE_TIPS":      ("screen", "Tips about updates", "No private card when a command has changed.", ""),
     "FEATURE_RETURN_CARD":      ("screen", "Welcome back line", "No line about what waits after a day away.", ""),
     "FEATURE_REMIND_ME":        ("screen", "Vote reminders", "No Remind me buttons, no vote DMs. Daily reminders that are on go on.", ""),
