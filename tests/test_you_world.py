@@ -373,7 +373,7 @@ def test_camp_cannot_be_collected_on_the_road_but_can_be_seen():
 # ───────── /settings ─────────
 def test_settings_is_one_screen_and_a_double_click_flips_once():
     tr._reset()
-    assert "settings" in names() and not {"color", "cleardm"} & names()
+    assert {"settings", "color"} <= names() and "cleardm" not in names()
     d = new()
     comps = app.build_settings_components(U)
     text = fits(comps)
@@ -576,9 +576,9 @@ def test_collection_screens_put_progress_first_and_lead_to_the_pages():
 
 # ───────── all of them ─────────
 def test_commands_are_short_and_no_text_names_one_that_is_gone():
-    gone = {"travel", "biomes", "record", "log", "session", "idle", "color", "cleardm", "info"}
+    gone = {"travel", "biomes", "record", "log", "session", "idle", "cleardm", "info"}
     assert not gone & names()
-    for c in ("world", "profile", "balance", "camp", "settings", "equip", "use", "guide", "id"):
+    for c in ("world", "profile", "balance", "camp", "settings", "color", "equip", "use", "guide", "id"):
         assert len(app.bot.tree.get_command(c).description) <= 60, c
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for name in ("app.py", "game_data.py", "event_data.py", "README.md"):

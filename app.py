@@ -21788,7 +21788,7 @@ HELP_CATEGORIES = [
     ("Daily & goals",    "quests", ["menu", "daily", "quests", "season", "events", "vote", "progression", "prestige"]),
     ("Tribe & friends",  "tribe", ["team", "tribe", "fight", "leaderboard", "refer"]),
     ("Games of chance",  "dice", ["gamble", "lottery"]),
-    ("You & support",    "settings", ["settings", "mail", "updates", "tutorial", "rules", "report", "suggest", "invite", "verify"]),
+    ("You & support",    "settings", ["settings", "color", "mail", "updates", "tutorial", "rules", "report", "suggest", "invite", "verify"]),
 ]
 _STAFF_ONLY = {"bot", "inspect", "showcmd"}                          # refused for every player, so /help doesn't list them
 _STAFF_COMMAND_NAMES = {"bot", "giveaway", "inspect", "showcmd"}
@@ -23853,7 +23853,7 @@ _TIP_COMMAND = {                             # first word of a button's id -> it
     "idle": "camp", "crew": "camp", "exped": "tribe", "tribeinfo": "tribe", "tfind": "tribe", "sgoal": "tribe", "looks": "shop",
     "crate": "use", "d100": "use", "ev3": "events", "event": "events", "scratch": "vote", "lb": "leaderboard", "wquests": "quests", "biome": "world",
     "travel": "world", "mtrail": "world", "allregions": "world", "collection": "guide", "info": "guide", "inv": "inventory",
-    "invall": "inventory", "tools": "equip", "qammo": "equip", "ach": "progression", "badge": "progression", "title": "progression",
+    "hunter_color_select": "color", "hunter_color_hex": "color", "invall": "inventory", "tools": "equip", "qammo": "equip", "ach": "progression", "badge": "progression", "title": "progression",
 }
 FEATURE_UPDATE_TIPS = _flag("FEATURE_UPDATE_TIPS")
 
@@ -30770,6 +30770,15 @@ async def settings_cmd(interaction: discord.Interaction):
     user_id = await _common_init(interaction, private=quiet)
     if not user_id: return
     await send_v2_followup(interaction, build_settings_components(user_id), ephemeral=quiet)
+
+@bot.tree.command(name="color", description="Pick the color next to your screens")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+async def color_cmd(interaction: discord.Interaction):
+    quiet = quiet_here(interaction)
+    user_id = await _common_init(interaction, private=quiet)
+    if not user_id: return
+    await send_v2_followup(interaction, build_color_panel_components(user_id), ephemeral=quiet)
 
 @bot.tree.command(name="events", description="See what is on now and take part")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)

@@ -572,5 +572,14 @@
       "equip": "• You can wear **armor** now. Buy it in `/shop` → Armor. When it is worn out, fix it here with a repair kit.",
       "hunt": "• Do animals hit you too hard? `/shop` has **armor** now."
     }
+  },
+  {
+    "key": "2026-12-color-back",
+    "title": "/color is back",
+    "message": "• `/color` is its own command again. Pick the color of the stripe next to your screens. The button in `/settings` still works too.",
+    "tips_until": "2027-01-31",
+    "tips": {
+      "settings": "• `/color` is its own command again. The **Color** button here opens the same screen."
+    }
   }
 ]
