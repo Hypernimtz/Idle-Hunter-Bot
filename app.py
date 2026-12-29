@@ -119,6 +119,7 @@ from game_data import (
     SIGNAL_FLARE_LUCK, SIGNAL_FLARE_MINUTES, BLOODHOUND_LUCK, BLOODHOUND_MINUTES,
     SCENT_LURE_LUCK, SCENT_LURE_MINUTES, RARE_BAIT_LUCK, RARE_BAIT_MINUTES,
     WEATHER_VANE_XP, WEATHER_VANE_MINUTES, WAR_HORN_LUCK, WAR_HORN_HOURS, HAUL_WAGON_HOURS,
+    ARMOR_SLOTS, ARMOR_SETS, ARMOR_PCT, ARMOR_KEEP, ARMOR_HITS, ARMOR_KIT_SHARE, ARMOR_KITS,
     BEAR_TRAP_PCT, GRAPPLING_HOOK_STEPS, SEED_BAG_HUNTS, GOLDEN_APPLE_XP, GOLDEN_APPLE_MINUTES, OLD_LANTERN_PP, OLD_LANTERN_MINUTES,
     BEAST_SKULL_MINUTES, DRAGON_EGG_HOURS, DRAGON_EGG_PRIZES, DRAGON_EGG_MYTH_CHANCE, TREASURES, DANGER_WIN_FINDS,
     SIGNAL_FLARE_TRACK_CHANCE, HUNTERS_STIM_WIN_CHANCE, DANGER_WHISTLE_WIN_CHANCE,
@@ -1352,6 +1353,187 @@ def body_buy(user_id: str, key: str, step: int, shown: int) -> str:
         data[user_id]["health"]["hp"] = min(effective_max_hp(user_id), data[user_id]["health"].get("hp", before) + effective_max_hp(user_id) - before)
     mark_user_dirty(user_id)
     return f"{emoji('check_mark')} **{BODY[key][1]}**: you have **{_body_gives(key, step + 1)}** now. You paid ◈ {price:,}."
+
+
+# ── ARMOR ──  d["armor"] = {"iron_helmet": hits left}. Bought with coins, lost with a prestige (not ARMOR_KEEP), worn by itself.
+FEATURE_ARMOR = _flag("FEATURE_ARMOR")
+
+
+def armor_piece_pct(user_id: str, piece: str) -> float:
+    """% less damage of one piece for this hunter. A piece kept from before a prestige counts like the weakest one until its level is back."""
+    key = piece.split("_")[0]
+    return ARMOR_PCT * (list(ARMOR_SETS).index(key) + 1 if data[user_id].get("level", 1) >= ARMOR_SETS[key][1] else 1)
+
+
+def armor_worn(user_id: str) -> dict:
+    """{kind: piece} the hunter has on: the best one that isn't broken, or the best broken one when there is no other."""
+    own, tiers, out = data[user_id].get("armor") or {}, list(ARMOR_SETS), {}
+    for slot in ARMOR_SLOTS:
+        mine = [f"{k}_{slot}" for k in tiers if f"{k}_{slot}" in own]
+        if mine:
+            out[slot] = max(mine, key=lambda p: (own[p] > 0, armor_piece_pct(user_id, p), tiers.index(p.split("_")[0])))
+    return out
+
+
+def armor_pct(user_id: str) -> float:
+    """% less damage from what the hunter wears. Broken pieces give nothing."""
+    own = data[user_id].get("armor") or {}
+    return sum(armor_piece_pct(user_id, p) for p in armor_worn(user_id).values() if own[p] > 0) if FEATURE_ARMOR else 0
+
+
+def armor_name(piece: str) -> str:
+    k, slot = piece.split("_")
+    return f"{ARMOR_SETS[k][0]} {ARMOR_SLOTS[slot]}"
+
+
+def armor_hit(user_id: str) -> str:
+    """One hit landed: every worn piece wears out by one. Returns a line when something broke."""
+    own, broke = data[user_id].get("armor") or {}, []
+    for p in armor_worn(user_id).values() if FEATURE_ARMOR else ():
+        if own[p] > 0:
+            own[p] -= 1
+            if not own[p]:
+                broke.append(armor_name(p))
+    return f"{emoji('warning')} Your **{'** and your **'.join(broke)}** broke! A repair kit from the shop fixes it." if broke else ""
+
+
+def armor_lines(user_id: str) -> list:
+    """What the hunter wears, for /equip and the shop. Empty without armor."""
+    own, worn = data[user_id].get("armor") or {}, armor_worn(user_id)
+    if not worn or not FEATURE_ARMOR:
+        return []
+    least, d_level = min(own[p] for p in worn.values()), data[user_id].get("level", 1)
+    names = {ARMOR_SETS[p.split("_")[0]][0] for p in worn.values()}
+    what = f"{names.pop()} Armor" + ("" if len(worn) == len(ARMOR_SLOTS) else f" ({len(worn)} of {len(ARMOR_SLOTS)})") if len(names) == 1 else "Mixed armor"
+    broken = [armor_name(p) for p in worn.values() if own[p] <= 0]
+    return ["".join(emoji(f"armor_{p}") for p in worn.values()) + f" **{what}** · {armor_pct(user_id):g}% less damage",
+            f"-# {emoji('warning')} Broken: {', '.join(broken)}. It needs a repair kit." if broken else
+            f"-# Holds {least} more hit{'s' if least != 1 else ''}" + (". Fix it soon!" if least <= 10 else ""),
+            *(f"-# Animals see your {ARMOR_SETS[k][0]} Armor and hit harder. It has its full strength again from level {ARMOR_SETS[k][1]}."
+              for k in ARMOR_KEEP if d_level < ARMOR_SETS[k][1] and any(p.startswith(k + "_") for p in worn.values()))]
+
+
+def armor_kits_ready(user_id: str) -> list:
+    """The repair kits in the bag that fit something worn and worn out."""
+    own = data[user_id].get("armor") or {}
+    need = {p.split("_")[0] for p in armor_worn(user_id).values() if own[p] < ARMOR_HITS}
+    return [n for n, k in ARMOR_KITS.items() if k in need and item_count(user_id, n) > 0] if FEATURE_ARMOR else []
+
+
+def armor_fix(user_id: str, key: str) -> int:
+    """Every owned piece of the set is like new. Returns how many needed it."""
+    own = data[user_id].get("armor") or {}
+    worn_out = [p for p in own if p.split("_")[0] == key and own[p] < ARMOR_HITS]
+    for p in worn_out:
+        own[p] = ARMOR_HITS
+    if worn_out:
+        mark_user_dirty(user_id)
+    return len(worn_out)
+
+
+def armor_kit_price(key: str) -> int:
+    return int(ARMOR_SETS[key][2] * ARMOR_KIT_SHARE)
+
+
+def armor_page(user_id: str) -> int:
+    """The set the shop opens at: the best one this level may buy and that isn't complete, else the best one."""
+    own, open_ = data[user_id].get("armor") or {}, [i for i, s in enumerate(ARMOR_SETS.values()) if s[1] <= data[user_id].get("level", 1)]
+    todo = [i for i in open_ if any(f"{list(ARMOR_SETS)[i]}_{sl}" not in own for sl in ARMOR_SLOTS)]
+    return (todo or open_ or [0])[-1]
+
+
+def armor_shop(user_id: str, page: int | None = None, note: str = "") -> list:
+    """The parts of one shop page: one set, its four pieces and its repair kit."""
+    d = data[user_id]
+    page = min(len(ARMOR_SETS) - 1, max(0, armor_page(user_id) if page is None else page))
+    key = list(ARMOR_SETS)[page]
+    name, level, price = ARMOR_SETS[key]
+    own, money = d.get("armor") or {}, d["money"]
+    closed = d.get("level", 1) < level
+    per = (page + 1) * ARMOR_PCT
+    lines = [f"# {''.join(emoji(f'armor_{key}_{sl}') for sl in ARMOR_SLOTS)}",
+             f"**{name} Armor** · all 4 pieces: **{per * 4:g}% less damage** from animals and Mythicals" + (f" · from level {level}" if closed else ""),
+             "-# " + (f"The only armor you keep after a Prestige. Animals hit harder then, so it is weak until you are level {level} again."
+                      if key in ARMOR_KEEP else "Lost when you Prestige.")]
+    out = [{"type": 10, "content": "\n".join(lines + ([note] if note else []))}]
+    for sl, what in ARMOR_SLOTS.items():
+        piece = f"{key}_{sl}"
+        have = piece in own
+        out.append({"type": 9, "components": [{"type": 10, "content": f"{emoji(f'armor_{piece}')} **{name} {what}** · " + (
+                        f"{emoji('check_mark')} yours\n-# {'Broken' if own[piece] <= 0 else f'Holds {own[piece]} of {ARMOR_HITS} hits'}" if have else
+                        f"◈ {_shop_price_str(price)}\n-# {per:g}% less damage. Holds {ARMOR_HITS} hits.")}],
+                    "accessory": {"type": 2, "style": 3 if not have and not closed and money >= price else 2,
+                                  "label": "Yours" if have else f"Lv {level}" if closed else "Buy",
+                                  "custom_id": f"shop:armor_buy:{piece}:{user_id}", "disabled": have or closed or money < price}})
+    kit, cost = f"{name} Repair Kit", armor_kit_price(key)
+    n = item_count(user_id, kit)
+    out.append({"type": 9, "components": [{"type": 10, "content": f"{ITEMS[kit]['emoji']} **{kit}** · ◈ {_shop_price_str(cost)}\n"
+                    f"-# Makes your {name} Armor like new." + (f" You have {n}." if n else "")}],
+                "accessory": {"type": 2, "style": 2, "label": "Buy", "custom_id": f"shop:armor_kit:{key}:{user_id}",
+                              "disabled": money < cost or not any(p.startswith(key + "_") for p in own)}})
+    left = [sl for sl in ARMOR_SLOTS if f"{key}_{sl}" not in own]
+    row = [dict(_mbtn("Weaker", f"shop:armor:{page - 1}:{user_id}", "⬅️"), disabled=page <= 0),
+           dict(_mbtn("Stronger", f"shop:armor:{page + 1}:{user_id}", "➡️"), disabled=page >= len(ARMOR_SETS) - 1)]
+    if len(left) > 1 and not closed:
+        row.append(dict(_mbtn(f"Buy all {len(left)} · ◈ {_shop_price_str(price * len(left))}", f"shop:armor_set:{key}:{user_id}", "", 3),
+                        disabled=money < price * len(left)))
+    if armor_kits_ready(user_id):
+        row.append(_mbtn("Fix my armor", f"shop:armor_fix:{page}:{user_id}", "fix_iron", 1))
+    out += [{"type": 10, "content": "\n".join(armor_lines(user_id)) or "-# You always wear your best pieces. No need to put them on."},
+            {"type": 1, "components": row}]
+    return out
+
+
+def armor_buy(user_id: str, key: str, slots: list) -> str:
+    """Buy these pieces of a set, all or none. Only inside user_transaction. Returns what to say."""
+    d = data[user_id]
+    if not FEATURE_ARMOR or key not in ARMOR_SETS or d.get("level", 1) < ARMOR_SETS[key][1]:
+        return "That is closed right now."
+    slots = [sl for sl in slots if sl in ARMOR_SLOTS and f"{key}_{sl}" not in (d.get("armor") or {})]
+    if not slots:
+        return f"{emoji('warning')} You have that already. You paid nothing."
+    price = ARMOR_SETS[key][2] * len(slots)
+    if not spend_money(user_id, price, "armor", f"{key} {' '.join(slots)}"):
+        return f"{emoji('cross_mark')} You need ◈ {price:,} for that."
+    d.setdefault("armor", {}).update({f"{key}_{sl}": ARMOR_HITS for sl in slots})
+    mark_user_dirty(user_id)
+    return (f"{emoji('check_mark')} **{armor_name(f'{key}_{slots[0]}') if len(slots) == 1 else f'{len(slots)} pieces of {ARMOR_SETS[key][0]} Armor'}** bought "
+            f"for ◈ {price:,}. You wear **{armor_pct(user_id):g}% less damage** now.")
+
+
+def armor_use_kits(user_id: str) -> str:
+    """Use every kit in the bag that fits worn-out armor the hunter wears. Only inside user_transaction."""
+    d, kits = data[user_id], armor_kits_ready(user_id)
+    for n in kits:
+        armor_fix(user_id, ARMOR_KITS[n])
+        d["items"][n] -= 1
+        if d["items"][n] <= 0:
+            del d["items"][n]
+        mark_user_dirty(user_id)
+    return f"{emoji('check_mark')} Your armor is like new again." if kits else f"{emoji('warning')} You have no kit that fits. The shop has them."
+
+
+async def armor_press(interaction, user_id: str, action: str, arg: str) -> None:
+    """The buttons of the armor shop."""
+    keys, note, page = list(ARMOR_SETS), "", None
+    async with user_transaction(user_id):
+        if action == "armor":
+            page = int(arg)
+        elif action == "armor_fix":
+            page, note = int(arg), armor_use_kits(user_id)
+        elif action in ("armor_buy", "armor_set"):
+            key, _, slot = arg.partition("_")
+            page, note = keys.index(key), armor_buy(user_id, key, [slot] if slot else list(ARMOR_SLOTS))
+        elif action == "armor_kit" and FEATURE_ARMOR:
+            page, kit, cost = keys.index(arg), f"{ARMOR_SETS[arg][0]} Repair Kit", armor_kit_price(arg)
+            if item_count(user_id, kit) >= ITEM_STACK_CAP:
+                note = f"{emoji('cross_mark')} You can't carry more of these."
+            elif spend_money(user_id, cost, "armor", kit):
+                add_item(user_id, kit, 1)
+                note = f"{emoji('check_mark')} You bought a **{kit}** for ◈ {cost:,}."
+            else:
+                note = f"{emoji('cross_mark')} You need ◈ {cost:,} for that."
+    await smart_update_v2(interaction, build_shop_components(user_id, f"armor:{page}", note))
 
 
 async def _tune_component(interaction, user_id: str, parts: list) -> None:
@@ -13808,10 +13990,13 @@ def animal_fight_turn(user_id: str, action: str) -> dict:
     # ── the animal's move ──
     if move != "open" and stats["damage"][1] > 0:
         mdmg = R(*stats["damage"]) * ANIMAL_FIGHT_DMG * FIGHT_TELLS[move]["power"] * rep.get("taken", 1.0)
-        mdmg *= 1 - body_bonus(user_id, "skin") / 100
+        mdmg *= (1 - body_bonus(user_id, "skin") / 100) * (1 - armor_pct(user_id) / 100)
         mdmg = max(1, int(mdmg * (1 - item_buff_value(user_id, "iron_plating") / 100))) if mdmg > 0 else 0
         h["hp"] = max(0, h["hp"] - mdmg)
         log.append(_fight_taken_line(ico, action, move, mdmg))
+        broke = armor_hit(user_id) if mdmg else ""
+        if broke:
+            log.append(broke)
 
     if f.pop("_loud", False):                         # swamp: a second hunter answers the noise
         extra = max(1, int(R(*stats["damage"]) * 0.7))
@@ -14718,6 +14903,7 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
             mdmg *= 1 - trophy_effect_value(user_id, "incoming_dmg_pct") / 100      # Sea Serpent
             mdmg *= 1 - item_buff_value(user_id, "iron_plating") / 100              # Iron Plating
             mdmg *= 1 - body_bonus(user_id, "skin") / 100                           # Thick Skin
+            mdmg *= 1 - armor_pct(user_id) / 100
             if not b.get("first_enemy_hit_done"):
                 mdmg *= 1 - trophy_effect_value(user_id, "first_enemy_hit_reduction_pct") / 100   # Yeti: Frost-Matted Pelt
                 b["first_enemy_hit_done"] = True
@@ -14727,6 +14913,9 @@ def myth_fight_turn(user_id: str, action: str) -> dict:
                 log.append(f"{ico} The huge hit: **-{mdmg} HP**" + (". You block most of it." if action == "defend" else "!"))
             else:
                 log.append(_fight_taken_line(ico, action, move, mdmg))
+            broke = armor_hit(user_id)
+            if broke:
+                log.append(broke)
         if b.get("cornered") and not opens and move in ("quick", "heavy") and random.random() < FIGHT_CORNERED_OPENS:
             opens = True
             log.append(f"{ico} It gets careless!")
@@ -16958,6 +17147,8 @@ def build_profile_components(user_id: str, display_name: str,
             gear.append("no ammo loaded")
         if veh and veh != "None":
             gear.append(f"{ph(VEHICLES.get(veh, {}).get('emoji', emoji('jeep')))} {veh}")
+        if armor_worn(user_id) and FEATURE_ARMOR:
+            gear.append(f"{emoji('shield')} {armor_pct(user_id):g}% armor")
         now.append(" · ".join(gear))
     b = get_total_boosts(user_id)
     if "boosts" in shown and (b["luck"] or b["sell"] or b["xp"]):
@@ -18514,6 +18705,9 @@ def build_equip_components(user_id: str) -> list:
     elif not cars:
         lines.append("-# No vehicle yet. With a vehicle you wait less between hunts.")
 
+    lines += armor_lines(user_id) or (["-# No armor yet. Armor from the shop takes away some of the damage in fights."]
+                                      if FEATURE_ARMOR and d.get("level", 1) >= ARMOR_SETS["wooden"][1] else [])
+
     best   = best_gear(user_id)
     better = [best[k] for k in ("tool", "vehicle") if best[k] != (tool if k == "tool" else vehicle)]
     btns = []
@@ -18525,8 +18719,11 @@ def build_equip_components(user_id: str) -> list:
         btns.append({"type": 2, "style": 2 if btns else 3, "label": "Equip best", "custom_id": f"tools:best:{user_id}"})
     if not needs or ammo:                                   # without ammo there is nothing to hunt with
         btns.append({"type": 2, "style": 2 if btns else 3, "label": "Hunt", "emoji": emoji_partial("bow"), "custom_id": f"hunt:again:{user_id}"})
+    if armor_kits_ready(user_id):
+        btns.append(_mbtn("Fix armor", f"tools:fix:{user_id}", "fix_iron"))
     btns.append({"type": 2, "style": 2, "label": "Shop", "emoji": emoji_partial("shop"), "custom_id": f"nav:shop:{user_id}"})
     btns.append({"type": 2, "style": 2, "label": "Menu", "emoji": emoji_partial("home"), "custom_id": f"nav:menu:{user_id}"})
+    del btns[5:]
 
     def menu(cid: str, hint: str, options: list) -> dict:
         for o in options:
@@ -18607,6 +18804,8 @@ def build_shop_components(user_id: str, tab: str = "boosts", note: str = "") -> 
         {"label": "Healing",  "emoji": emoji_partial('adhesive_bandage'), "value": "healing",  "default": tab == "healing"},
         *([{"label": "Upgrades", "emoji": emoji_partial('hp'), "value": "body", "default": tab == "body",
             "description": "More HP, faster healing, less damage. For good."}] if FEATURE_BODY else []),
+        *([{"label": "Armor", "emoji": emoji_partial('armor_iron_chest'), "value": "armor", "default": tab.startswith("armor"),
+            "description": "Less damage from animals and Mythicals"}] if FEATURE_ARMOR else []),
         {"label": "Items",    "emoji": emoji_partial('crate_sample'), "value": "items", "default": tab == "items"},
         {"label": "Vehicles", "emoji": emoji_partial('jeep'), "value": "vehicles", "default": tab == "vehicles"},
         *([{"label": "Banners and cards", "emoji": emoji_partial('look_shop'), "value": "looks",
@@ -18815,6 +19014,15 @@ def build_shop_components(user_id: str, tab: str = "boosts", note: str = "") -> 
                  tab_dropdown,
                  {"type": 14, "divider": True, "spacing": 1},
                  *item_sections,
+                 _back_row(user_id)]
+
+    elif tab.startswith("armor") and FEATURE_ARMOR:              # "armor" or "armor:<page>"
+        page = tab.partition(":")[2]
+        comps = [{"type": 10, "content": shop_header},
+                 {"type": 14, "divider": True, "spacing": 1},
+                 tab_dropdown,
+                 {"type": 14, "divider": True, "spacing": 1},
+                 *armor_shop(user_id, int(page) if page.isdigit() else None, note),
                  _back_row(user_id)]
 
     elif tab == "body":
@@ -20216,6 +20424,7 @@ def apply_account_reset(user_id: str, prestige: bool = False) -> int:
         "health": {"hp": PLAYER_BASE_HP, "max_hp": PLAYER_BASE_HP, "last_regen_ts": time.time(),
                    "injuries": [], "rookie_revive_used": True},
         "guide_seen": [], "_camp_rations": 0,
+        "armor": {p: n for p, n in (d.get("armor") or {}).items() if p.split("_")[0] in ARMOR_KEEP},
         # Camp resets fully too — no hired hunters, no capacity upgrades,
         # same as a brand-new account.
         "idle": {
@@ -20237,15 +20446,15 @@ def apply_account_reset(user_id: str, prestige: bool = False) -> int:
     return d["prestige"]
 
 _PRESTIGE_LOSE = ("- Your level, XP, money and all your boosts",
-                  "- Tools, ammo, vehicles, items and healing items",
+                  "- Tools, ammo, vehicles, items, healing items and armor (Godly Armor stays)",
                   "- The animals in your bag, crates, shards and crystals",
                   "- Your camp, your trip and your quests",
                   "- Your animal records (your collection stays)")
-_PRESTIGE_RESETS = ("Level and XP, money, personal and temporary boosts, tools, ammo, vehicles, the animals in your bag, region, "
+_PRESTIGE_RESETS = ("Level and XP, money, personal and temporary boosts, tools, ammo, vehicles, armor (not Godly), the animals in your bag, region, "
                     "animal records (catches and personal bests), total caught, travel, camp (hunters, upgrades, haul, place), crates and "
                     "materials, items and healing items, daily and weekly quests, HP and any live fight")
 _PRESTIGE_KEEPS = ("Gems, prestige bonus, badges, achievements, titles, tribe, special badges, lifetime stats, cosmetics, hunt history, "
-                   "trophies, tool tuning, health upgrades, season level, Field Guide (every animal you found, Explore stars and Mythicals), your best ever line")
+                   "trophies, tool tuning, health upgrades, Godly Armor, season level, Field Guide (every animal you found, Explore stars and Mythicals), your best ever line")
 
 
 def prestige_faster(current: int) -> float:
@@ -26407,9 +26616,11 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await send_ephemeral_v2(interaction, show_incorrect_user_message(owner_id), 0xE74C3C)
             return
 
-        if parts[1] in ("best", "load"):
+        if parts[1] in ("best", "load", "fix"):
             async with user_transaction(owner_id):
-                if parts[1] == "best":
+                if parts[1] == "fix":
+                    armor_use_kits(owner_id)
+                elif parts[1] == "best":
                     data[owner_id].update(best_gear(owner_id))
                     mark_user_dirty(owner_id)
                 elif not data[owner_id].get("equipped_ammo"):       # a second click keeps what the first one loaded
@@ -26587,6 +26798,10 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         if parts[1] == "tool_noop":
+            return
+
+        if parts[1] in ("armor", "armor_buy", "armor_set", "armor_kit", "armor_fix"):
+            await armor_press(interaction, owner_id, parts[1], parts[2])
             return
 
         if parts[1] == "body_buy":
@@ -32342,6 +32557,7 @@ _ITEM_SOURCE_LINES = {
     "Golden Apple":     "Packed Legendary and Mythic Crates · the D100",
     "Skeleton Key":     "Packed Legendary and Mythic Crates · the D100",
     "Dragon Egg":       "Beating a Mythical (~10%) · Packed Legendary and Mythic Crates · the D100",
+    **{n: "The Armor page in `/shop`" for n in ARMOR_KITS},
     "D100":             "Gold shop, for half of what your next Prestige costs",
     "Iron Plating":     "Rare+ Crates · craft 3 Rare Crystals in `/craft`",
     "Hunter's Stim":    "Epic+ Crates · winning a danger encounter (~10%)",
@@ -32927,6 +33143,12 @@ async def _use_generic_item_and_show(interaction: discord.Interaction, user_id: 
             else:
                 data[user_id]["egg_ts"] = time.time() + DRAGON_EGG_HOURS * 3600
                 msg = f"{it['emoji']} You put it next to the fire. It hatches in **{DRAGON_EGG_HOURS} hours**, on your next hunt after that."
+
+        elif item_name in ARMOR_KITS:
+            fixed = armor_fix(user_id, ARMOR_KITS[item_name])
+            msg = f"{it['emoji']} Your **{ARMOR_SETS[ARMOR_KITS[item_name]][0]} Armor** is like new again."
+            if not fixed:
+                msg, color, consume = f"{emoji('cross_mark')} None of your {ARMOR_SETS[ARMOR_KITS[item_name]][0]} pieces need that now. You keep the kit.", 0xE74C3C, False
 
         elif item_name in TREASURES:
             amt = int(random.uniform(*TREASURES[item_name]) * crate_value_scale(data[user_id].get("level", 1)))
@@ -36991,6 +37213,7 @@ _SW_INFO: dict[str, tuple[str, str, str, str]] = {
     "FEATURE_OWNER_SCREEN":     ("screen", "For server owners", "The button is gone.", ""),
     "FEATURE_MYTH_TRAIL":       ("hunt", "Mythical trail", "No new trails. A paid trail waits and still counts play time. Firsts do not count.", ""),
     "FEATURE_TEAM_BOSS":        ("social", "Team Hunt: Mythical", "No new Mythical on field 3. One that is there stays.", ""),
+    "FEATURE_ARMOR":            ("reward", "Armor", "Armor does nothing and nobody can buy any. Players keep their pieces.", ""),
     "FEATURE_BODY":             ("reward", "Health upgrades", "Nobody can buy a step. Bought steps keep working.", ""),
     "FEATURE_TUNE":             ("reward", "Tool tuning", "Nobody can buy a step. Bought steps keep working.", ""),
     "FEATURE_TOOL_LADDER":      ("reward", "Gem tools need the Gravity Trap", "Everybody can buy the gem tools.", ""),

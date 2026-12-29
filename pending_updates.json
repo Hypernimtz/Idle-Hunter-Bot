@@ -561,5 +561,16 @@
       "use": "• 12 new items! Find them in the shop, in packed crates, in fights and with Mythicals. Pick one here to read what it does.",
       "explore": "• Out of steps? A **Grappling Hook** from `/shop` gives you 15 more. Use it with `/use`."
     }
+  },
+  {
+    "key": "2026-12-armor",
+    "title": "Armor",
+    "message": "• **10 armor sets** in `/shop` → **Armor**, from Wooden (level 5) to Godly (level 900). Each has a helmet, a chestplate, leggings and boots.\n• Armor takes away damage from animals and Mythicals: 2% for the full Wooden set, **20%** for the full Godly set.\n• You always wear your best pieces. Mixing sets is fine.\n• A piece holds **60 hits**, then it breaks. It is not gone: the **repair kit** of its set makes it like new. Press **Fix armor** in `/equip`.\n• A Prestige takes your armor. Only **Godly Armor** stays, but animals hit harder then: it is weak until you are level 900 again.",
+    "tips_until": "2027-01-31",
+    "tips": {
+      "shop": "• New: **Armor**! Pick it in the menu. It takes away damage in fights.",
+      "equip": "• You can wear **armor** now. Buy it in `/shop` → Armor. When it is worn out, fix it here with a repair kit.",
+      "hunt": "• Do animals hit you too hard? `/shop` has **armor** now."
+    }
   }
 ]

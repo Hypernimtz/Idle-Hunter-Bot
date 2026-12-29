@@ -379,7 +379,7 @@ def test_the_items_of_december_do_what_they_say():
 
 
 def test_every_new_item_can_be_found_somewhere():
-    found = {*app.ITEM_GOLD_SHOP, *game_data.ITEM_GEM_SHOP, *game_data.ITEM_TRIBE_SHOP, *game_data.CRAFT_ITEM_RECIPES, *game_data.DANGER_WIN_FINDS,
+    found = {*game_data.ARMOR_KITS, *app.ITEM_GOLD_SHOP, *game_data.ITEM_GEM_SHOP, *game_data.ITEM_TRIBE_SHOP, *game_data.CRAFT_ITEM_RECIPES, *game_data.DANGER_WIN_FINDS,
              *(n for _, pool in game_data.CRATE_PACKED.values() for n in pool), "D100", "Scratch Pad", "Signal Flare", "Danger Whistle"}
     assert not set(game_data.ITEMS) - found
     assert not set(game_data.ITEMS) - set(app._ITEM_SOURCE_LINES)

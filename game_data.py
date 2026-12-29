@@ -6027,6 +6027,31 @@ def tool_range(tool_name: str) -> int:
 # animal value of the opener's best unlocked biome), resolved at shop-render/
 # buy time via healing_item_price() in app.py — NOT a flat ◈ amount. A flat
 # price used to be steep at level 5 and pocket change at level 1000.
+# ── ARMOR ── Four pieces per set. A hunter always wears the best piece of each kind that isn't broken. Every piece takes away
+# 0.5% of the damage per tier (a full Godly set: 20%). A piece wears out by one with every hit; the set's repair kit makes it new.
+ARMOR_SLOTS  = {"helmet": "Helmet", "chest": "Chestplate", "legs": "Leggings", "boots": "Boots"}
+ARMOR_SETS   = {   # key: (name, level to buy it, coins per piece), weakest first
+    "wooden":  ("Wooden",  5,   1_000),
+    "leather": ("Leather", 15,  10_000),
+    "chain":   ("Chain",   30,  50_000),
+    "iron":    ("Iron",    60,  120_000),
+    "golden":  ("Golden",  120, 300_000),
+    "emerald": ("Emerald", 200, 700_000),
+    "lava":    ("Lava",    320, 1_600_000),
+    "diamond": ("Diamond", 500, 8_000_000),
+    "shadow":  ("Shadow",  700, 20_000_000),
+    "royal":   ("Godly",   900, 40_000_000),
+}
+ARMOR_PCT       = 0.5         # % less damage per piece and tier
+ARMOR_KEEP      = ("royal",)  # sets that stay after a prestige, the others are lost. Below the set's level animals hit harder, so it helps
+                              # only as much as the weakest set: a new start stays a new start
+ARMOR_HITS      = 60          # hits until a piece is broken
+ARMOR_KIT_SHARE = 0.1         # a repair kit costs this share of one piece
+ARMOR_KITS      = {f"{n} Repair Kit": k for k, (n, _lv, _p) in ARMOR_SETS.items()}
+EMOJI.update({f"armor_{k}_{sl}": {"helmet": "🪖", "chest": "👕", "legs": "👖", "boots": "🥾"}[sl] for k in ARMOR_SETS for sl in ARMOR_SLOTS})
+EMOJI.update({f"fix_{k}": "🔨" for k in ARMOR_SETS})
+
+
 HEALING_ITEMS = {
     "Bandage":       {"heal": 25,  "price_x": 1.5, "emoji": "🩹"},
     "First Aid Kit": {"heal": 60,  "price_x": 3.5, "emoji": "🧰"},
@@ -6198,6 +6223,8 @@ ITEMS = {
         "emoji": "📿", "tradable": False,
         "description": "Very old and very pretty. Sell it to a collector for a lot of money.",
     },
+    **{n: {"emoji": "🔨", "tradable": False,
+           "description": f"Makes every piece of your {ARMOR_SETS[k][0]} Armor like new. Sold in the Armor shop."} for n, k in ARMOR_KITS.items()},
     "Iron Plating": {
         "emoji": "🛡️", "tradable": True,
         "description": "Strap it on before a fight — cuts incoming damage for a while, in any danger encounter.",
@@ -6429,6 +6456,7 @@ ITEM_EMOJI_KEYS = {
     "Scent Lure": "scent_lure", "Fresh Tracks": "fresh_tracks", "Danger Whistle": "danger_whistle", "Rare Bait": "rare_bait",
     "Trail Map": "trail_map", "Weather Vane": "weather_vane", "Forge Coal": "forge_coal",
     "Lucky Hammer": "lucky_hammer", "War Horn": "war_horn", "Haul Wagon": "haul_wagon",
+    **{n: f"fix_{k}" for n, k in ARMOR_KITS.items()},
     "Scratch Pad": "scratch_pad", "D100": "d100", "Red Potion": "red_potion",
     "Old Compass": "old_compass", "Bear Trap": "bear_trap", "Grappling Hook": "grappling_hook", "Seed Bag": "seed_bag", "Golden Apple": "golden_apple", "Old Lantern": "old_lantern", "Beast Skull": "beast_skull", "Skeleton Key": "skeleton_key", "Dragon Egg": "dragon_egg", "Emerald Ring": "emerald_ring", "Ruby Amulet": "ruby_amulet",
     "Bandage": "bandage", "First Aid Kit": "first_aid_kit", "Field Medkit": "potion_bottle",
