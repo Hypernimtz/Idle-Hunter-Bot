@@ -2,6 +2,7 @@
 hosting panel gets single files and no folders. Run it after you add or change a picture:  python tools/make_art.py
 
 assets/emojis/<name>.png   128 x 128, under 256 KB. The bot uploads it to Discord by itself; <name> is the name of the emoji.
+assets/pictures/<name>.png   parts of a drawn picture, such as the D100 (looks.py)
 assets/banners/<name>.png  a banner of the look shop, see looks.py."""
 import base64
 import io

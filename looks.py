@@ -22,7 +22,7 @@ import unicodedata
 import zipfile
 
 try:
-    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
     OK = True
 except Exception:                      # no Pillow: the bot shows text instead of pictures
     OK = False
@@ -46,6 +46,87 @@ def _art_pack() -> dict:
 def own_art(folder: str) -> dict:
     """{name without .png: bytes} of the owner's pictures in this folder of assets/."""
     return {n[len(folder) + 1:-4]: b for n, b in _art_pack().items() if n.startswith(folder + "/") and n.endswith(".png")}
+
+# ─────────────────────────────────────────────
+# THE D100: the owner's picture (assets/pictures/d100.png) with the rolled number on its front face (d100_face.png: the empty face)
+# ─────────────────────────────────────────────
+_DIGITS = {"0": "01110 10001 10001 10001 10001 10001 01110", "1": "00100 01100 00100 00100 00100 00100 01110",
+           "2": "01110 10001 00001 00110 01000 10000 11111", "3": "01110 10001 00001 00110 00001 10001 01110",
+           "4": "00010 00110 01010 10010 11111 00010 00010", "5": "11111 10000 11110 00001 00001 10001 01110",
+           "6": "00110 01000 10000 11110 10001 10001 01110", "7": "11111 00001 00010 00100 01000 01000 01000",
+           "8": "01110 10001 10001 01110 10001 10001 01110", "9": "01110 10001 10001 01111 00001 00010 01100"}
+_D100_MID, _D100_FACE = (224, 224), (140, 140)         # the middle of the front face, and where the empty face goes
+_D100_HEX = ((-41, -65), (43, -65), (76, 0), (43, 65), (-43, 65), (-76, 0))
+_D100_TONES = {"good": ((255, 246, 170), (232, 150, 36), (255, 190, 60)),        # the number from top to bottom, its glow
+               "bad": ((255, 200, 170), (214, 70, 60), (235, 70, 70)), "gold": ((255, 255, 225), (255, 196, 40), (255, 214, 90)),
+               "break": ((255, 190, 200), (200, 34, 60), (255, 40, 70))}
+
+
+@functools.lru_cache(maxsize=1)
+def _d100_base():
+    art = own_art("pictures")
+    im = Image.open(io.BytesIO(art["d100"])).convert("RGB")
+    im.paste(Image.open(io.BytesIO(art["d100_face"])).convert("RGB"), _D100_FACE)
+    return im
+
+
+def _d100_draw(text: str, tone: str, glow: float = 1.0):
+    im = _d100_base().copy()
+    top, low, shine = _D100_TONES[tone]
+    cell = 9 if len(text) < 3 else 7
+    w, (mx, my) = cell * (6 * len(text) - 1), _D100_MID
+    x0, y0 = mx - w // 2, my - cell * 7 // 2
+    mask = Image.new("L", im.size, 0)
+    d = ImageDraw.Draw(mask)
+    for i, ch in enumerate(text):
+        for r, row in enumerate(_DIGITS[ch].split()):
+            for c, bit in enumerate(row):
+                if bit == "1":
+                    x, y = x0 + (6 * i + c) * cell, y0 + r * cell
+                    d.rectangle((x, y, x + cell - 1, y + cell - 1), fill=255)
+    if tone != "good":                                 # the front face lights up
+        face = Image.new("L", im.size, 0)
+        ImageDraw.Draw(face).polygon([(mx + x, my + y) for x, y in _D100_HEX], fill=120 if tone == "gold" else 80)
+        im.paste(shine, mask=face.filter(ImageFilter.GaussianBlur(9)))
+    if tone == "break":
+        rnd, d = random.Random(text), ImageDraw.Draw(im)
+        for k in range(9):                             # cracks from the front face to the edge of the die
+            a, path = k * math.tau / 9 + rnd.uniform(-.25, .25), []
+            for step in range(8):
+                b, r = a + rnd.uniform(-.16, .16), 52 + step * 142 / 7
+                path.append((int(mx + math.cos(b) * r) // 3 * 3, int(my + math.sin(b) * r) // 3 * 3))
+            d.line(path, fill=(16, 8, 30), width=8)
+            d.line(path, fill=(255, 120, 140), width=2)
+    im.paste(shine, mask=mask.filter(ImageFilter.GaussianBlur(9)).point(lambda v: min(255, int(v * .9 * glow))))
+    im.paste((58, 16, 40), mask=mask.filter(ImageFilter.MaxFilter(7)))
+    ink = Image.new("RGB", (1, im.height), low)
+    for y in range(cell * 7):
+        ink.putpixel((0, y0 + y), _mix(top, low, y // 3 * 3 / (cell * 7)))
+    im.paste(ink.resize(im.size), mask=mask)
+    return im
+
+
+@functools.lru_cache(maxsize=32)
+def d100_png(number: int | None, tone: str = "good") -> bytes:
+    """The D100 with this number on its front (None or 100 = as the owner drew it). tone: good, bad, gold, break (with cracks)."""
+    if number in (None, 100):
+        return own_art("pictures")["d100"]
+    out = io.BytesIO()
+    _d100_draw(str(number), tone).quantize(224, dither=Image.Dither.NONE).save(out, "PNG")
+    return out.getvalue()
+
+
+@functools.lru_cache(maxsize=1)
+def d100_spin() -> bytes:
+    """Numbers racing over the front face, as a GIF that goes round. It is the same for every roll."""
+    frames = [_d100_draw(str(n), "good", .6 + .5 * (i % 2)).resize((336, 336), Image.Resampling.LANCZOS)
+              for i, n in enumerate((37, 82, 9, 64, 100, 23, 71, 48, 5, 96))]
+    pal = frames[0].quantize(200, dither=Image.Dither.NONE)
+    frames = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in frames]
+    out = io.BytesIO()
+    frames[0].save(out, "GIF", save_all=True, append_images=frames[1:], duration=90, loop=0, optimize=False)
+    return out.getvalue()
+
 
 # ─────────────────────────────────────────────
 # THE LOOK SHOP: one table

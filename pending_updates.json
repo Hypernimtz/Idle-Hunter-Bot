@@ -539,5 +539,16 @@
       "world": "• **Lower regions give less XP** now: 85% one region below the best one you can hunt in, then 65%, 45% and 25%. Your best region always gives all of it. Money stays the same.",
       "camp": "• A camp in a lower region gives less XP now, like hunting there. Move it to your best region to get all of it. Money stays the same."
     }
+  },
+  {
+    "key": "2026-12-d100",
+    "title": "The D100",
+    "message": "• 🎲 New in `/shop`, Items: the **D100**. Roll it once every 12 hours.\n• A **100** gives you **+1 Prestige** and the title **Natural 100**. You keep your level, your money and all your gear.\n• 10 numbers **break** it: 4, 13, 22, 31, 44, 49, 58, 66, 77 and 94.\n• The good numbers bring money, boosts, crates, items or one more roll.\n• The bad ones bring thieves, bad luck or a hurt foot. A **1** is the worst.\n• **Careful: it is loaded.** Bad numbers come up more often than good ones, and most players lose money with it. The card shows the real chance of everything.\n• It costs half of what your next Prestige costs.",
+    "tips_until": "2027-01-31",
+    "tips": {
+      "shop": "• New under Items, on the last page: the **D100**. Roll it every 12 hours. A **100** gives you a Prestige, 10 numbers break it. It is loaded, so look at the chances first.",
+      "use": "• Do you own a **D100**? Roll it here, once every 12 hours.",
+      "prestige": "• There is a second way to a Prestige now: a **100** with the **D100** from `/shop`. The chance is small, 1 in 200 rolls."
+    }
   }
 ]

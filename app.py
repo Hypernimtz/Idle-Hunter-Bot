@@ -113,6 +113,7 @@ from game_data import (
     CRAFT_QUEUE_LEVEL_STEP, CRAFT_QUEUE_PER_STEP, CRAFT_QUEUE_HARD_CAP, craft_queue_cap,
     CRATE_GEMSTONE_CHANCE, MYTH_SHARD_KILL_CHANCE,
     # General consumable items (2026-09-27)
+    D100_BAD, D100_BAG, D100_BREAK, D100_COOLDOWN_H, D100_GOOD, D100_PRICE_SHARE, D100_TITLE, D100_WORST, d100_chance, d100_result, d100_return,
     ITEMS, ITEM_STACK_CAP, ITEM_GOLD_SHOP, ITEM_GEM_SHOP, ITEM_TRIBE_SHOP, CRAFT_ITEM_RECIPES,
     AMMO_POUCH_QTY, IRON_PLATING_PCT, IRON_PLATING_MINUTES, HUNTERS_STIM_PCT, HUNTERS_STIM_MINUTES,
     SIGNAL_FLARE_LUCK, SIGNAL_FLARE_MINUTES, BLOODHOUND_LUCK, BLOODHOUND_MINUTES,
@@ -7016,7 +7017,7 @@ async def _tribe_perm(interaction, user_id: str, tribe_name: str,
 # Money that moves between players, comes from gambling or is an admin / refund adjustment is not "earned" —
 # the Top Earner board counts gameplay income only (selling, quests, dailies, crates, kills, achievements...).
 _NOT_EARNED_PREFIXES = ("gift", "market", "admin", "fight", "giveaway", "lottery", "blackjack", "slots", "rps",
-                        "roulette", "dice", "coinflip", "highlow", "refund", "reset", "item overflow")
+                        "roulette", "dice", "coinflip", "highlow", "refund", "reset", "item overflow", "d100")
 
 
 def _is_earned_source(source: str) -> bool:
@@ -7373,6 +7374,7 @@ _SHOP_ITEM_SHORT = {
     "Haul Wagon":   "A few extra hours of camp animals right away",
     "Trail Map":    "Finishes the trip you're on instantly",
     "Forge Coal":   "Finishes the crystal at the front of your queue",
+    "D100":         "A 100 gives you a Prestige. 10 numbers break it",
 }
 _ach_page:             dict[str, int]  = {}
 _badge_page:           dict[str, int]  = {}
@@ -18806,6 +18808,7 @@ def build_shop_components(user_id: str, tab: str = "boosts", note: str = "") -> 
         level = d.get("level", 1)
         wares = [(n, "◈", ev_price(item_shop_price(s['price_x'], level))) for n, s in ITEM_GOLD_SHOP.items()]
         wares += [(n, emoji('gem'), ev_price(s['price'], currency='gems')) for n, s in ITEM_GEM_SHOP.items()]
+        wares += [("D100", "◈", d100_price(user_id))] if FEATURE_D100 else []
         total_pages = max(1, (len(wares) + SHOP_PER_PAGE - 1) // SHOP_PER_PAGE)
         page = max(0, min(_item_shop_page.get(user_id, 0), total_pages - 1))
         item_sections = []
@@ -18813,6 +18816,11 @@ def build_shop_components(user_id: str, tab: str = "boosts", note: str = "") -> 
             price = f"{coin} {_shop_price_str(_pr)}"
             it = ITEMS[name]
             owned_qty = item_count(user_id, name)
+            if name == "D100":                                 # expensive and a gamble: the button shows every number first
+                item_sections.append({"type": 9, "components": [{"type": 10, "content":
+                    f"{it['emoji']} **{name}** · {price}\n-# {_SHOP_ITEM_SHORT[name]}" + (" · you have one" if owned_qty else "")}],
+                    "accessory": {"type": 2, "style": 1, "label": "Look", "custom_id": f"d100:open:{user_id}"}})
+                continue
             content = (f"{it['emoji']} **{name}** · {price}\n"
                        f"-# {_SHOP_ITEM_SHORT.get(name) or _clip(it['description'], 50)} · owned {owned_qty}/{ITEM_STACK_CAP}")
             item_sections.append({
@@ -20268,7 +20276,7 @@ def build_prestige_components(user_id: str) -> list:
              "",
              f"**This stays:** all your gems ({emoji('gem')} {d.get('gems', 0):,}), collection, trophies, badges, achievements, titles, season level and your tribe.",
              f"**You also get:** **+{PRESTIGE_BOOST_PER}%** Luck, Sell and XP for good (then **+{(current + 1) * PRESTIGE_BOOST_PER}%** in all).",
-             f"**Others see:** **Prestige {current + 1}** on your profile and in the leaderboard. Only players who reached level {PRESTIGE_MIN_LEVEL:,} have it.",
+             f"**Others see:** **Prestige {current + 1}** on your profile and in the leaderboard. Almost everybody who has it reached level {PRESTIGE_MIN_LEVEL:,}.",
              f"**Your next run is faster:** more XP from the first hunt on. You need up to **{prestige_faster(current):.0%} fewer hunts** for the same level, "
              "and you know the way.",
              f"**Best ever:** {best_ever_line(user_id)}. This line stays too.",
@@ -23611,7 +23619,7 @@ _command_tips: dict[str, list] = {}          # command -> [{"key", "title", "tex
 TIPS_AT_ONCE = 3
 _TIP_COMMAND = {                             # first word of a button's id -> its command, where the two are not the same word
     "idle": "camp", "crew": "camp", "exped": "tribe", "tribeinfo": "tribe", "tfind": "tribe", "sgoal": "tribe", "looks": "shop",
-    "crate": "use", "ev3": "events", "event": "events", "scratch": "vote", "lb": "leaderboard", "wquests": "quests", "biome": "world",
+    "crate": "use", "d100": "use", "ev3": "events", "event": "events", "scratch": "vote", "lb": "leaderboard", "wquests": "quests", "biome": "world",
     "travel": "world", "mtrail": "world", "allregions": "world", "collection": "guide", "info": "guide", "inv": "inventory",
     "invall": "inventory", "tools": "equip", "qammo": "equip", "ach": "progression", "badge": "progression", "title": "progression",
 }
@@ -24593,6 +24601,7 @@ _CROSS_USER_PANELS = {
     "gamble":         lambda uid, it: build_gamble_menu(uid),
     "inv":            lambda uid, it: build_inventory_components(uid, it.user.display_name),
     "use":            lambda uid, it: build_use_components(uid),
+    "d100":           lambda uid, it: build_d100_components(uid),
     "crate":          lambda uid, it: build_crate_shop_components(uid),
     "craft":          lambda uid, it: build_craft_components(uid),
     "idle":           lambda uid, it: _own_camp(uid),
@@ -25259,6 +25268,14 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             await send_ephemeral_v2(interaction, show_incorrect_user_message(parts[-1]), 0xE74C3C)
             return
         await use_click(interaction, parts, values)
+        return
+
+    # ── D100 ────────────────────────────
+    if parts[0] == "d100":
+        if str(interaction.user.id) != parts[-1]:
+            await send_ephemeral_v2(interaction, show_incorrect_user_message(parts[-1]), 0xE74C3C)
+            return
+        await d100_click(interaction, parts)
         return
 
     # ── SCRATCH PAD ────────────────────────────
@@ -26528,7 +26545,7 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             return
 
         if parts[1] in ("item_prev", "item_next"):
-            last = (len(ITEM_GOLD_SHOP) + len(ITEM_GEM_SHOP) - 1) // SHOP_PER_PAGE
+            last = (len(ITEM_GOLD_SHOP) + len(ITEM_GEM_SHOP) + bool(FEATURE_D100) - 1) // SHOP_PER_PAGE
             step = 1 if parts[1] == "item_next" else -1
             _item_shop_page[owner_id] = max(0, min(_item_shop_page.get(owner_id, 0) + step, last))
             await smart_update_v2(interaction, build_shop_components(owner_id, "items"))
@@ -32288,6 +32305,7 @@ _ITEM_SOURCE_LINES = {
     "Camp Rations":     "Gold shop · a chance on every Hunting Camp collect that grows with the haul",
     "Gift Box":         "Gold shop",
     "Scratch Pad":      "Vote reward (`/vote`)",
+    "D100":             "Gold shop, for half of what your next Prestige costs",
     "Iron Plating":     "Rare+ Crates · craft 3 Rare Crystals in `/craft`",
     "Hunter's Stim":    "Epic+ Crates · winning a danger encounter (~10%)",
     "Signal Flare":     "Locating a mythic while tracking (~15%) · Rare Crates",
@@ -32906,6 +32924,226 @@ async def _use_healing_item_and_show(interaction: discord.Interaction, user_id: 
         f"{HEALING_ITEMS[item_name]['emoji']} You use a **{item_name}** (+{healed} HP).\n"
         f"{ico} **{new_hp}/{new_mx}**", 0x2ECC71)
 
+# ── THE D100 ──  data[uid]["d100_ts"] = when the next roll is possible. It belongs to the player and not to the D100, so a new
+# one after the old one broke doesn't roll sooner. The numbers and what they do: D100_* in game_data.py.
+FEATURE_D100 = _flag("FEATURE_D100")
+D100_SPIN_S  = 1.8                    # how long the numbers race before the result
+_d100_busy: dict[str, float] = {}     # user -> until when their D100 is still rolling
+_D100_STAT = {"luck": "Luck", "sell": "Sell", "xp": "XP"}
+
+
+def d100_price(user_id: str) -> int:
+    return int(prestige_cost(data[user_id].get("prestige", 0)) * D100_PRICE_SHARE)
+
+
+def _d100_what(kind: str, val, price: int) -> str:
+    """What a number does, in a few words."""
+    if kind == "boost":
+        stat, pct, mins = val
+        return f"{'+' if pct > 0 else ''}{pct}% {_D100_STAT[stat]} for {'1 hour' if mins == 60 else f'{mins // 60} hours' if mins > 60 else f'{mins} minutes'}"
+    if kind == "crate":
+        return f"{val[1]} {val[0]}{'s' if val[1] > 1 else ''}"
+    return {"item": f"1 {val}", "again": "roll again right away", "hurt": f"it falls on your foot, -{val} HP",
+            "late": f"it rolls away, {val} hours until the next roll"}.get(kind) or f"{'find' if val > 0 else 'a thief takes'} ◈ {_short_num(abs(val) * price)}"
+
+
+def _d100_pct(numbers) -> str:
+    return f"{d100_chance(numbers) * 100:.1f}".removesuffix(".0") + "%"
+
+
+def _d100_top(user_id: str) -> list:
+    """The three special lines, on the card and on the list."""
+    price = d100_price(user_id)
+    return [f"**100** · {emoji('prestige')} **+1 Prestige**, you lose nothing, and the title **{D100_TITLE}** · {_d100_pct([100])}",
+            f"**{', '.join(map(str, D100_BREAK))}** · {emoji('warning')} **the D100 breaks** · {_d100_pct(D100_BREAK)}",
+            f"**1** · {_d100_what('money', -D100_WORST[0], price)} and {_d100_what('boost', D100_WORST[1], price)} · {_d100_pct([1])}"]
+
+
+def build_d100_numbers(user_id: str) -> list:
+    """Every number, what it does and its real chance."""
+    price = d100_price(user_id)
+    part = lambda title, group: f"**{title}**\n" + "\n".join(
+        f"{', '.join(map(str, numbers))} · **{_d100_what(*what, price)}** · {_d100_pct(numbers)}" for what, numbers in group)
+    line = {"type": 14, "divider": True, "spacing": 1}
+    return [{"type": 17, "accent_color": 0x8E6BE8, "spoiler": False, "components": [
+        {"type": 10, "content": f"### {emoji('d100')} All numbers\n" + "\n".join(_d100_top(user_id))}, line,
+        {"type": 10, "content": part("Good", D100_GOOD)}, line, {"type": 10, "content": part("Bad", D100_BAD)},
+        {"type": 1, "components": [_mbtn("◀ D100", f"d100:open:{user_id}")]}]}]
+
+
+def d100_apply(user_id: str, n: int) -> dict:
+    """The rolled number does its thing. Call it inside a user_transaction, after the checks in d100_roll."""
+    d, price = data[user_id], d100_price(user_id)
+    kind, val = d100_result(n)
+    d["d100_ts"] = time.time() + D100_COOLDOWN_H * 3600
+    st = d.setdefault("stats", {})
+    st["d100_rolls"] = st.get("d100_rolls", 0) + 1
+    tone = "good"
+    if kind == "prestige":
+        d["prestige"] = d.get("prestige", 0) + 1
+        st["d100_prestiges"] = st.get("d100_prestiges", 0) + 1
+        new = bool(_grant_event_reward(user_id, title=D100_TITLE))
+        tone = "gold"
+        text = (f"### {emoji('prestige')} 100! You are Prestige {d['prestige']} now!\n"
+                f"**+{PRESTIGE_BOOST_PER}%** Luck, Sell and XP for good. You keep your level, your money and everything else."
+                + (f"\nYou also get the title **{D100_TITLE}**." if new else ""))
+        logger.info("d100: %s rolled a 100, prestige %s", user_id, d["prestige"])
+    elif kind == "break":
+        iv = d.setdefault("items", {})
+        iv["D100"] = iv.get("D100", 0) - 1
+        if iv["D100"] <= 0:
+            iv.pop("D100", None)
+        tone = "break"
+        text = f"### {n}. Crack!\nYour D100 is **broken**. {n} was one of the 10 bad numbers."
+    elif kind == "crate":
+        _apply_reward_simple(user_id, {"type": "crate", "name": val[0], "qty": val[1]}, "d100")
+        text = f"### {n}. Crates!\nYou get **{_d100_what(kind, val, price)}**. Open them with `/use`."
+    elif kind == "item":
+        _give_item(user_id, val, 1)
+        text = f"### {n}. Something useful!\nYou get {ITEMS[val]['emoji']} **{val}**.\n-# {ITEMS[val]['description']}"
+    elif kind == "again":
+        d["d100_ts"] = time.time()
+        text = f"### {n}. Once more!\nYou can **roll again right away**."
+    elif kind == "late":
+        d["d100_ts"] = time.time() + val * 3600
+        tone = "bad"
+        text = f"### {n}. Where did it go?\nIt rolls away, and you need **{val} hours** to find it."
+    elif kind == "hurt":
+        refresh_health(user_id)
+        hp = player_hp(user_id)[0]
+        lost = min(val, max(0, hp - 1))                         # it never knocks anybody out
+        d["health"]["hp"] = hp - lost
+        tone = "bad"
+        text = f"### {n}. Ouch!\nThe D100 falls on your foot. **-{lost} HP**."
+    elif kind == "boost":
+        stat, pct, mins = val
+        _append_temp_boost(d, stat, pct, mins)
+        tone = "good" if pct > 0 else "bad"
+        text = f"### {n}. {'A good sign!' if pct > 0 else 'Bad luck!'}\n**{_d100_what(kind, val, price)}.**"
+        if pct > 0 and sum(b["amount"] for b in d["temp_boosts"] if b["stat"] == stat) > MAX_TEMP_BOOST:
+            text += f"\n-# Boosts for some time stop at +{MAX_TEMP_BOOST}%, so you don't feel all of it."
+    elif val > 0:
+        add_money(user_id, int(val * price), "d100", f"a {n}")
+        text = f"### {n}. Money!\nYou find **◈ {int(val * price):,}** under the D100."
+    else:
+        lost = min(int(-val * price), max(0, int(d.get("money", 0))))
+        if lost:
+            spend_money(user_id, lost, "d100", f"a {n}")
+        tone = "bad"
+        text = f"### {n}. A thief!\n" + (f"They ran away with **◈ {lost:,}**." if lost else "You have no money, so there was nothing to take.")
+        if kind == "worst":
+            _append_temp_boost(d, *D100_WORST[1])
+            text = text.replace("A thief!", "The worst number of all!").replace("They ran away with", "A thief took") + f"\n**{_d100_what('boost', D100_WORST[1], price)}** on top."
+    mark_user_dirty(user_id)
+    return {"n": n, "tone": tone, "text": text}
+
+
+def build_d100_components(user_id: str, res: dict | None = None, note: str = "", image: bool = False) -> list:
+    """The D100: buy it, roll it, and what every number does. `res`: the roll that just happened."""
+    d, have, price = data[user_id], item_count(user_id, "D100"), d100_price(user_id)
+    ready = time.time() >= d.get("d100_ts", 0)
+    wait  = f"Next roll <t:{int(d.get('d100_ts', 0)) + 1}:R>"
+    lines = [res["text"]] if res else [f"### {emoji('d100')} D100", f"Roll it once every {D100_COOLDOWN_H} hours, until it breaks. A **100** gives you a **Prestige**."]
+    if note:
+        lines.append(note)
+    btns = []
+    if not FEATURE_D100:
+        lines.append("The D100 takes a break. If you have one, you keep it.")
+    elif have:
+        if ready:
+            lines.append("**Your D100 is ready.**")
+            btns.append(_mbtn("Roll", f"d100:roll:{user_id}", "d100", 3))
+        else:
+            lines.append(wait)
+    else:
+        lines.append(f"{'A new one' if res else 'It'} costs **◈ {price:,}**." + ("" if ready else f" {wait}, also with a new one."))
+        if d.get("money", 0) >= price:
+            btns.append(_mbtn("Buy", f"d100:buy:{price}:{user_id}", "shop", 2 if res else 3))
+        else:
+            lines.append(f"-# You need ◈ {_short_num(price - d.get('money', 0))} more.")
+    if res:
+        btns.insert(0, _mbtn("Hunt", f"hunt:again:{user_id}", "bow", 3))
+        btns.append(_mbtn("D100", f"d100:open:{user_id}"))
+    else:
+        btns.append(_mbtn("All numbers", f"d100:list:{user_id}"))
+    btns.append(_mbtn("Shop" if not have else "◀ All items", f"nav:shop:{user_id}" if not have else f"use:open:{user_id}", "shop" if not have else ""))
+    body = [{"type": 10, "content": "\n".join(lines)}, {"type": 1, "components": btns}]
+    if not res:
+        good, bad = ([n for _, numbers in g for n in numbers] for g in (D100_GOOD, D100_BAD))
+        most = lambda g: _short_num(max(abs(v) for (k, v), _ in g if k == "money") * price)
+        body[1:1] = [{"type": 14, "divider": True, "spacing": 1},
+                     {"type": 10, "content": "\n".join(_d100_top(user_id)) + "\n"
+                      f"**{len(good)} good numbers** · money (up to ◈ {most(D100_GOOD)}), boosts, crates, items or one more roll · {_d100_pct(good)}\n"
+                      f"**{len(bad)} bad numbers** · bad luck, thieves (up to ◈ {most(D100_BAD)}) or a hurt foot · {_d100_pct(bad)}\n"
+                      f"-# **This D100 is loaded:** a bad number comes up more often than a good one, and a 100 is rare. On average it gives back about "
+                      f"{d100_return():.0%} of its price in money and Prestige, plus the other rewards. It lasts about {round(1 / d100_chance(D100_BREAK))} rolls."}]
+    if image:
+        body.insert(0, _pic_gallery("d100.png", f"A big purple and gold die that shows {res['n'] if res else 100}"))
+    color = {"gold": 0xF1C40F, "break": 0xC0392B, "bad": 0xE67E22}.get(res["tone"], 0x2ECC71) if res else 0x8E6BE8
+    return [{"type": 17, "accent_color": color, "spoiler": False, "components": body}]
+
+
+async def d100_show(interaction, user_id: str, res: dict | None = None, note: str = "") -> None:
+    """The card with its picture, or without when the picture can't be made or sent."""
+    if looks.OK:
+        try:
+            png = await asyncio.to_thread(looks.d100_png, res["n"] if res else None, res["tone"] if res else "good")
+            await _send_png_panel(interaction, build_d100_components(user_id, res, note, image=True), png, "d100.png", new=False)
+            return
+        except Exception:
+            logger.exception("d100 picture failed")
+    await smart_update_v2(interaction, build_d100_components(user_id, res, note))
+
+
+async def d100_roll(interaction, user_id: str) -> None:
+    if time.time() < _d100_busy.get(user_id, 0):               # a double click: it is rolling already
+        return
+    _d100_busy[user_id] = time.time() + D100_SPIN_S + 3
+    try:
+        res = None
+        async with user_transaction(user_id):                  # rolled and saved first, the show comes after
+            if FEATURE_D100 and item_count(user_id, "D100") > 0 and time.time() >= data[user_id].get("d100_ts", 0):
+                res = d100_apply(user_id, D100_BAG[secrets.randbelow(len(D100_BAG))])
+        if res and looks.OK:
+            try:
+                gif = await asyncio.to_thread(looks.d100_spin)
+                await _send_png_panel(interaction, [{"type": 17, "accent_color": 0x8E6BE8, "spoiler": False, "components": [
+                    _pic_gallery("d100.gif", "Numbers race over a big purple and gold die"),
+                    {"type": 10, "content": f"### {emoji('d100')} It rolls and rolls..."}]}], gif, "d100.gif", new=False)
+                await asyncio.sleep(D100_SPIN_S)
+            except Exception:
+                logger.exception("d100 spin failed")
+        await d100_show(interaction, user_id, res)
+    finally:
+        _d100_busy.pop(user_id, None)
+    if res:
+        await check_everything(interaction, user_id)
+
+
+async def d100_click(interaction, parts: list) -> None:
+    """d100:open | d100:list | d100:buy:<price shown> | d100:roll"""
+    uid, note = parts[-1], ""
+    if parts[1] == "list":
+        await smart_update_v2(interaction, build_d100_numbers(uid))
+        return
+    if parts[1] == "roll":
+        await d100_roll(interaction, uid)
+        return
+    if parts[1] == "buy" and FEATURE_D100:
+        async with user_transaction(uid):
+            price = d100_price(uid)
+            if item_count(uid, "D100"):
+                note = "You have one already."
+            elif parts[2] != str(price):
+                note = f"{emoji('cross_mark')} The price changed to ◈ {price:,}, so nothing was bought."
+            elif not spend_money(uid, price, "shop item", "D100"):
+                note = f"{emoji('cross_mark')} You need ◈ {price:,} for that."
+            else:
+                add_item(uid, "D100", 1)
+                note = f"{emoji('check_mark')} It is yours. Good luck!"
+    await d100_show(interaction, uid, None, note)
+
+
 def _use_owned(user_id: str) -> dict:
     """{kind: {name: count}} of everything a player can use right now."""
     d = data[user_id]
@@ -33011,6 +33249,8 @@ async def _use_now(interaction, user_id: str, name: str, qty: int = 1, say=None)
             await _open_crate_and_show(interaction, user_id, name)
     elif kind == "heal":
         await _use_healing_item_and_show(interaction, user_id, name, say)
+    elif name == "D100":
+        await d100_show(interaction, user_id)
     elif name == "Scratch Pad":
         await _start_scratch_pad_and_show(interaction, user_id)
     elif kind == "item":
@@ -33027,6 +33267,9 @@ _use_busy: dict[str, float] = {}         # user -> until when another click on a
 async def use_click(interaction, parts: list, values: list) -> None:
     """use:open | use:pick_<kind> | use:go:<count you had>:<amount>:<name>"""
     uid = parts[-1]
+    if "D100" in (parts[2:3] if parts[1] == "card" else values if parts[1].startswith("pick_") else ()):
+        await d100_show(interaction, uid)
+        return
     if parts[1] == "card" and len(parts) == 4 and _use_info(parts[2])[0]:
         if parts[2] == "Fresh Tracks" and item_count(uid, "Fresh Tracks") and time.time() >= _use_busy.get(uid, 0):     # an old "Use Fresh Tracks" button
             await use_click(interaction, ["use", "go", str(item_count(uid, "Fresh Tracks")), "1", "Fresh Tracks", uid], values)
@@ -36638,6 +36881,7 @@ _SW_INFO: dict[str, tuple[str, str, str, str]] = {
     "FEATURE_EVENT_CARRY":      ("reward", "Story events: choices count later", "A choice has no effect on later scenes.", ""),
     "FEATURE_QUIET_CHAT":       ("screen", "Quiet chat", "Menu, help and settings are public again.", ""),
     "FEATURE_LOW_REGION_XP":    ("reward", "Less XP in lower regions", "Every region gives all of its XP.", ""),
+    "FEATURE_D100":             ("reward", "The D100", "Nobody can buy or roll one. The ones that players own stay.", ""),
     "FEATURE_UPDATE_TIPS":      ("screen", "Tips about updates", "No private card when a command has changed.", ""),
     "FEATURE_RETURN_CARD":      ("screen", "Welcome back line", "No line about what waits after a day away.", ""),
     "FEATURE_REMIND_ME":        ("screen", "Vote reminders", "No Remind me buttons, no vote DMs. Daily reminders that are on go on.", ""),

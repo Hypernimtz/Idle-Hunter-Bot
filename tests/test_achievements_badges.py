@@ -305,7 +305,7 @@ def test_old_votes_and_ideas_are_counted_once():
 
 def test_the_bot_uploads_its_missing_pictures_itself():
     art = app.looks.own_art("emojis")
-    assert len(art) == 15 and all(k in gd.EMOJI and len(v) < 256_000 for k, v in art.items())
+    assert len(art) >= 16 and "d100" in art and all(k in gd.EMOJI and len(v) < 256_000 for k, v in art.items())
     made = []
 
     class Bot:
@@ -317,7 +317,7 @@ def test_the_bot_uploads_its_missing_pictures_itself():
     real, app.bot, keep = app.bot, Bot(), dict(gd.EMOJI)
     try:
         n = run(app.upload_own_emojis({"badge_tribe_gold"}))
-        assert n == 13 == len(made) and "badge_tribe_gold" not in made
+        assert n == len(art) - 2 == len(made) and "badge_tribe_gold" not in made
         assert gd.badge_emoji("money_maker", 1).startswith("<:badge_money_maker_gold:") and gd.badge_emoji("voter", 2) != ""
     finally:
         app.bot = real
@@ -326,7 +326,7 @@ def test_the_bot_uploads_its_missing_pictures_itself():
 
 def test_the_art_file_holds_what_is_in_assets():
     folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
-    files = {f"{d}/{f}": open(os.path.join(folder, d, f), "rb").read() for d in ("emojis", "banners") for f in os.listdir(os.path.join(folder, d))
+    files = {f"{d}/{f}": open(os.path.join(folder, d, f), "rb").read() for d in ("emojis", "banners", "pictures") for f in os.listdir(os.path.join(folder, d))
              if f.endswith(".png")}
     assert files and app.looks._art_pack() == files, "run python tools/make_art.py"
 

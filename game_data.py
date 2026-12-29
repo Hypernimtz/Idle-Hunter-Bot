@@ -628,6 +628,7 @@ EMOJI = {
     "war_horn":         "📣",
     "haul_wagon":       "🛒",
     "scratch_pad":      "🎫",
+    "d100":             "🔮",
     "bandage":          "🩹",
     "first_aid_kit":    "🧰",
     "regen_tonic":      "🧪",
@@ -6027,6 +6028,84 @@ HEALING_ITEMS["Field Medkit"]["emoji"] = EMOJI.get("potion_bottle") or HEALING_I
 # gem shop for pure time-skips (never power — see ITEM_TRADABLE below).
 # Shop-bought items are never tradable: a level-scaled gold price + /market
 # would let a low-level alt buy cheap and resell to a high-level player.
+# ── The D100 ── One roll every 12 hours until one of 10 numbers breaks it: about 20 rolls, 10 days.
+# It is LOADED and a losing game, on purpose (owner's wish; tests/test_d100.py checks it). The numbers don't have the same
+# chance (d100_weight), and the card says so and shows the real chance of everything: never write "1 in 100" anywhere.
+# Its price is half of what the player's next Prestige costs and all money in it is a share of that price, so the odds are
+# the same for everybody. It is bought with ◈ only, never with gems (people pay real money for those).
+D100_COOLDOWN_H  = 12
+D100_PRICE_SHARE = 0.5
+D100_BREAK       = (4, 13, 22, 31, 44, 49, 58, 66, 77, 94)
+D100_TITLE       = "Natural 100"
+D100_WORST       = (0.10, ("luck", -50, 120))        # a 1: this share of the price is gone, and this boost
+# ((kind, value), its numbers). The numbers are spread out on purpose. The kinds: "money" = share of the price, "boost" =
+# (stat, %, minutes), "crate" = (name, how many), "item" = name, "again" = the next roll is free, "hurt" = HP lost,
+# "late" = hours until the next roll instead of D100_COOLDOWN_H.
+D100_GOOD = (
+    (("money", 0.01), (7, 10, 43, 50, 54, 68, 72)),
+    (("money", 0.03), (5, 9, 12, 37, 86, 89)),
+    (("money", 0.08), (61, 67, 70, 92)),
+    (("money", 0.2), (28,)),
+    (("boost", ("luck", 50, 30)), (39, 52, 60, 65, 96)),
+    (("boost", ("luck", 100, 15)), (8, 34)),
+    (("boost", ("sell", 20, 15)), (2, 19, 29, 48, 73)),
+    (("boost", ("xp", 50, 30)), (15, 32, 51, 76, 98)),
+    (("boost", ("xp", 100, 15)), (64, 82)),
+    (("again", 0), (57, 78, 90)),
+    (("crate", ("Rare Crate", 3)), (16, 23, 62, 85)),
+    (("crate", ("Epic Crate", 2)), (38, 95)),
+    (("crate", ("Legendary Crate", 1)), (21,)),
+    (("item", "Fresh Tracks"), (25, 40)),
+    (("item", "Lucky Hammer"), (33,)),
+    (("item", "Iron Plating"), (93,)),
+    (("item", "Hunter's Stim"), (56,)),
+)
+D100_BAD = (
+    (("boost", ("luck", -50, 60)), (14, 24, 36, 55, 79, 81, 84)),
+    (("boost", ("sell", -20, 30)), (6, 20, 30, 75, 88)),
+    (("boost", ("xp", -50, 60)), (11, 42, 63, 71, 74)),
+    (("money", -0.01), (17, 41, 45, 69, 91, 97, 99)),
+    (("money", -0.03), (47, 53, 80, 83, 87)),
+    (("money", -0.08), (3, 26)),
+    (("hurt", 40), (18, 35, 46)),
+    (("late", 24), (27, 59)),
+)
+_D100_BY_NUMBER = {n: (what, group is D100_GOOD) for group in (D100_GOOD, D100_BAD) for what, numbers in group for n in numbers}
+
+
+def d100_result(n: int) -> tuple[str, object]:
+    """What the number does: ("prestige", 1), ("worst", share), ("break", None) or a pair of D100_GOOD / D100_BAD."""
+    if n == 100:
+        return "prestige", 1
+    if n == 1:
+        return "worst", -D100_WORST[0]
+    if n in D100_BREAK:
+        return "break", None
+    return _D100_BY_NUMBER[n][0]
+
+
+def d100_weight(n: int) -> int:
+    """How often the number comes up in 1,000 rolls."""
+    kind = d100_result(n)[0]
+    return {"prestige": 5, "worst": 9, "break": 5}.get(kind) or (9 if _D100_BY_NUMBER[n][1] else 13)
+
+
+D100_BAG = tuple(n for n in range(1, 101) for _ in range(d100_weight(n)))        # one roll = one number out of this bag
+
+
+def d100_chance(numbers) -> float:
+    return sum(d100_weight(n) for n in numbers) / len(D100_BAG)
+
+
+def d100_return() -> float:
+    """The part of its price that a D100 gives back on average, in money and Prestige (nothing else counted)."""
+    roll = 0.0
+    for n in range(1, 101):
+        kind, val = d100_result(n)
+        roll += d100_chance([n]) * (1 / D100_PRICE_SHARE if kind == "prestige" else val if kind in ("money", "worst") else 0)
+    return roll / d100_chance(D100_BREAK)              # one D100 lasts 1 / (chance to break) rolls
+
+
 ITEM_STACK_CAP = 10   # max copies of any one item a player can hold
 
 # Gift Box: pays out coins 70% of the time (a multiple of crate_value_scale) and otherwise a short
@@ -6054,6 +6133,10 @@ ITEMS = {
     "Scratch Pad": {
         "emoji": "🎫", "tradable": False,
         "description": "A scratch card — 5 of the 12 panels hide a prize, but you only get 3 scratches. A /vote reward.",
+    },
+    "D100": {
+        "emoji": "🔮", "tradable": False,
+        "description": "Roll it once every 12 hours. A 100 gives you a Prestige, 10 numbers break it. It is loaded.",
     },
     "Iron Plating": {
         "emoji": "🛡️", "tradable": True,
@@ -6268,7 +6351,7 @@ ITEM_EMOJI_KEYS = {
     "Scent Lure": "scent_lure", "Fresh Tracks": "fresh_tracks", "Danger Whistle": "danger_whistle", "Rare Bait": "rare_bait",
     "Trail Map": "trail_map", "Weather Vane": "weather_vane", "Forge Coal": "forge_coal",
     "Lucky Hammer": "lucky_hammer", "War Horn": "war_horn", "Haul Wagon": "haul_wagon",
-    "Scratch Pad": "scratch_pad",
+    "Scratch Pad": "scratch_pad", "D100": "d100",
     "Bandage": "bandage", "First Aid Kit": "first_aid_kit", "Field Medkit": "potion_bottle",
     "Regen Tonic": "regen_tonic",
 }

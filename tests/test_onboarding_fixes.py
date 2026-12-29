@@ -789,11 +789,11 @@ def test_the_shop_shows_four_tools_or_items_per_page_and_pages_stop_at_both_ends
     def names(tab):
         panel = app.build_shop_components(U, tab)
         assert len(_md(panel)) < 4000
-        buys = [c["accessory"]["custom_id"].split(":")[2] for c in panel[0]["components"] if c["type"] == 9]
+        buys = ["D100" if c["accessory"]["custom_id"].startswith("d100:") else c["accessory"]["custom_id"].split(":")[2] for c in panel[0]["components"] if c["type"] == 9]
         assert 0 < len(buys) <= app.SHOP_PER_PAGE
         return buys
 
-    everything = [*gd.ITEM_GOLD_SHOP, *gd.ITEM_GEM_SHOP]
+    everything = [*gd.ITEM_GOLD_SHOP, *gd.ITEM_GEM_SHOP, "D100"]
     got = names("items")
     press("item_prev")
     assert names("items") == got                                                   # already on the first page
