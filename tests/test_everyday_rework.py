@@ -176,6 +176,31 @@ def test_lottery_quick_buy_is_one_purchase_per_click_and_never_overdraws():
     assert "Hunt and sell first" in _fits(app.build_lottery_components(U))
 
 
+def test_the_new_year_letter_opens_at_midnight_and_is_new_once():
+    import datetime as dt
+    d = _fresh(level=50, money=0)
+    at = lambda *a: dt.datetime(*a, tzinfo=dt.timezone.utc).timestamp()
+    real, clock = app.ED.letter_now, [0]
+    app.ED.letter_now = lambda ts: real(clock[0])
+    saved, app.DEV_MAIL = app.DEV_MAIL, ""
+    try:
+        clock[0] = at(2026, 12, 31, 23, 59, 59)
+        assert not app.has_unread_mail(U) and "New Year" not in _fits(app.build_mail_components(U))
+        clock[0] = at(2027, 1, 1)
+        assert app.has_unread_mail(U) and app.has_new_mail_notice(U)
+        for app.DEV_MAIL in ("", "News " * 900):                       # with the longest news Discord takes
+            d["letter_read"] = None
+            txt = _fits(app.build_mail_components(U))
+            assert "Happy New Year!" in txt and "**1** new" in txt or app.DEV_MAIL and "**2** new" in txt
+            assert "See you out there" in txt
+        app.DEV_MAIL = ""
+        assert not app.has_unread_mail(U) and "Happy New Year!" in _fits(app.build_mail_components(U))      # read, and still there
+        clock[0] = at(2027, 1, 15)
+        assert "empty" in _fits(app.build_mail_components(U))
+    finally:
+        app.ED.letter_now, app.DEV_MAIL = real, saved
+
+
 def test_mail_is_one_inbox_and_decline_really_declines():
     d = _fresh(level=50, money=0)
     td = tt._mk_tribe("Wolves", V)

@@ -8379,10 +8379,19 @@ def has_unread_mail(user_id: str) -> bool:
         return True
     if DEV_MAIL and d.get("mail_dev_content_read", "") != DEV_MAIL:
         return True
-    return False
+    return letter_new(user_id) is not None
+
+
+def letter_new(user_id: str) -> dict | None:
+    """The letter (ED.LETTERS) that is in every mailbox now and that this player didn't read yet."""
+    x = ED.letter_now(time.time())
+    return x if x and data[user_id].get("letter_read") != x["key"] else None
 
 def has_new_mail_notice(user_id: str) -> bool:
     d = data[user_id]
+    letter = letter_new(user_id)
+    if letter and d.get("letter_seen") != letter["key"]:
+        return True
     if DEV_MAIL and d.get("mail_dev_content_read", "") != DEV_MAIL \
             and d.get("mail_dev_notice_seen", "") != DEV_MAIL:
         return True
@@ -9036,6 +9045,8 @@ async def maybe_send_mail_notification(interaction: discord.Interaction, user_id
     d = data[user_id]
     if DEV_MAIL and d.get("mail_dev_content_read", "") != DEV_MAIL:
         d["mail_dev_notice_seen"] = DEV_MAIL
+    if letter_new(user_id):
+        d["letter_seen"] = letter_new(user_id)["key"]
     tribe_inv = d.get("tribe_inv")
     if tribe_inv and not d.get("tribe_inv_read", False):
         d["tribe_inv_notice_seen"] = tribe_inv
@@ -21981,7 +21992,8 @@ def build_mail_components(user_id: str, tab: str = "", mark_read: bool = True, p
     unread = sum(1 for g in gifts if not g.get("read", False))
     tribe = d.get("tribe_inv") if d.get("tribe_inv") in tribe_data else None
     dev_new = bool(DEV_MAIL) and d.get("mail_dev_content_read", "") != DEV_MAIL
-    unread += int(dev_new) + int(bool(tribe) and not d.get("tribe_inv_read", False))
+    letter, letter_is_new = ED.letter_now(time.time()), letter_new(user_id) is not None
+    unread += int(letter_is_new) + int(dev_new) + int(bool(tribe) and not d.get("tribe_inv_read", False))
     if tribe:
         td = tribe_data[tribe]
         mine = d.get("tribe")
@@ -21992,6 +22004,8 @@ def build_mail_components(user_id: str, tab: str = "", mark_read: bool = True, p
              + (f"\n-# Leave **{mine}** first if you want to join." if mine else "")},
             {"type": 1, "components": ([] if mine else [_mbtn("Join tribe", f"mail:tribe:accept:{user_id}", "check_mark", 3)])
              + [_mbtn("Decline", f"mail:tribe:decline:{user_id}")]}])
+    if letter:
+        blocks.append([{"type": 10, "content": f"{new if letter_is_new else ''}{letter['icon']} **{letter['title']}**\n{letter['text']}"}])
     if DEV_MAIL:
         blocks.append([{"type": 10, "content": f"{new if dev_new else ''}{emoji('announcement')} **From the developers**\n{_clip(DEV_MAIL, 3900)}"}])
         dev_text = blocks[-1][0]
@@ -22015,6 +22029,9 @@ def build_mail_components(user_id: str, tab: str = "", mark_read: bool = True, p
                                                             [_mbtn("Delete all", f"mail:gifts:ask:{user_id}", "trash")])]}])
     if DEV_MAIL and _panel_text_len(blocks) > 3600:                      # Discord takes 4,000 characters in all
         dev_text["content"] = _clip(dev_text["content"], max(300, 3600 - _panel_text_len(blocks) + len(dev_text["content"])))
+    if mark_read and letter_is_new:
+        d["letter_read"] = letter["key"]
+        mark_user_dirty(user_id)
     if mark_read and (tribe or dev_new):
         if tribe:
             d["tribe_inv_read"] = True

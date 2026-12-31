@@ -599,6 +599,24 @@ def _coming_year() -> int:
 
 NEW_YEAR = _coming_year()          # in the names of the New Year titles. In January it is still the year that just began.
 
+# Letters for every mailbox. One opens by itself at its time and stays until the second one. The owner approves every text.
+LETTERS = [
+    {"key": "newyear2027", "icon": "🎆", "title": "Happy New Year!", "from": (2027, 1, 1), "until": (2027, 1, 15), "text": (
+        "Thanks for hunting with us this year.\n\n"
+        "It wasn't always smooth. The bot was offline for a long time in the summer, and later our Raspberry Pi broke too. "
+        "You came back anyway. That was really nice to see.\n\n"
+        "We wish you a good 2027. Stay healthy, spend time with people you like, and go to bed on time at least once.\n\n"
+        "And if Bigfoot eats your boot again, that's not our fault.\n\n"
+        "See you out there,\nIdle Hunter")},
+]
+
+
+def letter_now(ts: float) -> dict | None:
+    """The letter that is in the mailboxes at the time `ts` (UTC)."""
+    at = lambda ymd: _dt.datetime(*ymd, tzinfo=_dt.timezone.utc).timestamp()
+    return next((x for x in LETTERS if x["text"] and at(x["from"]) <= ts < at(x["until"])), None)
+
+
 HOLIDAY_SPECS = {
 "christmas": {
     "key": "christmas", "name": "Christmas in the Wilds", "emoji": "🎄", "icon": "badge_event_christmas", "kind": "quest", "mech": "holiday",
