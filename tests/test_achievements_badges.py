@@ -61,6 +61,26 @@ def _set_gamble(d, stat_value):
         d["stats"][gd.BADGES[badge]["stat"]] = stat_value
 
 
+def test_the_2026_badge_is_for_everybody_who_was_here_on_that_day():
+    import datetime as dt
+    key, a, b = app.YEAR_BADGE
+    at = lambda *x: dt.datetime(*x, tzinfo=dt.timezone.utc).timestamp()
+    assert (a, b) == (at(2026, 12, 31), at(2027, 1, 1)) and f"badge_{key}" in app.looks.own_art("emojis")
+    d = tt._mk_user(U)
+    d["special_badges"], d["inbox"] = [], []
+    app.track_play_time(U, a - 1)
+    assert not d["special_badges"]
+    app.track_play_time(U, a + 5)
+    app.track_play_time(U, b - 1)
+    assert d["special_badges"] == [key] and len(d["inbox"]) == 1 and "2026 Anniversary" in d["inbox"][0]["t"]
+    d["special_badges"] = []
+    app.track_play_time(U, b)
+    assert not d["special_badges"]                                       # too late
+    d["stats"]["last_active_ts"] = a + 60                                # was here before the update came
+    assert app.year_badge_backfill() == 1 and d["special_badges"] == [key] and app.year_badge_backfill() == 0
+    assert "2026 Anniversary" in json.dumps(app.build_badges_components(U), ensure_ascii=False)
+
+
 def test_game_master_gold_needs_all_five_gambling_badges_at_gold():
     tt._reset()
     d = tt._mk_user(U, level=100)

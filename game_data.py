@@ -4687,7 +4687,7 @@ for _b in ("myth_hunter", "money_maker", "master_trapper", "voter", "idea_giver"
     EMOJI.setdefault(f"badge_{_b}_gold", "🥇")
     EMOJI.setdefault(f"badge_{_b}_plat", "🏆")
 EMOJI.update({k: EMOJI.get(k, v) for k, v in {"badge_tribe_bronze": "🥉", "badge_tribe_gold": "🥇", "badge_tribe_plat": "🏆",
-                                             "badge_field_researcher": "🔎", "badge_playerxover9000": "👑"}.items()})
+                                             "badge_field_researcher": "🔎", "badge_year_2026": "🎉", "badge_playerxover9000": "👑"}.items()})
 
 # The five gambling badges that Game Master is built from.
 GAMBLING_BADGES = ("bj_dealer", "cf_tosser", "rl_spinner", "slots_machine", "rps_npc")
@@ -4710,6 +4710,8 @@ SPECIAL_BADGES = {
                          "blurb": "Helped to build the game: tests, bug reports and ideas."},
     "playerxover9000":  {"label": "Playerxover9000", "abbr": "9K", "emoji": "badge_playerxover9000",
                          "blurb": "One of a kind. It was made for one hunter."},
+    "year_2026":        {"label": "2026 Anniversary", "abbr": "26", "emoji": "badge_year_2026",
+                         "blurb": "Was here on the last day of 2026."},
     # Follows from the player's own tribe (app.tribe_badge_tier): nobody hands it out, and it goes when they leave.
     "tribe_member":     {"label": "Tribe Member", "abbr": "TRB", "emoji": "badge_tribe_bronze",
                          "tiers": ("badge_tribe_bronze", "badge_tribe_gold", "badge_tribe_plat"),

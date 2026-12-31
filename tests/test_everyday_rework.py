@@ -195,6 +195,22 @@ def test_the_new_year_letter_opens_at_midnight_and_is_new_once():
             assert "See you out there" in txt
         app.DEV_MAIL = ""
         assert not app.has_unread_mail(U) and "Happy New Year!" in _fits(app.build_mail_components(U))      # read, and still there
+        # the gift: after 20 hunts, once, also with a double click
+        d["stats"]["lifetime_hunts"], cid = 19, f"mail:letter:newyear2027:{U}"
+        assert "Hunt 1 more time to open your gift" in _fits(app.build_mail_components(U))
+        assert "Your own numbers" not in _fits(app.build_mail_components(U)) and "{" not in app.letter_text(U, real(clock[0]))
+        d["crate_inv"], d["items"], d["money"] = {}, {}, 0
+        with tr.Harness() as h:
+            run(tr._click(U, cid))
+            assert not d["crate_inv"] and not d["items"] and not d["money"]
+            d["stats"]["lifetime_hunts"] = 20
+            assert "Open your gift" in _fits(app.build_mail_components(U))
+            run(tr._click(V, cid))                                      # not your gift
+            assert not d["crate_inv"]
+            run(tr._double_click(U, cid))
+        assert d["crate_inv"] == {"Epic Crate": 1} and d["items"] == {"Dragon Egg": 1, "Golden Apple": 1} and d["money"] == 2027
+        txt = _fits(app.build_mail_components(U))
+        assert "**20** hunts" in txt and "You opened your gift" in txt and "1 Dragon Egg" in txt and "◈ 2,027" in txt and "Open your gift" not in txt
         clock[0] = at(2027, 1, 15)
         assert "empty" in _fits(app.build_mail_components(U))
     finally:

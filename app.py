@@ -8387,6 +8387,43 @@ def letter_new(user_id: str) -> dict | None:
     x = ED.letter_now(time.time())
     return x if x and data[user_id].get("letter_read") != x["key"] else None
 
+def letter_gift_text(letter: dict) -> str:
+    """What is in the letter's box, with the signs of the things."""
+    return " · ".join(f"◈ {g['amount']:,}" if g["type"] == "money" else
+                      f"{(CRATE_TIERS if g['type'] == 'crate' else ITEMS)[g['name']]['emoji']} {g['qty']} {g['name']}"
+                      for g in letter["gifts"])
+
+
+def letter_text(user_id: str, letter: dict) -> str:
+    """The letter for this player: {numbers} becomes what they did so far, or nothing for somebody new."""
+    hunts, animals = int(data[user_id].get("stats", {}).get("lifetime_hunts", 0) or 0), lifetime_caught(user_id)
+    line = f"Your own numbers so far: **{hunts:,}** hunts and **{animals:,}** animals. Not bad.\n\n" if hunts >= 20 else ""
+    return letter["text"].replace("{numbers}", line)
+
+
+def letter_gift_block(user_id: str, letter: dict) -> dict | None:
+    """The button that opens the letter's gift, or what was in it."""
+    if not letter.get("gifts"):
+        return None
+    if data[user_id].get("letter_gift") == letter["key"]:
+        return {"type": 10, "content": f"{emoji('gift')} You opened your gift: {letter_gift_text(letter)}"}
+    left = letter["gift_hunts"] - data[user_id].get("stats", {}).get("lifetime_hunts", 0)
+    return {"type": 1, "components": [_mbtn("Open your gift" if left <= 0 else f"Hunt {left} more time{'s' if left != 1 else ''} to open your gift",
+                                            f"mail:letter:{letter['key']}:{user_id}", "gift", 3, disabled=left > 0)]}
+
+
+def letter_gift_open(user_id: str, key: str) -> None:
+    """Hand out the letter's gift, once. Only inside user_transaction."""
+    letter, d = ED.letter_now(time.time()), data[user_id]
+    if (not letter or letter["key"] != key or not letter.get("gifts") or d.get("letter_gift") == key
+            or d.get("stats", {}).get("lifetime_hunts", 0) < letter["gift_hunts"]):
+        return
+    d["letter_gift"] = key
+    for g in letter["gifts"]:
+        _apply_reward_simple(user_id, g, "new year gift")
+    mark_user_dirty(user_id)
+
+
 def has_new_mail_notice(user_id: str) -> bool:
     d = data[user_id]
     letter = letter_new(user_id)
@@ -22005,7 +22042,8 @@ def build_mail_components(user_id: str, tab: str = "", mark_read: bool = True, p
             {"type": 1, "components": ([] if mine else [_mbtn("Join tribe", f"mail:tribe:accept:{user_id}", "check_mark", 3)])
              + [_mbtn("Decline", f"mail:tribe:decline:{user_id}")]}])
     if letter:
-        blocks.append([{"type": 10, "content": f"{new if letter_is_new else ''}{letter['icon']} **{letter['title']}**\n{letter['text']}"}])
+        blocks.append([{"type": 10, "content": f"{new if letter_is_new else ''}{letter['icon']} **{letter['title']}**\n{letter_text(user_id, letter)}"},
+                       *filter(None, [letter_gift_block(user_id, letter)])])
     if DEV_MAIL:
         blocks.append([{"type": 10, "content": f"{new if dev_new else ''}{emoji('announcement')} **From the developers**\n{_clip(DEV_MAIL, 3900)}"}])
         dev_text = blocks[-1][0]
@@ -23683,9 +23721,30 @@ PLAY_SESSION_GAP_SEC = 5 * 60          # a longer pause than this is a break, no
 PLAY_TIME_SINCE = "Dec 5, 2026"        # when counting began (older play was never recorded)
 
 
+# Everybody who uses a command or a button on this day (UTC) gets this badge: (badge, first second, first second after it)
+YEAR_BADGE = ("year_2026", 1798675200, 1798761600)
+
+
+def year_badge(user_id: str, ts: float) -> bool:
+    """The player was here at `ts`. Gives the badge of the day, once, with a private note. True = it is new."""
+    key, start, end = YEAR_BADGE
+    if not start <= ts < end or not _grant_special_badge(user_id, key):
+        return False
+    notify_player(user_id, f"{badge_emoji(key, 1)} You get the **{SPECIAL_BADGES[key]['label']}** badge for being here on the last day of 2026. "
+                           "See it in `/progression` → Badges.")
+    mark_user_dirty(user_id)
+    return True
+
+
+def year_badge_backfill() -> int:
+    """At the start: players who were on that day before the bot knew the badge."""
+    return sum(year_badge(uid, float((d.get("stats") or {}).get("last_active_ts", 0) or 0)) for uid, d in list(data.items()))
+
+
 def track_play_time(user_id: str, now: float | None = None) -> None:
     st = data[user_id].setdefault("stats", {})
     now = time.time() if now is None else now
+    year_badge(user_id, now)
     gap = now - float(st.get("last_active_ts", 0) or 0)
     if 0 < gap <= PLAY_SESSION_GAP_SEC:
         st["play_seconds"] = float(st.get("play_seconds", 0) or 0) + gap
@@ -27263,6 +27322,12 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 if tab == "dev" and DEV_MAIL:
                     data[owner_id]["mail_dev_content_read"] = DEV_MAIL
             await smart_update_v2(interaction, build_mail_components(owner_id, tab))
+            return
+
+        if parts[1] == "letter":
+            async with user_transaction(owner_id):
+                letter_gift_open(owner_id, parts[2])
+            await smart_update_v2(interaction, build_mail_components(owner_id))
             return
 
         if parts[1] == "gift_toggle":
@@ -42650,6 +42715,7 @@ async def on_ready():
         bot.loop.create_task(_username_backfill_sweep())
 
     asyncio.ensure_future(fill_badge_counts())
+    print(f"🎉 Year badge for {year_badge_backfill()} players who were here before.")
 
     # Changelog entries shipped with this deploy (idempotent — keyed, so a reconnect
     # or restart never posts the same one twice).
