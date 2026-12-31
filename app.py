@@ -8394,11 +8394,39 @@ def letter_gift_text(letter: dict) -> str:
                       for g in letter["gifts"])
 
 
+def letter_moments(user_id: str) -> str:
+    """The part of a letter that is about this player: their numbers and up to five best moments. Only what really happened."""
+    d, st = data[user_id], data[user_id].get("stats") or {}
+    num = lambda n: _short_num(n) if n >= 10 ** 6 else f"{n:,}"
+    hunts, days = int(st.get("lifetime_hunts", 0) or 0), int(st.get("active_days", 0) or 0)
+    if hunts < 20:
+        return "You only just started, so your best moments are still to come. We can't wait to see them.\n\n"
+    lines = [f"**You so far:** {num(hunts)} hunts · {num(lifetime_caught(user_id))} animals" + (f" · {days:,} days of hunting" if days > 1 else "")]
+    best, moments = best_ever(user_id), []
+    animal, worth = best["catch"]
+    if animal in ANIMAL_DATA:
+        moments.append(f"{animal_emoji(animal)} Your best catch: **{animal}**, worth ◈ {_short_num(worth)}")
+    beaten = {n: e for n, e in (d.get("myth_record") or {}).items() if e.get("kills", 0) > 0}
+    if beaten:
+        name, e = min(beaten.items(), key=lambda kv: kv[1].get("first_kill_ts", 0) or 9e12)
+        when = f" on <t:{int(e['first_kill_ts'])}:D>" if (e.get("first_kill_ts") or 0) > 1.6e9 else ""
+        moments.append(f"{emoji('ghost')} " + (f"You beat **{name}**{when}" if len(beaten) == 1 else
+                                               f"Your first Mythical was **{name}**{when}. By now you beat {len(beaten)} of {len(MYTHIC_CREATURES)}"))
+    if (won := int(st.get("animal_fights_won", 0) or 0)) >= 5:
+        moments.append(f"{emoji('crossed_swords')} You won {won:,} fights against dangerous animals")
+    if (streak := int(d.get("best_daily_streak", 0) or 0)) >= 3:
+        moments.append(f"{emoji('fire')} You came back {streak:,} days in a row")
+    if d.get("prestige", 0):
+        moments.append(f"{emoji('sparkles')} You made it to Prestige {d['prestige']:,}")
+    elif best["level"] >= 10:
+        moments.append(f"{emoji('sparkles')} You made it to level {best['level']:,}")
+    if moments:
+        lines += ["", "**Some of your best moments:**", *moments]
+    return "\n".join(lines) + "\n\nNot bad at all. We hope you keep it up in 2027.\n\n"
+
+
 def letter_text(user_id: str, letter: dict) -> str:
-    """The letter for this player: {numbers} becomes what they did so far, or nothing for somebody new."""
-    hunts, animals = int(data[user_id].get("stats", {}).get("lifetime_hunts", 0) or 0), lifetime_caught(user_id)
-    line = f"Your own numbers so far: **{hunts:,}** hunts and **{animals:,}** animals. Not bad.\n\n" if hunts >= 20 else ""
-    return letter["text"].replace("{numbers}", line)
+    return letter["text"].replace("{moments}", letter_moments(user_id))
 
 
 def letter_gift_block(user_id: str, letter: dict) -> dict | None:

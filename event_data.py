@@ -599,22 +599,19 @@ def _coming_year() -> int:
 
 NEW_YEAR = _coming_year()          # in the names of the New Year titles. In January it is still the year that just began.
 
-# Letters for every mailbox. One opens by itself at its time and stays until the second one. The owner approves every text.
+# Letters for every mailbox. One opens by itself at its time and stays until the second one. The owner approves every text:
+# without "approved" nobody sees it. {moments} = the player's own numbers and best moments (app.letter_moments).
 LETTERS = [
-    {"key": "newyear2027", "icon": "🎆", "title": "Happy New Year!", "from": (2027, 1, 1), "until": (2027, 1, 15),
+    {"key": "newyear2027", "approved": False, "icon": "🎆", "title": "Happy New Year!", "from": (2027, 1, 1), "until": (2027, 1, 15),
      "gifts": [{"type": "crate", "name": "Epic Crate", "qty": 1}, {"type": "item", "name": "Dragon Egg", "qty": 1},
                {"type": "item", "name": "Golden Apple", "qty": 1}, {"type": "money", "amount": 2027}],
      "gift_hunts": 20,            # so many hunts first: a pile of fresh accounts gets nothing
      "text": (
         "Thanks for hunting with us this year.\n\n"
-        "2026 wasn't always smooth. The bot was offline for a long time in the summer, and later our Raspberry Pi broke too. "
-        "Some updates also broke things that worked fine the day before. You told us, we fixed it, and you came back anyway. "
-        "That was really nice to see.\n\n"
-        "And it was a good year too. People who never met before are in the same tribe now. Somebody out there has beaten Bigfoot, "
-        "and somebody else only ever met him once and lost a boot. A lot of what is new in the game started as an idea from one of you.\n\n"
-        "{numbers}"
-        "Now it starts again. We don't know everything that comes in 2027, but we do know we want to keep going, and we hope you are there for it.\n\n"
-        "So have a good new year. Stay healthy, spend time with people you like, and go to bed on time at least once.\n\n"
+        "It wasn't always smooth. The bot was offline for a long time in the summer, and later our Raspberry Pi broke too. "
+        "You came back anyway. That was really nice to see.\n\n"
+        "{moments}"
+        "We wish you a good 2027. Stay healthy, spend time with people you like, and go to bed on time at least once.\n\n"
         "And if Bigfoot eats your boot again, that's not our fault.\n\n"
         "We put a small gift in here for you.\n\n"
         "See you out there,\nIdle Hunter")},
@@ -624,7 +621,7 @@ LETTERS = [
 def letter_now(ts: float) -> dict | None:
     """The letter that is in the mailboxes at the time `ts` (UTC)."""
     at = lambda ymd: _dt.datetime(*ymd, tzinfo=_dt.timezone.utc).timestamp()
-    return next((x for x in LETTERS if x["text"] and at(x["from"]) <= ts < at(x["until"])), None)
+    return next((x for x in LETTERS if x["approved"] and at(x["from"]) <= ts < at(x["until"])), None)
 
 
 HOLIDAY_SPECS = {

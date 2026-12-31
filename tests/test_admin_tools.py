@@ -246,7 +246,7 @@ def test_the_vote_reminder_setting_comes_and_goes():
 
 # ── how it goes, errors, who uses what ────────────────────────
 
-NOW = 1_800_000_000 // 86400 * 86400 + 10 * 3600             # 10:00 UTC on some day
+NOW = 1_900_000_000 // 86400 * 86400 + 10 * 3600             # 10:00 UTC on some day in 2030, far from the real one
 
 
 def _ev(uid, event, days, hour=5):

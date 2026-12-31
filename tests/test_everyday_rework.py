@@ -182,6 +182,11 @@ def test_the_new_year_letter_opens_at_midnight_and_is_new_once():
     at = lambda *a: dt.datetime(*a, tzinfo=dt.timezone.utc).timestamp()
     real, clock = app.ED.letter_now, [0]
     app.ED.letter_now = lambda ts: real(clock[0])
+    letter = app.ED.LETTERS[0]
+    was, letter["approved"] = letter["approved"], False
+    clock[0] = at(2027, 1, 1)
+    assert not app.has_unread_mail(U) and real(clock[0]) is None       # nobody sees a text the owner didn't approve
+    letter["approved"] = True
     saved, app.DEV_MAIL = app.DEV_MAIL, ""
     try:
         clock[0] = at(2026, 12, 31, 23, 59, 59)
@@ -198,7 +203,7 @@ def test_the_new_year_letter_opens_at_midnight_and_is_new_once():
         # the gift: after 20 hunts, once, also with a double click
         d["stats"]["lifetime_hunts"], cid = 19, f"mail:letter:newyear2027:{U}"
         assert "Hunt 1 more time to open your gift" in _fits(app.build_mail_components(U))
-        assert "Your own numbers" not in _fits(app.build_mail_components(U)) and "{" not in app.letter_text(U, real(clock[0]))
+        assert "You only just started" in _fits(app.build_mail_components(U)) and "{" not in app.letter_text(U, real(clock[0]))
         d["crate_inv"], d["items"], d["money"] = {}, {}, 0
         with tr.Harness() as h:
             run(tr._click(U, cid))
@@ -210,11 +215,23 @@ def test_the_new_year_letter_opens_at_midnight_and_is_new_once():
             run(tr._double_click(U, cid))
         assert d["crate_inv"] == {"Epic Crate": 1} and d["items"] == {"Dragon Egg": 1, "Golden Apple": 1} and d["money"] == 2027
         txt = _fits(app.build_mail_components(U))
-        assert "**20** hunts" in txt and "You opened your gift" in txt and "1 Dragon Egg" in txt and "◈ 2,027" in txt and "Open your gift" not in txt
+        assert "20 hunts" in txt and "keep it up in 2027" in txt and "You opened your gift" in txt and "1 Dragon Egg" in txt and "◈ 2,027" in txt and "Open your gift" not in txt
+        # best moments: what really happened, and nothing else
+        assert "Mythical" not in app.letter_moments(U) and "days in a row" not in app.letter_moments(U)
+        d["myth_record"] = {"Mothman": {"kills": 2, "first_kill_ts": 1_796_000_000}, "Bigfoot": {"kills": 1, "first_kill_ts": 1_795_000_000},
+                            "Yeti": {"kills": 0, "first_kill_ts": 1}}
+        d["best_daily_streak"], d["prestige"], d["stats"]["animal_fights_won"], d["stats"]["active_days"] = 41, 2, 1300, 60
+        d["record"] = {"Rabbit": {"best": 5, "count": 9}, "Red Fox": {"best": 9_000, "count": 1}}
+        d["best_ever"], app.DEV_MAIL = {}, "News " * 900
+        txt = _fits(app.build_mail_components(U))
+        for part in ("**Red Fox**, worth ◈ 9", "first Mythical was **Bigfoot** on <t:1795000000:D>", "beat 2 of 34", "1,300 fights", "41 days in a row",
+                     "Prestige 2", "60 days of hunting", "See you out there"):
+            assert part in txt, part
+        app.DEV_MAIL = ""
         clock[0] = at(2027, 1, 15)
         assert "empty" in _fits(app.build_mail_components(U))
     finally:
-        app.ED.letter_now, app.DEV_MAIL = real, saved
+        app.ED.letter_now, app.DEV_MAIL, letter["approved"] = real, saved, was
 
 
 def test_mail_is_one_inbox_and_decline_really_declines():
