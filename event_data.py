@@ -602,7 +602,7 @@ NEW_YEAR = _coming_year()          # in the names of the New Year titles. In Jan
 # Letters for every mailbox. One opens by itself at its time and stays until the second one. The owner approves every text:
 # without "approved" nobody sees it. {moments} = the player's own numbers and best moments (app.letter_moments).
 LETTERS = [
-    {"key": "newyear2027", "approved": False, "icon": "🎆", "title": "Happy New Year!", "from": (2027, 1, 1), "until": (2027, 1, 15),
+    {"key": "newyear2027", "approved": False, "recap": True, "icon": "🎆", "title": "Happy New Year!", "from": (2027, 1, 1), "until": (2027, 1, 15),
      "gifts": [{"type": "crate", "name": "Epic Crate", "qty": 1}, {"type": "item", "name": "Dragon Egg", "qty": 1},
                {"type": "item", "name": "Golden Apple", "qty": 1}, {"type": "money", "amount": 2027}],
      "gift_hunts": 20,            # so many hunts first: a pile of fresh accounts gets nothing

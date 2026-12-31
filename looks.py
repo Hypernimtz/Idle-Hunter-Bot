@@ -904,13 +904,13 @@ def _pix_banner(key: str):
 
 
 @functools.lru_cache(maxsize=4)
-def _pix_frame(key: str):
-    fr = _frame(key, CARD_W, CARD_H)
+def _pix_frame(key: str, high: int = CARD_H):
+    fr = _frame(key, CARD_W, high)
     if fr is None:
         return None
-    fr = fr.resize((CARD_W // PIX, CARD_H // PIX), Image.Resampling.BOX)
+    fr = fr.resize((CARD_W // PIX, high // PIX), Image.Resampling.BOX)
     fr.putalpha(fr.getchannel("A").point(lambda v: 255 if v > 110 else 0))
-    return fr.resize((CARD_W, CARD_H), Image.Resampling.NEAREST)
+    return fr.resize((CARD_W, high), Image.Resampling.NEAREST)
 
 
 def _line(d, x: float, y: float, text: str, width: float, sizes, fill, shadow=None, side: str = "l", spare: str = "") -> int:
@@ -1240,6 +1240,78 @@ def fireworks_png(p: dict, art=None) -> bytes:
         d.rectangle([x, 77, x + 2, 79], fill=(236, 200, 168))
         d.rectangle([x, 76, x + 2, 76], fill=_mix(c, (0, 0, 0), .4))
     return _png(im.resize((HOL_W * HOL_K, HOL_H * HOL_K), Image.Resampling.NEAREST))
+
+
+RECAP_H = 620
+
+
+def recap_png(p: dict, art=None, catch=None, fav=None, badge=None) -> bytes:
+    """A player's year in the style of the profile card. p: year, name, spare, style, frame, tag ("LEVEL 50"), stats [(number, word), ...] at
+    most 4, catch (name, worth), fav (name, words), more [(number, word), ...] at most 3. art: the player's own Discord picture,
+    catch / fav: the art of the two animals, badge: a small picture for the top."""
+    w, h, top, night = CARD_W, RECAP_H - (0 if p.get("more") else 92), 176, (12, 14, 20)
+    back, box, ink, soft, hot = (_rgb(c) for c in ((LOOKS.get(p.get("style")) or {}).get("colors") or LOOKS["night"]["colors"]))
+    im = Image.new("RGB", (w, h), back)
+    rnd = random.Random(26)
+    sky, d = _night("070A22", "3A2F78", rnd, 70)                              # the last night of the year
+    d.polygon(_ridge(rnd, HOL_W, 33, 7, 1.7) + [(HOL_W + 40, HOL_H), (-20, HOL_H)], fill=(22, 24, 58))
+    for x, y, r, c in ((59, 9, 6, "red"), (50, 25, 4, "blue"), (13, 7, 5, "gold"), *(() if badge is not None else ((147, 9, 6, "green"), (141, 25, 4, "gold")))):
+        _burst(d, x, y, r, _rgb(HOL_COLORS[c]), 0)
+    im.paste(sky.resize((w, HOL_H * HOL_K), Image.Resampling.NEAREST).crop((0, 0, w, top)), (0, 0))
+    d = ImageDraw.Draw(im, "RGBA")
+    d.rectangle([0, top - 4, w, top + 7], fill=night)
+    d.rectangle([0, top, w, top + 3], fill=hot)
+    left = 232
+    mid = (left + w - 32) // 2
+    for text, k, y, c in ((str(p.get("year", "")), 12, 26, (255, 214, 96)), ("YEAR RECAP", 4, 124, (244, 246, 251))):
+        _pix(d, mid - _pix_w(text, k) // 2, y, text, k, c, (92, 44, 20) if k > 4 else night)
+    if badge is not None:
+        s = badge.convert("RGBA").resize((96, 96), Image.Resampling.LANCZOS)
+        im.paste(s, (w - 32 - 96, 40), s)
+    x0, y0, side = 32, top - 92, 176
+    _block(d, x0, y0, x0 + side, y0 + side, hot, night)
+    _block(d, x0 + 8, y0 + 8, x0 + side - 8, y0 + side - 8, box, night)
+    if art is not None:
+        q = min(art.size)
+        pic = art.convert("RGBA").crop(((art.width - q) // 2, (art.height - q) // 2, (art.width + q) // 2, (art.height + q) // 2))
+        pic = Image.alpha_composite(Image.new("RGBA", pic.size, box + (255,)), pic).convert("RGB").resize((40, 40), Image.Resampling.BOX)
+        im.paste(pic.quantize(40, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE).convert("RGB").resize((160, 160), Image.Resampling.NEAREST), (x0 + 8, y0 + 8))
+    else:
+        _sign(d, x0 + side // 2 - 45, y0 + side // 2 - 35, "paw", 10, soft)
+    tag = _plain(p.get("tag", "")) or "HUNTER"
+    tw = _pix_w(tag, 3) + 24
+    _tag(d, w - 32 - tw, top + 24, tag, hot, night if sum(hot) > 330 else (255, 255, 255))
+    _line(d, left, top + 44, p.get("name") or "A hunter", w - 32 - tw - 20 - left, (5, 4, 3), ink, night if sum(back) < 380 else None, spare=p.get("spare", ""))
+
+    def tiles(stats, y0, y1):
+        n, x = max(1, len(stats)), 32
+        bw = (w - 64 - 12 * (n - 1)) // n
+        for num, word in stats:
+            _block(d, x, y0, x + bw, y1, box, night)
+            _line(d, x + bw // 2, y0 + 32, num, bw - 24, (5, 4, 3, 2), ink, side="m")
+            _line(d, x + bw // 2, y0 + 62, word, bw - 16, (2,), soft, side="m")
+            x += bw + 12
+    tiles(p.get("stats", ())[:4], top + 100, top + 180)
+    pair = [(t, p[k], a) for t, k, a in (("BEST CATCH", "catch", catch), ("FAVORITE ANIMAL", "fav", fav)) if p.get(k)]
+    x, y0, y1 = 32, top + 194, top + 314
+    for t, (name, words), a in pair:
+        bw = (w - 64 - 12 * (len(pair) - 1)) // len(pair)
+        _block(d, x, y0, x + bw, y1, box, night)
+        tx = x + 20
+        if a is not None:
+            pic = _pix_art(a, 96)
+            im.paste(pic, (x + 62 - pic.width // 2, (y0 + y1 - pic.height) // 2), pic)
+            tx = x + 124
+        _pix(d, tx, y0 + 22, t, 2, hot, None)
+        _line(d, tx, y0 + 60, name, x + bw - 16 - tx, (3, 2), ink)
+        _line(d, tx, y0 + 94, words, x + bw - 16 - tx, (2,), soft)
+        x += bw + 12
+    if p.get("more"):
+        tiles(p["more"][:3], top + 328, top + 408)
+    fr = _pix_frame(p.get("frame", "none"), h)
+    if fr is not None:
+        im.paste(fr, (0, 0), fr)
+    return _png(im)
 
 
 def snow_on(im) -> None:

@@ -8394,32 +8394,63 @@ def letter_gift_text(letter: dict) -> str:
                       for g in letter["gifts"])
 
 
+RECAP = (2026, 1798761600, 1800000000)          # the year, its end, and when nobody needs the numbers any more (the letter is gone then)
+
+
+def recap_facts(user_id: str) -> dict:
+    """The player's numbers and best moments as they are now. The bot is from 2026, so all of it is this one year."""
+    d, st = data[user_id], data[user_id].get("stats") or {}
+    beaten = {n: int(e.get("first_kill_ts") or 0) for n, e in (d.get("myth_record") or {}).items() if e.get("kills", 0) > 0}
+    best, g = best_ever(user_id), guide_completion(user_id)
+    rec = {a: int(e.get("count", 0)) for a, e in (d.get("record") or {}).items() if a in ANIMAL_DATA}
+    fav = max(rec, key=rec.get) if rec else ""
+    return {"hunts": int(st.get("lifetime_hunts", 0) or 0), "animals": lifetime_caught(user_id), "days": int(st.get("active_days", 0) or 0),
+            "kinds": [g["species_have"], g["species_total"]], "catch": best["catch"], "fav": [fav, rec.get(fav, 0)], "level": best["level"],
+            "myths": len(beaten), "first": list(min(beaten.items(), key=lambda kv: kv[1] or 9e12)) if beaten else [],
+            "fights": int(st.get("animal_fights_won", 0) or 0), "streak": int(d.get("best_daily_streak", 0) or 0), "prestige": int(d.get("prestige", 0) or 0)}
+
+
+def recap_keep(user_id: str, now: float) -> None:
+    """The first thing a player does in the new year: their numbers are still those of the old one, so they are kept."""
+    if RECAP[1] <= now < RECAP[2] and "recap" not in data[user_id]:
+        data[user_id]["recap"] = recap_facts(user_id)
+        mark_user_dirty(user_id)
+
+
+def recap_of(user_id: str) -> dict | None:
+    """What the recap shows, or None for somebody who had hardly started."""
+    r = data[user_id].get("recap") or recap_facts(user_id)
+    return r if r["hunts"] >= 20 else None
+
+
+def _recap_num(n: int) -> str:
+    return _short_num(n) if n >= 10 ** 6 else f"{n:,}"
+
+
 def letter_moments(user_id: str) -> str:
     """The part of a letter that is about this player: their numbers and up to five best moments. Only what really happened."""
-    d, st = data[user_id], data[user_id].get("stats") or {}
-    num = lambda n: _short_num(n) if n >= 10 ** 6 else f"{n:,}"
-    hunts, days = int(st.get("lifetime_hunts", 0) or 0), int(st.get("active_days", 0) or 0)
-    if hunts < 20:
+    r = recap_of(user_id)
+    if not r:
         return "You only just started, so your best moments are still to come. We can't wait to see them.\n\n"
-    lines = [f"**You so far:** {num(hunts)} hunts · {num(lifetime_caught(user_id))} animals" + (f" · {days:,} days of hunting" if days > 1 else "")]
-    best, moments = best_ever(user_id), []
-    animal, worth = best["catch"]
+    lines = [f"**Your {RECAP[0]}:** {_recap_num(r['hunts'])} hunts · {_recap_num(r['animals'])} animals" + (f" · {r['days']:,} days of hunting" if r["days"] > 1 else "")]
+    if data[user_id].get("joined_date", "") < "2026-09-10":
+        lines.append("-# Hunts and days are counted since September 10.")
+    moments, (animal, worth) = [], r["catch"]
     if animal in ANIMAL_DATA:
         moments.append(f"{animal_emoji(animal)} Your best catch: **{animal}**, worth ◈ {_short_num(worth)}")
-    beaten = {n: e for n, e in (d.get("myth_record") or {}).items() if e.get("kills", 0) > 0}
-    if beaten:
-        name, e = min(beaten.items(), key=lambda kv: kv[1].get("first_kill_ts", 0) or 9e12)
-        when = f" on <t:{int(e['first_kill_ts'])}:D>" if (e.get("first_kill_ts") or 0) > 1.6e9 else ""
-        moments.append(f"{emoji('ghost')} " + (f"You beat **{name}**{when}" if len(beaten) == 1 else
-                                               f"Your first Mythical was **{name}**{when}. By now you beat {len(beaten)} of {len(MYTHIC_CREATURES)}"))
-    if (won := int(st.get("animal_fights_won", 0) or 0)) >= 5:
-        moments.append(f"{emoji('crossed_swords')} You won {won:,} fights against dangerous animals")
-    if (streak := int(d.get("best_daily_streak", 0) or 0)) >= 3:
-        moments.append(f"{emoji('fire')} You came back {streak:,} days in a row")
-    if d.get("prestige", 0):
-        moments.append(f"{emoji('sparkles')} You made it to Prestige {d['prestige']:,}")
-    elif best["level"] >= 10:
-        moments.append(f"{emoji('sparkles')} You made it to level {best['level']:,}")
+    if r["first"]:
+        name, ts = r["first"]
+        when = f" on <t:{ts}:D>" if ts > 1.6e9 else ""
+        moments.append(f"{emoji('ghost')} " + (f"You beat **{name}**{when}" if r["myths"] == 1 else
+                                               f"Your first Mythical was **{name}**{when}. By now you beat {r['myths']} of {len(MYTHIC_CREATURES)}"))
+    if r["fights"] >= 5:
+        moments.append(f"{emoji('crossed_swords')} You won {r['fights']:,} fights against dangerous animals")
+    if r["streak"] >= 3:
+        moments.append(f"{emoji('fire')} You came back {r['streak']:,} days in a row")
+    if r["prestige"]:
+        moments.append(f"{emoji('sparkles')} You made it to Prestige {r['prestige']:,}")
+    elif r["level"] >= 10:
+        moments.append(f"{emoji('sparkles')} You made it to level {r['level']:,}")
     if moments:
         lines += ["", "**Some of your best moments:**", *moments]
     return "\n".join(lines) + "\n\nNot bad at all. We hope you keep it up in 2027.\n\n"
@@ -23668,7 +23699,7 @@ async def _navigate(interaction: discord.Interaction, user_id: str,
     elif panel == "prestige":
         await smart_update_v2(interaction, build_prestige_components(user_id))
     elif panel == "mail":
-        await smart_update_v2(interaction, build_mail_components(user_id, "tribe"))
+        await mail_show(interaction, user_id, "tribe")
     elif panel == "help":
         await smart_update_v2(interaction, build_help_start_components(user_id))
     elif panel in ("crates", "craft"):
@@ -23773,6 +23804,7 @@ def track_play_time(user_id: str, now: float | None = None) -> None:
     st = data[user_id].setdefault("stats", {})
     now = time.time() if now is None else now
     year_badge(user_id, now)
+    recap_keep(user_id, now)
     gap = now - float(st.get("last_active_ts", 0) or 0)
     if 0 < gap <= PLAY_SESSION_GAP_SEC:
         st["play_seconds"] = float(st.get("play_seconds", 0) or 0) + gap
@@ -27349,13 +27381,13 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
             async with user_transaction(owner_id):
                 if tab == "dev" and DEV_MAIL:
                     data[owner_id]["mail_dev_content_read"] = DEV_MAIL
-            await smart_update_v2(interaction, build_mail_components(owner_id, tab))
+            await mail_show(interaction, owner_id, tab)
             return
 
         if parts[1] == "letter":
             async with user_transaction(owner_id):
                 letter_gift_open(owner_id, parts[2])
-            await smart_update_v2(interaction, build_mail_components(owner_id))
+            await mail_show(interaction, owner_id)
             return
 
         if parts[1] == "gift_toggle":
@@ -27365,19 +27397,19 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 gifts[idx]["read"] = not gifts[idx].get("read", True)
                 mark_user_dirty(owner_id)
             # mark_read=False: re-drawing the panel must not undo the toggle
-            await smart_update_v2(interaction, build_mail_components(owner_id, "gifts", mark_read=False, page=idx // _GIFTS_PER_PAGE))
+            await mail_show(interaction, owner_id, "gifts", mark_read=False, page=idx // _GIFTS_PER_PAGE)
             return
 
         if parts[1] == "gifts_page":
-            await smart_update_v2(interaction, build_mail_components(
-                owner_id, "gifts", page=int(parts[2]) if parts[2].isdigit() else 0))
+            await mail_show(interaction, 
+                owner_id, "gifts", page=int(parts[2]) if parts[2].isdigit() else 0)
             return
 
         if parts[1] == "tab":
             tab = parts[2]
             if tab == "dev" and DEV_MAIL:
                 data[owner_id]["mail_dev_content_read"] = DEV_MAIL
-            await smart_update_v2(interaction, build_mail_components(owner_id, tab))
+            await mail_show(interaction, owner_id, tab)
             return
 
         if parts[1] == "tribe":
@@ -27391,14 +27423,14 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                     async with user_tribe_transaction(owner_id, gone):
                         if owner_id in tribe_data[gone].get("invites", []):
                             tribe_data[gone]["invites"].remove(owner_id)
-                await smart_update_v2(interaction, build_mail_components(owner_id))
+                await mail_show(interaction, owner_id)
                 if gone:
                     await send_ephemeral_v2(interaction, f"{emoji('check_mark')} You declined the invite from **{gone}**.", 0x95A5A6)
                 return
             if sub == "accept":
                 if not tribe_inv or tribe_inv not in tribe_data:
                     await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} That invite is gone.", 0xE74C3C)
-                    await smart_update_v2(interaction, build_mail_components(owner_id))
+                    await mail_show(interaction, owner_id)
                     return
                 if data[owner_id].get("tribe"):
                     await send_ephemeral_v2(interaction, f"{emoji('cross_mark')} You are already in a tribe. Leave it first.", 0xE74C3C)
@@ -27440,19 +27472,19 @@ async def _dispatch_component_inner(interaction: discord.Interaction):
                 return
 
         if parts[1] == "gifts" and parts[2] == "ask":
-            await smart_update_v2(interaction, build_mail_components(owner_id, "sure"))
+            await mail_show(interaction, owner_id, "sure")
             return
 
         if parts[1] == "gifts" and parts[2] == "clear":
             async with user_transaction(owner_id):
                 data[owner_id]["gift_mails"] = []
-            await smart_update_v2(interaction, build_mail_components(owner_id, "gifts"))
+            await mail_show(interaction, owner_id, "gifts")
             return
 
         if parts[1] == "dev" and parts[2] == "read":
             async with user_transaction(owner_id):
                 data[owner_id]["mail_dev_content_read"] = DEV_MAIL
-            await smart_update_v2(interaction, build_mail_components(owner_id, "dev"))
+            await mail_show(interaction, owner_id, "dev")
             return
 
         return
@@ -31120,7 +31152,7 @@ async def mail_cmd(interaction: discord.Interaction):
     quiet = quiet_here(interaction)
     user_id = await _common_init(interaction, private=quiet)
     if not user_id: return
-    await send_v2_followup(interaction, build_mail_components(user_id), ephemeral=quiet)
+    await mail_show(interaction, user_id, new=True, ephemeral=quiet)
 
 @bot.tree.command(name="quests", description="See your daily and weekly quests and claim rewards")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -43464,6 +43496,66 @@ async def profile_show(interaction, user_id: str, name: str, viewer_id: str | No
     comps = build_profile_components(user_id, name, "main", viewer_id=viewer_id, editor=editor)
     if new:
         await send_v2_followup(interaction, comps)
+    else:
+        await smart_update_v2(interaction, comps)
+
+
+async def _recap_png(user_id: str) -> bytes | None:
+    """The picture on top of the New Year letter: the player's year (looks.recap_png)."""
+    r, d = recap_of(user_id), data[user_id]
+    if not r:
+        return None
+    few = lambda pairs, n: [(num, word) for num, word, there in pairs if there][:n]
+    (animal, worth), (fav, times) = r["catch"], r["fav"]
+    spec = {"recap": 2, "year": RECAP[0], "name": d.get("_display_name") or get_username(user_id), "spare": get_username(user_id),
+            "style": look_on(user_id, "style"), "frame": look_on(user_id, "frame"),
+            "tag": f"PRESTIGE {r['prestige']:,}" if r["prestige"] else f"LEVEL {r['level']:,}",
+            "stats": few([(_recap_num(r["hunts"]), "hunts", 1), (_recap_num(r["animals"]), "animals", 1),
+                          (f"{r['kinds'][0]}/{r['kinds'][1]}", "kinds found", r["kinds"][0]), (f"{r['days']:,}", "days", r["days"] > 1)], 4),
+            "catch": (animal, f"worth {_short_num(worth)}") if animal in ANIMAL_DATA else None,
+            "fav": (fav, f"caught {times:,} times" if times != 1 else "caught once") if fav in ANIMAL_DATA else None,
+            "more": few([(f"{r['myths']} of {len(MYTHIC_CREATURES)}", "Mythicals beaten", r["myths"]), (f"{r['fights']:,}", "fights won", r["fights"]),
+                         (f"{r['streak']:,} days", "best streak", r["streak"] > 1)], 3)}
+    face, two = await _face_of(user_id), [a for a in (animal, fav) if a in ANIMAL_DATA]
+    if face:
+        spec["face"] = face
+    if YEAR_BADGE[0] in d.get("special_badges", []):
+        spec["badge"] = f"badge_{YEAR_BADGE[0]}"
+
+    def draw(p, art):
+        mark = looks.own_art("emojis").get(p.get("badge", ""))
+        return looks.recap_png(p, art if face else None, _ex_sprites.get(animal), _ex_sprites.get(fav),
+                               _PILImage.open(_io.BytesIO(mark)) if mark else None)
+    try:
+        await _ex_fetch_sprites(two)
+    except Exception:
+        logger.exception("the animals of a recap could not be loaded")
+    return await _pic_make(spec, draw, animal="" if face else animal if animal in ANIMAL_DATA else "", ref=face)
+
+
+async def mail_show(interaction, user_id: str, tab: str = "", *, new: bool = False, ephemeral: bool = False, **more) -> None:
+    """/mail. While a letter with the player's year is there, its picture is on top."""
+    letter, png = ED.letter_now(time.time()), None
+    if letter and letter.get("recap") and pictures_on(user_id):
+        t = asyncio.create_task(_recap_png(user_id))
+        _pic_tasks.add(t)
+        t.add_done_callback(_pic_tasks.discard)
+        done, _ = await asyncio.wait({t}, timeout=PROFILE_PIC_WAIT_S)
+        try:
+            png = t.result() if done else None
+        except Exception:
+            logger.exception("recap picture failed")
+    comps = build_mail_components(user_id, tab, **more)
+    if png is not None:
+        comps[0]["components"].insert(0, _pic_gallery("recap.png", f"Your {RECAP[0]} in Idle Hunter"))
+        try:
+            await _send_png_panel(interaction, comps, png, "recap.png", new=new, ephemeral=ephemeral)
+            return
+        except Exception:
+            logger.exception("recap picture upload failed; sending the text")
+            comps[0]["components"].pop(0)
+    if new:
+        await send_v2_followup(interaction, comps, ephemeral=ephemeral)
     else:
         await smart_update_v2(interaction, comps)
 

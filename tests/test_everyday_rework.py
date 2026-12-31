@@ -215,6 +215,8 @@ def test_the_new_year_letter_opens_at_midnight_and_is_new_once():
             run(tr._double_click(U, cid))
         assert d["crate_inv"] == {"Epic Crate": 1} and d["items"] == {"Dragon Egg": 1, "Golden Apple": 1} and d["money"] == 2027
         txt = _fits(app.build_mail_components(U))
+        d.pop("recap", None)
+        txt = _fits(app.build_mail_components(U))
         assert "20 hunts" in txt and "keep it up in 2027" in txt and "You opened your gift" in txt and "1 Dragon Egg" in txt and "◈ 2,027" in txt and "Open your gift" not in txt
         # best moments: what really happened, and nothing else
         assert "Mythical" not in app.letter_moments(U) and "days in a row" not in app.letter_moments(U)
@@ -232,6 +234,56 @@ def test_the_new_year_letter_opens_at_midnight_and_is_new_once():
         assert "empty" in _fits(app.build_mail_components(U))
     finally:
         app.ED.letter_now, app.DEV_MAIL, letter["approved"] = real, saved, was
+
+
+def test_the_letter_has_the_players_year_as_a_picture_and_keeps_its_numbers():
+    import io
+    from PIL import Image
+    d = _fresh(level=50, money=0)
+    d["stats"].update(lifetime_hunts=1234, lifetime_caught=5678, animal_fights_won=12, active_days=30)
+    d["record"], d["special_badges"] = {"Red Fox": {"best": 9_000, "count": 7}}, ["year_2026"]
+    d["myth_record"] = {"Bigfoot": {"kills": 1, "first_kill_ts": 1_795_000_000}}
+    d.pop("recap", None)
+    year, end, gone = app.RECAP
+    # the first thing in the new year: the numbers of the old one are kept, whatever comes after
+    app.recap_keep(U, end - 1)
+    assert "recap" not in d
+    app.track_play_time(U, end + 60)
+    d["stats"]["lifetime_hunts"] += 500
+    app.track_play_time(U, end + 120)
+    assert d["recap"]["hunts"] == 1234 and "1,234 hunts" in app.letter_moments(U)
+    app._faces[U] = ""
+    app._pics.clear()
+    png = run(app._recap_png(U))
+    assert Image.open(io.BytesIO(png)).size == (800, app.looks.RECAP_H) and len(png) < 200_000
+    # /mail and its buttons send it on top while the letter is there; without a letter, with pictures off or too early there is none
+    letter, real, sent = app.ED.LETTERS[0], app.ED.letter_now, []
+
+    async def upload(interaction, comps, png, fname, **kw):
+        sent.append((comps, kw))
+    old, app._send_png_panel = app._send_png_panel, upload
+    app.ED.letter_now = lambda ts: letter
+    try:
+        with tr.Harness() as h:
+            run(tr._click(U, f"nav:mail:{U}"))
+            run(tr._click(U, f"mail:letter:{letter['key']}:{U}"))
+            assert len(sent) == 2 and all(c[0]["components"][0]["type"] == 12 for c, _ in sent) and "You opened your gift" in _fits(sent[1][0])
+            app.ED.letter_now = lambda ts: None
+            run(tr._click(U, f"nav:mail:{U}"))
+            app.ED.letter_now = lambda ts: letter
+            d["recap"]["hunts"] = 3
+            run(tr._click(U, f"nav:mail:{U}"))
+            assert len(sent) == 2
+
+            async def broken(*a, **k):
+                raise RuntimeError("no")
+            d["recap"]["hunts"], app._send_png_panel = 1234, broken
+            n = len(h.panels)
+            run(tr._click(U, f"nav:mail:{U}"))
+            assert len(h.panels) == n + 1 and "attachment://" not in json.dumps(h.panels[-1])      # the text still comes
+    finally:
+        app.ED.letter_now, app._send_png_panel = real, old
+        d.pop("recap", None)
 
 
 def test_mail_is_one_inbox_and_decline_really_declines():
