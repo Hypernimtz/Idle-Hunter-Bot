@@ -8937,6 +8937,21 @@ async def _first_answer(interaction, private: bool) -> None:
             except Exception as e:
                 logger.info("thinking message stays: %s", e)
 
+FOLLOWUP_RETRY_S = (0.4, 1.2)
+
+
+async def _post_followup(interaction, route, **what):
+    """Send a message after the first answer. Right after the "thinking" message was deleted (_first_answer) Discord sometimes says
+    10008 Unknown Message: then nothing was sent, and a moment later the same request goes through."""
+    for wait in (*FOLLOWUP_RETRY_S, None):
+        try:
+            return await interaction.client.http.request(route, **what)
+        except discord.NotFound as e:
+            if e.code != 10008 or wait is None:
+                raise
+            await asyncio.sleep(wait)
+
+
 async def send_v2_followup(interaction: discord.Interaction, components: list, *, ephemeral: bool = False, ping: str | None = None):
     """Send a v2 container. ACK-aware: initial response (type 4) if the
     interaction is still unacknowledged, otherwise on the followup route (then the new message is returned).
@@ -8956,10 +8971,7 @@ async def send_v2_followup(interaction: discord.Interaction, components: list, *
         application_id=interaction.application_id,
         token=interaction.token,
     )
-    sent = await interaction.client.http.request(
-        route,
-        json={"flags": flags, "components": components, "allowed_mentions": mentions}
-    )
+    sent = await _post_followup(interaction, route, json={"flags": flags, "components": components, "allowed_mentions": mentions})
     _note_card(sent, ephemeral)
     pic_after(interaction, components, sent)
     return sent
@@ -9051,7 +9063,7 @@ async def send_ephemeral_v2(interaction: discord.Interaction, content: str, colo
         application_id=interaction.application_id,
         token=interaction.token,
     )
-    await interaction.client.http.request(route, json={
+    await _post_followup(interaction, route, json={
         "flags": V2_FLAGS | 64,
         "components": container,
         "allowed_mentions": {"parse": []},
@@ -12911,7 +12923,7 @@ async def _send_png_panel(interaction, comps: list, png: bytes, fname: str, *, n
         await _first_answer(interaction, ephemeral)         # or the next private note would delete this very message
         route = Route("POST", "/webhooks/{application_id}/{token}",
                       application_id=interaction.application_id, token=interaction.token)
-        _note_card(await interaction.client.http.request(route, form=form(body), files=[f]), ephemeral)
+        _note_card(await _post_followup(interaction, route, form=form(body), files=[f]), ephemeral)
     else:
         if not interaction.response.is_done():
             await interaction.response.defer()

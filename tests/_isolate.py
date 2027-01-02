@@ -10,7 +10,9 @@ import atexit
 import os
 import shutil
 import socket
+import sys
 import tempfile
+import time
 
 _home = os.getcwd()
 _dir = tempfile.mkdtemp(prefix="ih_test_")
@@ -36,3 +38,11 @@ def _local_only(host, *args, **kwargs):
 
 
 socket.getaddrinfo = _local_only
+
+
+# A letter that is in the mailboxes on the day the tests run (the New Year mail) must not change what they see. A test of a
+# letter asks with its own clock.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import event_data as _ED  # noqa: E402
+_real_letter_now = _ED.letter_now
+_ED.letter_now = lambda ts: None if abs(ts - time.time()) < 60 else _real_letter_now(ts)

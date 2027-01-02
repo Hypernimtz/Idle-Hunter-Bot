@@ -582,5 +582,11 @@
       "settings": "• `/color` is its own command again. The **Color** button here opens the same screen.",
       "leaderboard": "• The **Server** list works in every server now. Everybody who hunts here is on it."
     }
+  },
+  {
+    "key": "2027-01-hunt-wait-answer",
+    "title": "Small fix for /hunt",
+    "message": "Typing `/hunt` again too early could sometimes show nothing at all. Now you always see how long you still have to wait.",
+    "no_tips": "nothing new to learn, only a fix"
   }
 ]

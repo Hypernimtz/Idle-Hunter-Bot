@@ -316,6 +316,39 @@ def test_the_picture_takes_the_place_of_thinking():
     assert not it.extras.get("public_wait")
 
 
+def test_a_private_note_right_after_thinking_is_tried_again():
+    """Discord can say "Unknown Message" when the "thinking" message was deleted a moment ago: the player still gets the answer."""
+    import discord
+    import test_races as tr
+    gone = lambda code: discord.NotFound(type("R", (), {"status": 404, "reason": "Not Found"})(), {"code": code, "message": "x"})
+    waits, app.FOLLOWUP_RETRY_S = app.FOLLOWUP_RETRY_S, (0, 0)
+
+    def send(errors):
+        sent = []
+        it = tr.FakeInteraction("7001", "x")
+        it.extras, it.token, it.application_id = {"public_wait": True}, "t", 1
+        it.response.is_done = lambda: True
+
+        class Http:
+            async def request(self, *a, **k):
+                sent.append(k)
+                if len(sent) <= len(errors):
+                    raise gone(errors[len(sent) - 1])
+                return {"id": "5"}
+        it.client = type("C", (), {"http": Http()})()
+        try:
+            run(app.send_ephemeral_v2(it, "Hunt again soon."))
+        except discord.NotFound:
+            return len(sent), False
+        return len(sent), True
+    try:
+        assert send([]) == (1, True) and send([10008]) == (2, True) and send([10008, 10008]) == (3, True)
+        assert send([10008] * 3) == (3, False)                 # not for ever
+        assert send([10015]) == (1, False)                     # another problem: no second try
+    finally:
+        app.FOLLOWUP_RETRY_S = waits
+
+
 def test_a_new_title_is_a_private_message():
     ev, sp = _start()
     d = app.data[U]
